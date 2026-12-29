@@ -12,6 +12,8 @@ import type { AcademyLane, AcademySkill } from './village-academy'
 export const ACADEMY_MAP = {
   /** Room a node with its label takes along a ring. */
   footprint: 2.7,
+  /** The core ring is never tighter than this. */
+  coreRadius: 1.75,
   /** From the core ring to the first ring, and between rings. */
   firstGap: 4.0,
   ringGap: 4.0,
@@ -66,10 +68,14 @@ export interface AcademyMapLayout {
 
 /**
  * Lay the skills out on the wheel. Stable: the same skills always land in the same places, and a
- * skill's place does not depend on anyone's progress.
+ * skill's place does not depend on anyone's progress. `room`: other distances than the usual ones.
  */
-export function layoutAcademyMap(skills: AcademySkill[], lanes: AcademyLane[]): AcademyMapLayout {
-  const M = ACADEMY_MAP
+export function layoutAcademyMap(
+  skills: AcademySkill[],
+  lanes: AcademyLane[],
+  room: Partial<typeof ACADEMY_MAP> & { perLaneLabel?: boolean } = {},
+): AcademyMapLayout {
+  const M = { ...ACADEMY_MAP, ...room }
   const sorted = [...skills].sort((a, b) => a.order - b.order)
   const tiers = [...new Set(sorted.map(skill => skill.tier))].sort((a, b) => a - b)
   const coreTier = tiers[0] ?? 0
@@ -79,7 +85,7 @@ export function layoutAcademyMap(skills: AcademySkill[], lanes: AcademyLane[]): 
   const laneIds = lanes.map(lane => lane.id).filter(id => outer.some(skill => skill.lane === id))
   for (const skill of outer) if (!laneIds.includes(skill.lane)) laneIds.push(skill.lane)
 
-  const coreRadius = core.length <= 1 ? 0 : Math.max(1.75, (core.length * M.footprint) / (2 * Math.PI))
+  const coreRadius = core.length <= 1 ? 0 : Math.max(M.coreRadius, (core.length * M.footprint) / (2 * Math.PI))
   let gaps = { first: M.firstGap, ring: M.ringGap }
   let baseRing = (index: number) => coreRadius + gaps.first + index * gaps.ring
 
@@ -119,6 +125,7 @@ export function layoutAcademyMap(skills: AcademySkill[], lanes: AcademyLane[]): 
     const slice = slices[laneIndex]
     const middle = cursor - slice / 2
     cursor -= slice
+    let laneMaxRadius = coreRadius
     outerTiers.forEach((tier, tierIndex) => {
       const here = cell(lane, tier)
       if (!here.length) return
@@ -130,6 +137,7 @@ export function layoutAcademyMap(skills: AcademySkill[], lanes: AcademyLane[]): 
         const slot = staggered ? Math.floor(index / 2) : index
         const inRow = staggered ? (row === 0 ? Math.ceil(here.length / 2) : Math.floor(here.length / 2)) : here.length
         const radius = ring(tierIndex) + (staggered ? (row === 0 ? -M.stagger / 2 : M.stagger / 2) : 0)
+        if (radius > laneMaxRadius) laneMaxRadius = radius
         // Spread over the slice, never wider apart than it needs to breathe.
         const step = Math.min((slice - M.slicePad) / Math.max(1, perRow), (M.footprint * 2.1) / radius)
         const offset = (slot - (inRow - 1) / 2) * step + (staggered && row === 1 && inRow === perRow ? step / 2 : 0)
@@ -137,7 +145,7 @@ export function layoutAcademyMap(skills: AcademySkill[], lanes: AcademyLane[]): 
         nodes.push({ id: skill.id, x: round(Math.cos(angle) * radius), y: round(Math.sin(angle) * radius), tier: skill.tier, lane: skill.lane })
       })
     })
-    const labelRadius = lastRing + M.laneLabelGap
+    const labelRadius = (room.perLaneLabel ? laneMaxRadius : lastRing) + M.laneLabelGap
     mapLanes.push({
       id: lane,
       name: lanes.find(item => item.id === lane)?.name || lane,
@@ -281,32 +289,293 @@ export function frameMapNodes(
   )
 }
 
-/** Frame the whole wheel cleanly inside the unobstructed part of the canvas. */
+/** Frame the whole wheel — skills and outer lane names — cleanly inside the unobstructed part of the canvas. */
 export function fitMapViewInRect(
-  layout: Pick<AcademyMapLayout, 'nodes' | 'radius'>,
+  layout: Pick<AcademyMapLayout, 'nodes' | 'radius'> & { lanes?: ReadonlyArray<Pick<AcademyMapLane, 'x' | 'y'>> },
   canvas: { width: number; height: number },
   insets: Partial<AcademyMapInsets> = {},
 ): AcademyMapView {
-  return frameMapNodes(layout, null, canvas, insets, { pad: 3.2 })
+  const width = Math.max(1, canvas.width)
+  const height = Math.max(1, canvas.height)
+  const left = Math.max(0, insets.left || 0)
+  const top = Math.max(0, insets.top || 0)
+  const right = Math.max(0, insets.right || 0)
+  const bottom = Math.max(0, insets.bottom || 0)
+  const freeW = Math.max(120, width - left - right)
+  const freeH = Math.max(120, height - top - bottom)
+  if (!layout.nodes.length) return fitMapView(layout.radius)
+
+  const nodePad = 1.45
+  // Lane name tiles are drawn up to 2.5 * 2.1 = 5.25 board units wide around (lane.x, lane.y).
+  const laneHalfW = 2.7
+  const laneHalfH = 1.15
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const node of layout.nodes) {
+    if (node.x - nodePad < minX) minX = node.x - nodePad
+    if (node.x + nodePad > maxX) maxX = node.x + nodePad
+    if (node.y - nodePad < minY) minY = node.y - nodePad
+    if (node.y + nodePad > maxY) maxY = node.y + nodePad
+  }
+  if (layout.lanes) {
+    for (const lane of layout.lanes) {
+      if (lane.x - laneHalfW < minX) minX = lane.x - laneHalfW
+      if (lane.x + laneHalfW > maxX) maxX = lane.x + laneHalfW
+      if (lane.y - laneHalfH < minY) minY = lane.y - laneHalfH
+      if (lane.y + laneHalfH > maxY) maxY = lane.y + laneHalfH
+    }
+  }
+  const fx = (minX + maxX) / 2
+  const fy = (minY + maxY) / 2
+  const boxW = Math.max(4, maxX - minX)
+  const boxH = Math.max(4, maxY - minY)
+  const span = Math.max(ACADEMY_MAP_ZOOM.min, boxW * (height / freeW), boxH * (height / freeH))
+  const shiftPxX = left + freeW / 2 - width / 2
+  const shiftPxY = top + freeH / 2 - height / 2
+  const unitsPerPx = span / height
+  return clampMapView(
+    {
+      x: fx - shiftPxX * unitsPerPx,
+      y: fy + shiftPxY * unitsPerPx,
+      span,
+    },
+    layout.radius,
+    Math.max(layout.radius * 2.6, span),
+  )
 }
 
 /** Keep the view on the board: zoom between "a handful of nodes" and "everything", the centre within the wheel. */
-export function clampMapView(view: AcademyMapView, radius: number): AcademyMapView {
-  const span = Math.min(Math.max(view.span, ACADEMY_MAP_ZOOM.min), Math.max(ACADEMY_MAP_ZOOM.min, radius * 2.6))
+export function clampMapView(view: AcademyMapView, radius: number, maxSpan?: number): AcademyMapView {
+  const ceiling = Math.max(ACADEMY_MAP_ZOOM.min, maxSpan ?? radius * 2.6)
+  const span = Math.min(Math.max(view.span, ACADEMY_MAP_ZOOM.min), ceiling)
   const reach = Math.hypot(view.x, view.y)
   const scale = reach > radius ? radius / reach : 1
   return { x: view.x * scale, y: view.y * scale, span }
 }
 
 /**
+ * Normalized zoom anchor `(px, py)` (relative to canvas center, divided by canvas height, y up)
+ * for the middle of the unobstructed inset rect, so `+` and `−` keep what is centered in view centered.
+ */
+export function zoomAnchorForInsets(
+  canvas: { width: number; height: number },
+  insets: Partial<AcademyMapInsets> = {},
+): { px: number; py: number } {
+  const width = Math.max(1, canvas.width)
+  const height = Math.max(1, canvas.height)
+  const left = Math.max(0, insets.left || 0)
+  const top = Math.max(0, insets.top || 0)
+  const right = Math.max(0, insets.right || 0)
+  const bottom = Math.max(0, insets.bottom || 0)
+  const freeW = Math.max(1, width - left - right)
+  const freeH = Math.max(1, height - top - bottom)
+  return {
+    px: (left + freeW / 2 - width / 2) / height,
+    py: -(top + freeH / 2 - height / 2) / height,
+  }
+}
+
+/**
  * Wheel: zoom by `delta` (pixels of scroll, down = out) keeping the board point under the pointer
  * where it is. `px`, `py`: the pointer from the screen's middle, as a share of its height (y up).
  */
-export function zoomMapView(view: AcademyMapView, delta: number, px: number, py: number, radius: number): AcademyMapView {
-  const span = clampMapView({ ...view, span: view.span * Math.exp(delta * ACADEMY_MAP_ZOOM.wheel) }, radius).span
+export function zoomMapView(view: AcademyMapView, delta: number, px: number, py: number, radius: number, maxSpan?: number): AcademyMapView {
+  const ceiling = Math.max(radius * 2.6, view.span, maxSpan ?? 0)
+  const span = clampMapView({ ...view, span: view.span * Math.exp(delta * ACADEMY_MAP_ZOOM.wheel) }, radius, ceiling).span
   const bx = view.x + px * view.span
   const by = view.y + py * view.span
-  return clampMapView({ x: bx - px * span, y: by - py * span, span }, radius)
+  return clampMapView({ x: bx - px * span, y: by - py * span, span }, radius, ceiling)
+}
+
+/** Two fingers on the board, as shares of its height from the middle (y up): their midpoint and the gap between them. */
+export interface AcademyMapPinch {
+  x: number
+  y: number
+  gap: number
+}
+
+/** Pinch: the board point that was between the fingers stays between them, and the board grows with the gap. */
+export function pinchMapView(view: AcademyMapView, from: AcademyMapPinch, to: AcademyMapPinch, radius: number, maxSpan?: number): AcademyMapView {
+  const ceiling = Math.max(radius * 2.6, view.span, maxSpan ?? 0)
+  const ratio = Math.max(0.001, from.gap) / Math.max(0.001, to.gap)
+  const span = clampMapView({ ...view, span: view.span * ratio }, radius, ceiling).span
+  return clampMapView({ x: view.x + from.x * view.span - to.x * span, y: view.y + from.y * view.span - to.y * span, span }, radius, ceiling)
+}
+
+/** The same place on a canvas of another height (a phone was turned): `pxPerUnit` is the size the visitor chose. */
+export function resizeMapView(view: AcademyMapView, pxPerUnit: number, height: number, radius: number, maxSpan?: number): AcademyMapView {
+  if (!(pxPerUnit > 0) || !(height > 0)) return view
+  const ceiling = Math.max(radius * 2.6, view.span, maxSpan ?? 0)
+  return clampMapView({ ...view, span: height / pxPerUnit }, radius, ceiling)
+}
+
+// ─── labels ─────────────────────────────────────────────────────────────────
+
+export interface AcademyMapLabel {
+  x: number
+  y: number
+  /** Higher keeps its name when two want the same place. */
+  rank: number
+  /** A faint node: its name gives way, and it may be covered. */
+  dim: boolean
+}
+
+export interface AcademyMapLabelBox {
+  width: number
+  height: number
+  /** From the node's centre down to the label's centre. */
+  drop: number
+  /** Half the width of a node's face. */
+  face: number
+  /** How much two may touch before one gives way. */
+  slack: number
+}
+
+/**
+ * Which names to leave out so that none covers a lit node or another name. `size`: how much bigger
+ * than their place the nodes are drawn (far out they grow). Returns the indexes that lose their name.
+ */
+export function crowdedMapLabels(labels: readonly AcademyMapLabel[], size: number, box: AcademyMapLabelBox): Set<number> {
+  const hidden = new Set<number>()
+  const kept: number[] = []
+  const halfW = (box.width / 2) * size
+  const halfH = (box.height / 2) * size
+  const face = box.face * size
+  const drop = box.drop * size
+  const order = labels.map((_, index) => index).sort((a, b) => labels[b].rank - labels[a].rank || a - b)
+  for (const index of order) {
+    const label = labels[index]
+    const y = label.y - drop
+    const onFace = labels.some((other, at) =>
+      at !== index && !other.dim && Math.abs(other.x - label.x) < halfW + face - box.slack && Math.abs(other.y - y) < halfH + face - box.slack)
+    const onName = kept.some(at =>
+      Math.abs(labels[at].x - label.x) < halfW * 2 - box.slack && Math.abs(labels[at].y - drop - y) < halfH * 2 - box.slack)
+    if (onFace || onName) hidden.add(index)
+    else kept.push(index)
+  }
+  return hidden
+}
+
+/** Smallest rendered letter height (CSS px) at which an inline skill name plate is drawn on the wheel. */
+export const ACADEMY_MAP_MIN_NAME_PX = 11
+/** Default inline label font height in board units (LABEL.height * 0.45). */
+export const ACADEMY_MAP_LABEL_FONT_UNITS = 0.315
+
+/** Rendered letter height (CSS px) of a node's inline name plate at the current zoom and node scale. */
+export function mapLabelFontPx(
+  pxPerUnit: number,
+  zoomGrow: number,
+  nodeScale = 1,
+  fontUnits = ACADEMY_MAP_LABEL_FONT_UNITS,
+): number {
+  return Math.max(0, pxPerUnit) * Math.max(0, zoomGrow) * Math.max(0, nodeScale) * Math.max(0, fontUnits)
+}
+
+export interface MapCalloutRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Place a readable screen-space callout pill next to a node's screen anchor, clamped strictly inside
+ * the unobstructed canvas bounds and flipped above/below to avoid covering an already-placed callout.
+ */
+export function placeMapCallout(
+  anchor: { x: number; y: number; faceRadiusPx: number },
+  size: { width: number; height: number },
+  bounds: { left: number; top: number; right: number; bottom: number },
+  avoid: ReadonlyArray<MapCalloutRect> = [],
+): MapCalloutRect {
+  const pad = 6
+  const gap = Math.max(6, Math.round(anchor.faceRadiusPx + 6))
+  const w = Math.max(1, size.width)
+  const h = Math.max(1, size.height)
+  const minX = bounds.left + pad
+  const maxX = Math.max(minX, bounds.right - pad - w)
+  const minY = bounds.top + pad
+  const maxY = Math.max(minY, bounds.bottom - pad - h)
+  const clampX = (v: number) => Math.max(minX, Math.min(maxX, v))
+  const clampY = (v: number) => Math.max(minY, Math.min(maxY, v))
+  const hits = (r: MapCalloutRect) =>
+    avoid.some(
+      other =>
+        r.x < other.x + other.width + 4
+        && r.x + r.width + 4 > other.x
+        && r.y < other.y + other.height + 4
+        && r.y + r.height + 4 > other.y,
+    )
+
+  const below: MapCalloutRect = { x: clampX(anchor.x - w / 2), y: anchor.y + gap, width: w, height: h }
+  const above: MapCalloutRect = { x: clampX(anchor.x - w / 2), y: anchor.y - gap - h, width: w, height: h }
+  const belowFits = below.y <= maxY
+  const aboveFits = above.y >= minY
+
+  const candidates: MapCalloutRect[] = []
+  if (belowFits) candidates.push(below)
+  if (aboveFits) candidates.push(above)
+  for (const candidate of candidates) {
+    if (!hits(candidate)) return candidate
+  }
+  const fallback = belowFits ? below : aboveFits ? above : { x: clampX(anchor.x - w / 2), y: clampY(anchor.y + gap), width: w, height: h }
+  return { ...fallback, x: clampX(fallback.x), y: clampY(fallback.y) }
+}
+
+/**
+ * Place a persistent side callout (e.g. the chosen agent's NEXT skill) strictly in the empty room
+ * beside the rendered wheel so it never covers any skill or lane heading. Returns null when no
+ * unobstructed side margin fits (e.g. phones or deep zoom — the glowing ring alone marks the skill).
+ */
+export function placeSideCallout(
+  anchor: { x: number; y: number },
+  wheelBounds: { minX: number; maxX: number; minY: number; maxY: number },
+  size: { width: number; height: number },
+  freeBounds: { left: number; top: number; right: number; bottom: number },
+): (MapCalloutRect & { side: 'right' | 'left' }) | null {
+  const pad = 10
+  const gap = 14
+  const w = Math.max(1, size.width)
+  const h = Math.max(1, size.height)
+  const minY = freeBounds.top + pad
+  const maxY = Math.max(minY, freeBounds.bottom - pad - h)
+  const y = Math.max(minY, Math.min(maxY, anchor.y - h / 2))
+
+  // Prefer the empty room to the right of the wheel; fall back to empty room on the left if wider.
+  const rightMinX = wheelBounds.maxX + gap
+  const rightAvail = freeBounds.right - pad - rightMinX
+  const leftMaxX = wheelBounds.minX - gap
+  const leftAvail = leftMaxX - (freeBounds.left + pad)
+
+  if (rightAvail >= w) {
+    const x = Math.min(freeBounds.right - pad - w, rightMinX + Math.min(18, (rightAvail - w) * 0.25))
+    return { x, y, width: w, height: h, side: 'right' }
+  }
+  if (leftAvail >= w) {
+    const x = Math.max(freeBounds.left + pad, leftMaxX - w - Math.min(18, (leftAvail - w) * 0.25))
+    return { x, y, width: w, height: h, side: 'left' }
+  }
+  return null
+}
+
+/** Board-unit distance from a node face center to the top edge of its key-dot row (FACE/2 + LABEL.gap - keyDotTop). */
+export const ACADEMY_MAP_KEY_DOT_TOP_UNITS = 0.833
+
+/**
+ * Outer pixel radius for the glowing NEXT skill ring.
+ * Zoomed out (plate hidden): generous halo around the node face.
+ * Zoomed in (plate & key dots visible): hugs the face strictly above the key-dot row so it never covers dots or plate.
+ */
+export function nextSkillRingRadiusPx(unitPx: number, plateVisible: boolean, pulse = 0): number {
+  const clampedPulse = Math.max(0, Math.min(1, pulse))
+  if (!plateVisible) {
+    return Math.max(12, Math.round(0.72 * unitPx + 5 + clampedPulse * 2.5))
+  }
+  const desired = 0.74 * unitPx + 3 + clampedPulse * 1.5
+  const maxAboveDots = Math.floor(ACADEMY_MAP_KEY_DOT_TOP_UNITS * unitPx - 2)
+  return Math.max(12, Math.min(Math.round(desired), maxAboveDots))
 }
 
 // ─── looks ──────────────────────────────────────────────────────────────────

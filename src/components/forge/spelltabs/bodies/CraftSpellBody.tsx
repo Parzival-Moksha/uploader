@@ -12,12 +12,13 @@ import { CRAFT_MAX_MS, CRAFT_MAX_PIECES, CRAFT_PREMIUM_CAP_CODE, craftShouldStop
 import { beginCraft, craftsRunning, stopCrafts, subscribeCrafts } from '../../../../lib/craft-activity'
 import { useOasisStore } from '../../../../store/oasisStore'
 import { dispatch } from '../../../../lib/event-bus'
-import { extractPartialCraftData } from '../../../../lib/craft-stream'
+import { extractPartialCraftData, isCompleteCraftResponse } from '../../../../lib/craft-stream'
+import { shownWorldOf } from '../../../../lib/realtime/call-visit'
 import { addToSceneLibrary, getSceneLibrary } from '../../../../lib/forge/scene-library'
 import { generateSingleCraftedThumbnail } from '../../../../hooks/useThumbnailGenerator'
 import { awardXp } from '../../../../hooks/useXp'
 import { derivePlayerCastSpawn } from '../../../../lib/player-avatar-runtime'
-import { CRAFT_SPAWN_DISTANCE, craftPlacement } from '../../../../lib/forge/craft-spawn'
+import { STREAM_DISTANCE, craftPlacement, streamStart } from '../../../../lib/forge/craft-spawn'
 import { CRAFT_MODEL_OPTIONS, DEFAULT_CRAFT_MODEL } from '../../../../lib/craft-models'
 import { CraftedGallery, useCraftedGalleryCount } from '../../CraftedGallery'
 import type { CraftedScene } from '../../../../lib/conjure/types'
@@ -33,6 +34,9 @@ export interface CraftSpellBodyProps {
   active?: boolean
   onCraftStarted?: (at: [number, number, number]) => void
   onCraftFailed?: (message: string) => void
+  onCraftPartial?: (message: string) => void
+  /** Name and fixed origin of the finished craft. */
+  onCraftDone?: (name: string, at: [number, number, number]) => void
 }
 
 export function CraftSpellBody(props: CraftSpellBodyProps) {
@@ -41,7 +45,7 @@ export function CraftSpellBody(props: CraftSpellBodyProps) {
 
 // Keep the draft and the in-flight job in the tab when its frame closes to show the scene.
 export function useCraftSpellContent({
-  defaultExpandNew = true, defaultExpandGallery = true, active = true, onCraftStarted, onCraftFailed,
+  defaultExpandNew = true, defaultExpandGallery = true, active = true, onCraftStarted, onCraftFailed, onCraftPartial, onCraftDone,
 }: CraftSpellBodyProps) {
   // The starter crafts are read only once this tab is open (it is mounted while closed; Merge Kid on 1bd448f4).
   const galleryCount = useCraftedGalleryCount(active)
@@ -109,29 +113,31 @@ export function useCraftSpellContent({
     setCraftPieces(0)
     setActiveCrafts(n => n + 1)
     // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
-    const spawn = derivePlayerCastSpawn(CRAFT_SPAWN_DISTANCE)
-    const endCraft = beginCraft(text, spawn.position, () => controller.abort())
+    const stoodAt = derivePlayerCastSpawn(0).position
+    const at = streamStart(stoodAt, derivePlayerCastSpawn(STREAM_DISTANCE).position)
+    const endCraft = beginCraft(text, at, () => controller.abort())
     // A stream that goes silent never reaches the checks below (they run on each chunk): the clock ends it too.
     const watchdog = window.setTimeout(() => controller.abort(), CRAFT_MAX_MS + 10_000)
+    // Visiting an open-build world leaves the home activeWorldId unchanged.
     const originWorldId = useOasisStore.getState().activeWorldId
-    // Pieces that reach back toward the player push the whole scene further on, checked from where he stood and from
-    // where he stands now while he is in this world (craft-spawn.ts): never on him or round him.
-    const placement = craftPlacement(spawn.position, derivePlayerCastSpawn(0).position,
-      () => useOasisStore.getState().activeWorldId === originWorldId ? derivePlayerCastSpawn(0).position : null)
+    const displayedWorldId = shownWorldOf(useOasisStore.getState())
+    const here = () => shownWorldOf(useOasisStore.getState()) === displayedWorldId
+    const place = craftPlacement(at, stoodAt)
 
     const sceneId = `craft_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+    const visibleScene = () => here() ? useOasisStore.getState().craftedScenes.find(s => s.id === sceneId) : undefined
     const placeholderScene: CraftedScene = {
       id: sceneId,
       name: 'Crafting...',
       prompt: text,
       objects: [],
-      position: spawn.position,
+      position: at,
       model: selectedModel,
       createdAt: new Date().toISOString(),
     }
 
     try {
-      onCraftStarted?.(spawn.position)
+      onCraftStarted?.(at)
       const res = await fetch(`${OASIS_BASE}/api/craft/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -147,26 +153,25 @@ export function useCraftSpellContent({
       }
       if (!res.body) throw new Error('No stream body')
 
-      if (useOasisStore.getState().activeWorldId === originWorldId) {
-        addCraftedScene(placeholderScene)
-      }
+      if (here()) addCraftedScene(placeholderScene)
 
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
       let accumulated = ''
       let lastObjectCount = 0
+      let interrupted = false
       while (true) {
         let chunk: ReadableStreamReadResult<Uint8Array>
-        try { chunk = await reader.read() } catch { break } // Stop pressed: keep what came
+        try { chunk = await reader.read() } catch { interrupted = true; break }
         if (chunk.done) break
         accumulated += decoder.decode(chunk.value, { stream: true })
         const partial = extractPartialCraftData(accumulated)
-        if (partial.name && partial.name !== 'Crafting...') {
+        if (here() && partial.name && partial.name !== 'Crafting...') {
           updateCraftedScene(sceneId, { name: partial.name })
         }
         const shown = partial.objects.slice(0, CRAFT_MAX_PIECES)
         if (shown.length > lastObjectCount) {
-          updateCraftedScene(sceneId, { objects: [...shown], position: placement.place(shown) })
+          if (here()) updateCraftedScene(sceneId, place(shown))
           lastObjectCount = shown.length
           setCraftPieces(shown.length)
         }
@@ -176,34 +181,41 @@ export function useCraftSpellContent({
 
       const parsed = extractPartialCraftData(accumulated)
       const finalParsed = { ...parsed, objects: parsed.objects.slice(0, CRAFT_MAX_PIECES) }
-      if (stop) setStopNote(craftStopLine(stop))
-      else if (controller.signal.aborted) setStopNote('Stopped: the craft keeps what it made.')
       if (finalParsed.objects.length === 0) {
-        dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
         throw new Error('LLM returned no valid objects')
       }
+      const partialLine = stop ? craftStopLine(stop)
+        : controller.signal.aborted ? 'Stopped. The pieces built so far were kept.'
+        : interrupted || !isCompleteCraftResponse(accumulated) ? 'The build was interrupted. The pieces built so far were kept.'
+        : ''
+      if (partialLine && visibleScene()) setStopNote(partialLine)
       if (promptRevision.current === submittedRevision) setPrompt('')
       const finalScene: CraftedScene = {
         id: sceneId,
         name: finalParsed.name || 'Unnamed Scene',
         prompt: text,
-        objects: finalParsed.objects,
-        position: placement.place(finalParsed.objects),
+        ...place(finalParsed.objects),
         createdAt: placeholderScene.createdAt,
         model: selectedModel,
       }
-      updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects, position: finalScene.position })
+      if (visibleScene()) updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects, position: finalScene.position })
       addToSceneLibrary(finalScene).then(() =>
         getSceneLibrary().then(lib => useOasisStore.setState({ sceneLibrary: lib })),
       )
       generateSingleCraftedThumbnail(finalScene).catch(() => {})
       awardXp('CRAFT_SCENE', originWorldId)
-      dispatch({ type: 'SAVE_WORLD' })
+      // The visitor may have left or removed the craft while it was growing.
+      const standing = visibleScene()
+      if (standing && standing.objects.length > 0) {
+        dispatch({ type: 'SAVE_WORLD' })
+        if (partialLine) onCraftPartial?.(partialLine)
+        else onCraftDone?.(standing.name, standing.position)
+      }
     } catch (err) {
       const message = controller.signal.aborted ? 'Stopped before the first piece.' : err instanceof Error ? err.message : 'Craft failed'
       setError(message)
       onCraftFailed?.(message)
-      const existing = useOasisStore.getState().craftedScenes.find(s => s.id === sceneId)
+      const existing = visibleScene()
       if (existing && existing.objects.length === 0) {
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
       }
@@ -212,10 +224,10 @@ export function useCraftSpellContent({
       abortRef.current = null
       void refreshDemoCredits()
       window.clearTimeout(watchdog)
-      endCraft(useOasisStore.getState().craftedScenes.some(s => s.id === sceneId && s.objects.length > 0))
+      endCraft(Boolean(visibleScene()?.objects.length))
       setActiveCrafts(n => Math.max(0, n - 1))
     }
-  }, [prompt, selectedModel, pricesPending, demoClosed, cannotAfford, credits, setCraftModel, addCraftedScene, updateCraftedScene, onCraftStarted, onCraftFailed])
+  }, [prompt, selectedModel, pricesPending, demoClosed, cannotAfford, credits, setCraftModel, addCraftedScene, updateCraftedScene, onCraftStarted, onCraftFailed, onCraftPartial, onCraftDone])
 
   if (!active) return null
   return (

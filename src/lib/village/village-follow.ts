@@ -2,22 +2,31 @@
 // Pure math, no three.js. One call per frame per follower (stepFollow), no allocations: the state
 // object is changed in place. Distances are on the ground plane; the caller adds terrain height.
 //
-// The rule (the owner's memo, 2026-11-12): further than 7 m it comes along and stops about 2.5 m
-// away, facing you; closer than 1 m it steps aside; in between it stands and turns toward you.
-// An approach stops at 2.5 m and does not walk in from there. Someone already standing in front
-// still walks to the spot behind him. That walk, and a walk to the place it came to wait, stays
-// outside the 1 m aside and still ends at the spot. Stepping aside ends at 1.8 m clear.
+// The rule (the owner, 26 Dec: "you guys are like running away from me... if I just move away 1 meter, maybe you
+// guys should not start following me yet. But if I go two x further than the target distance, then yes"):
+//   - planted: it arrives about 2.5 m away and then stays on that spot of the ground, whatever he does nearby. It
+//     only turns to him. It sets off again when he is twice as far as that (state.leash).
+//   - he comes first: whoever he walks towards, or looks at from close by, stands still at once (ownerAttends).
+//   - it was there first: it does not back away when he comes near. Only when he stays pressed against it does it
+//     make room (Naughty Dog's rule for Ellie, Game AI Pro 2, chapter 35, which also has "stay on the same side of
+//     the leader", "no short moves" and "close enough to the place is there").
+//   - on the way it keeps going while he walks, at his shoulder and out of the line from the camera to him, and is
+//     planted again when he has come to rest.
 
 import { rigForward } from './owner-stand'
 
 export const FOLLOW = {
-  /** Further than this from the owner: start walking after them. */
-  startDistance: 7,
+  /** Further than this from the owner: start walking after them. Twice stopDistance. */
+  startDistance: 5,
+  /** One that came to rest further out (a back row) waits until he is this much further off than that... */
+  leashSlack: 2.5,
+  /** ...and never longer than this. */
+  leashMax: 9,
   /** Walking stops this far from the owner. */
   stopDistance: 2.5,
-  /** Closer than this: step aside. */
+  /** An agent on its way to a spot goes no nearer past him than this. */
   asideDistance: 1,
-  /** Stepping aside ends this far away. */
+  /** Nobody makes room for him who is this far away already. */
   asideClear: 1.8,
   /**
    * Walking speed near the owner, who walks at 1.4 m/s by default (locomotion-set.ts; 3 with the old jog pace). A
@@ -37,41 +46,37 @@ export const FOLLOW = {
   /** Standing still, it only turns once the owner is this far off its nose (radians). */
   turnDeadband: 0.06,
   /**
-   * Never between him and what he faces (Anorak 1 Dec, Tyler following him from station to station in the Studio): a
-   * follower standing in front of him (within frontAngle of where he faces, nearer than frontReach) for frontDelay
-   * seconds walks to one step behind him, a little to his left (behindDistance back, behindSide aside, off the
-   * camera's line). An approach already at stopDistance stays there. Stepping aside ends at asideClear.
-   * The delay keeps it from answering every glance.
+   * Making room: only while he walks (keys or stick) and stays this near (bodies touch at 0.55 m) for pressDelay
+   * seconds. Then it is one step of asideStep metres. When he has come up and stands, nobody steps away, however near;
+   * two bodies inside each other (nearer than overlap) part by leanStep at most.
    */
-  frontAngle: Math.PI / 3,
-  frontReach: 6,
-  frontDelay: 0.5,
-  behindDistance: 1.6,
-  behindSide: 0.9,
-  /**
-   * A follower with a video for him to watch (Anorak, 2 Dec 08:44; the owner before: "you following me around is no
-   * bueno... it brings you into focus"): it keeps watchBehind metres behind him, never to his side or in front; when
-   * it is outside the cone of watchCone radians around straight behind him, or nearer than watchNear, for watchDelay
-   * seconds, it walks back there.
-   */
-  watchBehind: 2.5,
-  watchCone: Math.PI / 3,
-  watchNear: 1.6,
-  watchDelay: 1,
-  /**
-   * He turned to it, within reach of E (the owner, 3 Dec via Citizens: in another world it stepped away as soon as he
-   * was in E range, so he could never press E on it): facing it within watchFaceAngle and nearer than watchHoldReach,
-   * it holds still.
-   */
-  watchFaceAngle: Math.PI / 4,
-  watchHoldReach: 3.4,
-  /** ...and only while he stands (slower than this, m/s): walking on with it ahead, it still drops behind him. */
-  watchHoldSpeed: 0.6,
+  pressDistance: 0.7,
+  pressDelay: 0.8,
+  asideStep: 0.8,
+  overlap: 0.35,
+  leanStep: 0.4,
+  /** He walks (m/s, smoothed over a few frames), and he has come to rest. */
+  movingSpeed: 0.4,
+  restSpeed: 0.25,
+  /** He heads for it: his walk points at it within this angle, nearer than this. */
+  headingAngle: Math.PI / 6,
+  headingReach: 14,
+  /** He looks at one that is still walking up to him: within this angle and this near it stops where it is. */
+  lookAngle: Math.PI / 6,
+  lookReach: 2.8,
+  /** The place beside a walking owner: this far back and aside, so the camera behind him keeps its view. */
+  shoulderBack: 2,
+  shoulderSide: 1.5,
+  /** Reaction time before it sets off (each agent of a group has its own), skipped when he is far beyond the leash. */
+  startDelay: 0.2,
+  startNow: 3,
+  /** He stands, and it gets no further for this long: where it is will do, if it is within leashMax. */
+  stuckDelay: 1,
 } as const
 
 /** home: at its desk. follow: beside the owner. visit: it came to the owner because it needs them. stage: it stands where a scene puts it (the Council). return: walking back to the desk. */
 export type FollowMode = 'home' | 'follow' | 'visit' | 'stage' | 'return'
-export type FollowAct = 'stand' | 'walk' | 'aside' | 'behind'
+export type FollowAct = 'stand' | 'walk' | 'aside'
 
 export interface FollowState {
   mode: FollowMode
@@ -84,6 +89,11 @@ export interface FollowState {
   /** Direction of the step aside, set when it starts. */
   asideX: number
   asideZ: number
+  /** Where that step began, how long it is, and how long it has taken (a wall may stop it). */
+  asideFromX: number
+  asideFromZ: number
+  asideReach: number
+  asideTime: number
   /** Standing and turning toward the owner (a turn, once begun, is finished). */
   turning: boolean
   /** A visit's spot in front of the owner (stepVisit), once it has one, and whether it is the held-back one. */
@@ -95,11 +105,21 @@ export interface FollowState {
   /** Whether the agent has already finished arriving at the current visit spot (false while walking or frozen mid-approach). */
   goalArrived: boolean
   goalHold: boolean
-  /** Seconds it has stood in front of him (FOLLOW.frontDelay). */
-  frontFor: number
-  /** Where he was at the last step (his speed, for the keep-behind hold); NaN before the first. */
+  /** On its way after him (mode 'follow'); false: planted where it stands. */
+  going: boolean
+  /** Planted: he may go this far from it before it sets off. */
+  leash: number
+  /** Seconds he has been beyond the leash, pressed against it, and in which it got no further. */
+  waited: number
+  pressed: number
+  stuck: number
+  /** A wall or an edge held it up on its last step (the village sets it while it is going): planted then, it has not reached him. */
+  walled: boolean
+  /** Where he was at the last step (NaN before the first), and his smoothed velocity. */
   lastX: number
   lastZ: number
+  ownerVx: number
+  ownerVz: number
 }
 
 export interface FollowTarget {
@@ -108,6 +128,10 @@ export interface FollowTarget {
   /** The owner's facing (unit, ground plane), if known: the step aside goes off their path. */
   forwardX?: number
   forwardZ?: number
+  /** He is trying to walk (keys or stick), also while a body stops him. Unknown: his speed says it. */
+  walks?: boolean
+  /** In XR the head and the selection ray can face away from the rig. Undefined on desktop. */
+  xrAttended?: boolean
 }
 
 export interface FollowHome {
@@ -125,21 +149,8 @@ export interface FollowStepResult {
   arrivedHome: boolean
 }
 
-/** One step behind him and a little to his left (null when where he faces is not known). */
-export function behindSpot(target: FollowTarget, back: number = FOLLOW.behindDistance): { x: number; z: number } | null {
-  const fx = target.forwardX
-  const fz = target.forwardZ
-  if (typeof fx !== 'number' || typeof fz !== 'number') return null
-  const length = Math.hypot(fx, fz)
-  if (length < 0.5) return null
-  const ux = fx / length
-  const uz = fz / length
-  // Back along his facing, and aside (the perpendicular (uz, -ux)).
-  return { x: target.x - ux * back + uz * FOLLOW.behindSide, z: target.z - uz * back - ux * FOLLOW.behindSide }
-}
-
 export function createFollowState(home: FollowHome): FollowState {
-  return { mode: 'home', act: 'stand', x: home.x, z: home.z, yaw: home.yaw, asideX: 0, asideZ: 0, turning: false, hasGoal: false, goalX: 0, goalZ: 0, goalDistance: 0, goalArrived: false, goalHold: false, frontFor: 0, lastX: NaN, lastZ: NaN }
+  return { mode: 'home', act: 'stand', x: home.x, z: home.z, yaw: home.yaw, asideX: 0, asideZ: 0, asideFromX: 0, asideFromZ: 0, asideReach: 0, asideTime: 0, turning: false, hasGoal: false, goalX: 0, goalZ: 0, goalDistance: 0, goalArrived: false, goalHold: false, going: false, leash: FOLLOW.startDistance, waited: 0, pressed: 0, stuck: 0, walled: false, lastX: NaN, lastZ: NaN, ownerVx: 0, ownerVz: 0 }
 }
 
 function wrapAngle(angle: number): number {
@@ -163,9 +174,163 @@ export function followSpeed(distance: number): number {
   return FOLLOW.walkSpeed + (FOLLOW.runSpeed - FOLLOW.walkSpeed) * t * t
 }
 
-/** Leave a video carrier in reach when the player stops and turns to speak to it. */
-export function watchInReach(ahead: number, distance: number, speed: number): boolean {
-  return ahead > Math.cos(FOLLOW.watchFaceAngle) && distance < FOLLOW.watchHoldReach && speed < FOLLOW.watchHoldSpeed
+/** Its pace with `left` metres to its place: a walk that keeps up with his, a run when it is far behind. */
+export function chaseSpeed(left: number, ownerSpeed: number): number {
+  return Math.min(FOLLOW.runSpeed, Math.max(followSpeed(left + FOLLOW.stopDistance), ownerSpeed * 1.15))
+}
+
+/** A step longer than this between two frames is a jump (a teleport, a world change), not a walk. */
+const JUMP = 3
+/** Seconds over which his velocity is smoothed: a headset's sway and uneven frames are not a walk. */
+const SMOOTH = 0.15
+
+/** Follow his movement from one step to the next. Returns his speed (m/s, smoothed). */
+export function trackOwner(state: Pick<FollowState, 'lastX' | 'lastZ' | 'ownerVx' | 'ownerVz'>, owner: FollowTarget, step: number): number {
+  const mx = owner.x - state.lastX
+  const mz = owner.z - state.lastZ
+  state.lastX = owner.x
+  state.lastZ = owner.z
+  // A tracked lean moves the point we must avoid, but doesn't start a walk toward a shoulder.
+  if ((owner.xrAttended !== undefined && owner.walks === false) || !(Math.hypot(mx, mz) < JUMP)) {
+    state.ownerVx = state.ownerVz = 0
+    return 0
+  }
+  const k = 1 - Math.exp(-step / SMOOTH)
+  state.ownerVx += (mx / step - state.ownerVx) * k
+  state.ownerVz += (mz / step - state.ownerVz) * k
+  return Math.hypot(state.ownerVx, state.ownerVz)
+}
+
+/** Does he want this one: he walks towards it, or it is close by and he looks at it. Then it stands still for him. */
+export function ownerAttends(state: Pick<FollowState, 'x' | 'z' | 'ownerVx' | 'ownerVz'>, owner: FollowTarget, distance: number, speed: number): boolean {
+  if (distance < 1e-3) return false
+  if (owner.xrAttended) return true
+  const ux = (state.x - owner.x) / distance
+  const uz = (state.z - owner.z) / distance
+  if (speed > FOLLOW.movingSpeed) {
+    return distance < FOLLOW.headingReach && (state.ownerVx * ux + state.ownerVz * uz) / speed > Math.cos(FOLLOW.headingAngle)
+  }
+  return owner.xrAttended === undefined && distance < FOLLOW.lookReach && looksAt(state, owner, distance)
+}
+
+/** It stands here now, until he is `leash` away. `far`: however far that is (it could not get any nearer). */
+function plant(state: FollowState, distance: number, far = false): void {
+  state.going = false
+  state.act = 'stand'
+  state.waited = state.stuck = 0
+  const leash = Math.max(FOLLOW.startDistance, distance + FOLLOW.leashSlack)
+  state.leash = far ? leash : Math.min(leash, FOLLOW.leashMax)
+}
+
+/** It gets no nearer to him than this (follow-blocked.ts): where it stands will do. */
+export function settleHere(state: FollowState, distance: number): void {
+  plant(state, distance, true)
+}
+
+/** It was put down beside him (a landing): it stays there until he leaves. */
+export function landFollower(state: FollowState, distance: number): void {
+  plant(state, distance)
+  state.pressed = 0
+  state.walled = false
+}
+
+/** It starts to follow, or was put somewhere: planted right here, with nothing left of what it did before. */
+export function resetFollower(state: FollowState): void {
+  state.going = state.walled = false
+  state.act = 'stand'
+  state.leash = FOLLOW.startDistance
+  state.waited = state.pressed = state.stuck = 0
+  state.lastX = NaN
+}
+
+/** Is it in the middle of his view (within FOLLOW.lookAngle of where he faces)? */
+function looksAt(state: Pick<FollowState, 'x' | 'z'>, owner: FollowTarget, distance: number): boolean {
+  const fx = owner.forwardX ?? 0
+  const fz = owner.forwardZ ?? 0
+  const length = Math.hypot(fx, fz)
+  return length > 1e-4 && distance > 1e-3
+    && (fx * (state.x - owner.x) + fz * (state.z - owner.z)) / (length * distance) > Math.cos(FOLLOW.lookAngle)
+}
+
+/** How far it has to step to make room for him: 0 while he stands before it, one step when he walks on into it. */
+export function makesRoom(state: Pick<FollowState, 'pressed' | 'ownerVx' | 'ownerVz'>, owner: FollowTarget, distance: number, step: number): number {
+  if (!(owner.walks ?? Math.hypot(state.ownerVx, state.ownerVz) > FOLLOW.movingSpeed)) {
+    state.pressed = 0
+    return distance < FOLLOW.overlap ? FOLLOW.leanStep : 0
+  }
+  state.pressed = distance >= FOLLOW.pressDistance ? 0 : state.pressed + step
+  return distance < FOLLOW.overlap || state.pressed >= FOLLOW.pressDelay ? FOLLOW.asideStep : 0
+}
+
+/**
+ * Whether a follower is on its way this step (state.going): the calm zone and "he comes first", the same for one
+ * follower and for a group. `delay`: its reaction time. Call once per step, after trackOwner.
+ */
+export function followerGoes(state: FollowState, owner: FollowTarget, distance: number, speed: number, step: number, delay: number = FOLLOW.startDelay): boolean {
+  // A distant selection pauses the approach without moving its leash. Release resumes it.
+  if (owner.xrAttended && distance > FOLLOW.lookReach) return false
+  if (state.going) {
+    if (ownerAttends(state, owner, distance, speed)) plant(state, distance)
+    return state.going
+  }
+  // He came nearer than it was planted for: the calm zone is counted from there.
+  state.leash = Math.min(state.leash, Math.max(FOLLOW.startDistance, distance + FOLLOW.leashSlack))
+  if (distance <= state.leash || ownerAttends(state, owner, distance, speed)) {
+    state.waited = 0
+    return false
+  }
+  state.waited += step
+  if (state.waited < delay && distance < state.leash + FOLLOW.startNow) return false
+  state.going = true
+  state.stuck = 0
+  return true
+}
+
+/** On its way with him at rest: planted once it is `there`, or once it gets no further. */
+export function settleFollower(state: FollowState, distance: number, speed: number, there: boolean, movedBy: number, step: number): boolean {
+  if (speed > FOLLOW.restSpeed) {
+    state.stuck = 0
+    return false
+  }
+  // Far away it never gives up: it may only be turning, or the world is still loading. A wall in between is the
+  // caller's to solve (follow-blocked.ts: round it, or down beside him).
+  state.stuck = movedBy < 0.2 * step && distance <= FOLLOW.leashMax ? state.stuck + step : 0
+  const stuck = state.stuck >= FOLLOW.stuckDelay
+  if (there || stuck) plant(state, distance, stuck)
+  return !state.going
+}
+
+/** Making room for him: one step of `reach` metres, off his path. */
+export function startAside(state: FollowState, owner: FollowTarget, reach: number): void {
+  const aside = asideDirection(state, owner)
+  state.asideFromX = state.x
+  state.asideFromZ = state.z
+  state.asideReach = reach
+  state.asideTime = 0
+  state.asideX = aside.x
+  state.asideZ = aside.z
+  state.act = 'aside'
+}
+
+/** Metres still to go of the step aside. */
+export function asideLeft(state: Pick<FollowState, 'x' | 'z' | 'asideFromX' | 'asideFromZ' | 'asideReach'>): number {
+  return Math.max(0, state.asideReach - Math.hypot(state.x - state.asideFromX, state.z - state.asideFromZ))
+}
+
+/** One frame of making room; false once the step is done, or he no longer walks. */
+export function stepAside(state: FollowState, owner: FollowTarget, distance: number, step: number): boolean {
+  const left = asideLeft(state)
+  state.asideTime += step
+  const stands = owner.walks === false && state.asideReach > FOLLOW.leanStep
+  if (stands || left < 0.02 || distance >= FOLLOW.asideClear || state.asideTime > 1.5) {
+    state.pressed = 0
+    plant(state, distance)
+    return false
+  }
+  const reach = Math.min(FOLLOW.walkSpeed * step, left)
+  state.x += state.asideX * reach
+  state.z += state.asideZ * reach
+  return true
 }
 
 /**
@@ -292,8 +457,6 @@ export function stepFollow(
   home: FollowHome,
   dt: number,
   frozen = false,
-  /** Keep behind him (a follower with a video to watch): never to his side or in front. */
-  behind = false,
 ): FollowStepResult {
   RESULT.moved = false
   RESULT.turned = false
@@ -301,6 +464,7 @@ export function stepFollow(
   if (state.mode === 'home' || state.mode === 'visit' || state.mode === 'stage') return RESULT
   if (frozen || !(dt > 0)) {
     if (state.act !== 'stand') state.act = 'stand'
+    state.lastX = NaN
     return RESULT
   }
   const step = Math.min(dt, 0.1)
@@ -349,11 +513,10 @@ export function stepFollow(
     if (state.act !== 'stand') state.act = 'stand'
     return RESULT
   }
-  // Where he was a step ago (his speed: the keep-behind hold is only for him standing still).
-  const prevX = state.lastX
-  const prevZ = state.lastZ
-  state.lastX = target.x
-  state.lastZ = target.z
+  // Where its own last step really ended (walls and other bodies have their say between two steps).
+  const cameX = state.goalX
+  const cameZ = state.goalZ
+  const speed = trackOwner(state, target, step)
   const dx = target.x - state.x
   const dz = target.z - state.z
   const distance = Math.hypot(dx, dz)
@@ -365,150 +528,50 @@ export function stepFollow(
     state.x = target.x - ux * FOLLOW.stopDistance
     state.z = target.z - uz * FOLLOW.stopDistance
     state.yaw = Math.atan2(ux, uz)
-    state.act = 'stand'
+    plant(state, FOLLOW.stopDistance)
     RESULT.moved = true
     RESULT.turned = true
     return RESULT
   }
 
-  if (state.act === 'stand') {
-    if (distance > FOLLOW.startDistance) state.act = 'walk'
-    else if (distance < FOLLOW.asideDistance) {
-      const aside = asideDirection(state, target)
-      state.asideX = aside.x
-      state.asideZ = aside.z
-      state.act = 'aside'
-    }
-  }
-
-  if (state.act === 'walk') {
-    if (distance <= FOLLOW.stopDistance) {
-      state.act = 'stand'
-    } else {
-      const reach = Math.min(followSpeed(distance) * step, distance - FOLLOW.stopDistance)
-      state.x += (dx / distance) * reach
-      state.z += (dz / distance) * reach
-      RESULT.moved = true
-      const yaw = turnToward(state.yaw, Math.atan2(dx, dz), FOLLOW.turnRate * step)
-      if (yaw !== state.yaw) {
-        state.yaw = yaw
-        RESULT.turned = true
-      }
-      return RESULT
-    }
-  }
-
-  if (state.act === 'behind') {
-    // He walked off meanwhile: follow him as usual. That walk stops at FOLLOW.stopDistance.
-    if (distance > FOLLOW.startDistance) {
-      state.act = 'walk'
-    } else {
-      const left = Math.hypot(state.goalX - state.x, state.goalZ - state.z)
-      const reach = FOLLOW.walkSpeed * step
-      const spotGap = Math.hypot(state.goalX - target.x, state.goalZ - target.z)
-      if (spotGap < FOLLOW.asideDistance) {
-        const aside = asideDirection(state, target)
-        state.asideX = aside.x
-        state.asideZ = aside.z
-        state.act = 'aside'
-      } else if (left <= Math.max(FOLLOW.arriveDistance, reach) && segmentGap(state.x, state.z, state.goalX, state.goalZ, target.x, target.z) >= FOLLOW.asideDistance) {
-        state.x = state.goalX
-        state.z = state.goalZ
-        state.act = 'stand'
-        state.frontFor = 0
-        RESULT.moved = true
-      } else if (left > 1e-6) {
-        const face = stepClearOfOwner(state, target.x, target.z, state.goalX, state.goalZ, reach)
-        RESULT.moved = true
-        const yaw = turnToward(state.yaw, face, FOLLOW.turnRate * step)
-        if (yaw !== state.yaw) {
-          state.yaw = yaw
-          RESULT.turned = true
-        }
-        return RESULT
-      } else {
-        state.act = 'stand'
-        state.frontFor = 0
-      }
-    }
-  }
-
+  const room = state.act === 'aside' ? 0 : makesRoom(state, target, distance, step)
+  if (room) startAside(state, target, room)
   if (state.act === 'aside') {
-    if (distance >= FOLLOW.asideClear) {
-      state.act = 'stand'
-    } else {
-      const reach = FOLLOW.walkSpeed * step
-      const nx = state.x + state.asideX * reach
-      const nz = state.z + state.asideZ * reach
-      const nd = Math.hypot(nx - target.x, nz - target.z)
-      if (nd >= FOLLOW.asideClear) {
-        const scale = FOLLOW.asideClear / nd
-        state.x = target.x + (nx - target.x) * scale
-        state.z = target.z + (nz - target.z) * scale
-      } else {
-        state.x = nx
-        state.z = nz
-      }
+    if (stepAside(state, target, distance, step)) {
       RESULT.moved = true
-      const yaw = turnToward(state.yaw, Math.atan2(state.asideX, state.asideZ), FOLLOW.turnRate * step)
-      if (yaw !== state.yaw) {
-        state.yaw = yaw
-        RESULT.turned = true
+      turnTo(state, Math.atan2(state.asideX, state.asideZ), step, RESULT)
+      return RESULT
+    }
+  } else if (followerGoes(state, target, distance, speed, step)) {
+    const walking = speed > FOLLOW.movingSpeed
+    const movedBy = Math.hypot(state.x - cameX, state.z - cameZ)
+    // goalX / goalZ hold where this step starts from, for the next step's look at how far it got.
+    state.goalX = state.x
+    state.goalZ = state.z
+    if (!settleFollower(state, distance, speed, distance <= FOLLOW.stopDistance, movedBy, step)) {
+      state.act = 'walk'
+      let gx = target.x
+      let gz = target.z
+      let left = distance - FOLLOW.stopDistance
+      if (walking) {
+        // At his shoulder, on the side it is already on, for as long as he walks.
+        const ux = state.ownerVx / speed
+        const uz = state.ownerVz / speed
+        const side = -dx * uz + dz * ux < 0 ? -FOLLOW.shoulderSide : FOLLOW.shoulderSide
+        gx += -ux * FOLLOW.shoulderBack + uz * side
+        gz += -uz * FOLLOW.shoulderBack - ux * side
+        left = Math.hypot(gx - state.x, gz - state.z)
+      }
+      const reach = Math.min(chaseSpeed(left, speed) * step, Math.max(left, 0))
+      if (reach > 1e-6) {
+        const face = stepClearOfOwner(state, target.x, target.z, gx, gz, reach)
+        RESULT.moved = true
+        turnTo(state, face, step, RESULT)
       }
       return RESULT
     }
   }
-
-  // Keeping behind him (a video to watch): anywhere but the cone behind him, or too close, for a moment: back there.
-  if (behind && state.act === 'stand') {
-    const spot = behindSpot(target, FOLLOW.watchBehind)
-    if (spot && distance > 1e-3) {
-      const fx = target.forwardX as number
-      const fz = target.forwardZ as number
-      const flen = Math.hypot(fx, fz)
-      // cos of the angle between where he faces and where it stands from him: -1 straight behind.
-      const ahead = (-dx * fx - dz * fz) / (distance * flen)
-      const off = ahead > -Math.cos(FOLLOW.watchCone) || distance < FOLLOW.watchNear
-      // He turned to it to talk (it is ahead of him, within reach): it stays where it is.
-      const speed = Number.isFinite(prevX) ? Math.hypot(target.x - prevX, target.z - prevZ) / step : 0
-      const faced = watchInReach(ahead, distance, speed)
-      state.frontFor = off && !faced ? state.frontFor + step : 0
-      if (state.frontFor >= FOLLOW.watchDelay) {
-        state.goalX = spot.x
-        state.goalZ = spot.z
-        state.act = 'behind'
-        state.frontFor = 0
-        return RESULT
-      }
-    }
-  }
-
-  // Standing in front of him (between him and what he faces): after a moment, to one step behind him.
-  if (!behind && state.act === 'stand') {
-    const behind = behindSpot(target)
-    if (behind && distance > 1e-3 && distance < FOLLOW.frontReach) {
-      const fx = target.forwardX as number
-      const fz = target.forwardZ as number
-      const flen = Math.hypot(fx, fz)
-      const ahead = (-dx * fx - dz * fz) / (distance * flen)
-      state.frontFor = ahead > Math.cos(FOLLOW.frontAngle) ? state.frontFor + step : 0
-      if (state.frontFor >= FOLLOW.frontDelay) {
-        // An approach already at the 2.5 m stop stays. A step-aside that has reached the clear stays.
-        // Anyone else already standing in front still walks to the spot behind him.
-        const atApproachStop = Math.abs(distance - FOLLOW.stopDistance) <= 0.1
-        const atClear = Math.abs(distance - FOLLOW.asideClear) <= 0.05
-        if (atApproachStop || atClear) {
-          state.frontFor = 0
-        } else {
-          state.goalX = behind.x
-          state.goalZ = behind.z
-          state.act = 'behind'
-          state.frontFor = 0
-          return RESULT
-        }
-      }
-    } else state.frontFor = 0
-  }
+  if (state.act !== 'stand') state.act = 'stand'
 
   // Standing: turn toward the owner. A small deadband keeps it from twitching; a turn, once begun, is finished.
   if (distance > 1e-3) {
@@ -516,13 +579,7 @@ export function stepFollow(
     const off = Math.abs(wrapAngle(want - state.yaw))
     if (off > FOLLOW.turnDeadband) state.turning = true
     else if (off < 1e-3) state.turning = false
-    if (state.turning) {
-      const yaw = turnToward(state.yaw, want, FOLLOW.turnRate * step)
-      if (yaw !== state.yaw) {
-        state.yaw = yaw
-        RESULT.turned = true
-      }
-    }
+    if (state.turning) turnTo(state, want, step, RESULT)
   }
   return RESULT
 }
@@ -587,7 +644,7 @@ export const VISIT = {
   arriveDistance: 0.1,
   /**
    * It came to be near the owner: when they move this much further off than where it waits, it comes along
-   * (sooner than an agent that merely follows, which waits for 7 m), so its prompt stays within reach.
+   * (sooner than an agent that merely follows), so its prompt stays within reach.
    */
   comeAlong: 2,
 } as const
@@ -669,9 +726,11 @@ export function stepVisit(
   if (state.mode !== 'visit') return result
   if (frozen || !(dt > 0) || !target) {
     if (state.act !== 'stand') state.act = 'stand'
+    state.lastX = NaN
     return result
   }
   const step = Math.min(dt, 0.1)
+  const speed = trackOwner(state, target, step)
   const dx = target.x - state.x
   const dz = target.z - state.z
   const distance = Math.hypot(dx, dz)
@@ -692,13 +751,26 @@ export function stepVisit(
     result.picked = true
   }
 
-  if (state.act === 'stand') {
-    if (distance < FOLLOW.asideDistance) {
-      const aside = asideDirection(state, target)
-      state.asideX = aside.x
-      state.asideZ = aside.z
-      state.act = 'aside'
-    } else if (!state.hasGoal || state.goalHold !== hold || distance > comeAlongLimit()) {
+  const room = state.act === 'aside' ? 0 : makesRoom(state, target, distance, step)
+  /** Right where it stands is its place. */
+  const stayHere = () => {
+    state.act = 'stand'
+    state.goalX = state.x
+    state.goalZ = state.z
+    state.goalHold = hold
+    state.goalDistance = distance
+    state.hasGoal = state.goalArrived = true
+    result.picked = true
+    result.arrived = !hold
+  }
+  // He walks to it before it is there: it stops for him. Near enough to talk, this is its place.
+  const approaching = !hold && speed > FOLLOW.movingSpeed && ownerAttends(state, target, distance, speed)
+  if (!room && (target.xrAttended || approaching) && state.act !== 'aside' && !(state.hasGoal && state.goalArrived)) {
+    state.act = 'stand'
+    if (!hold && distance <= FOLLOW.lookReach) stayHere()
+  } else if (state.act === 'stand') {
+    if (room) startAside(state, target, room)
+    else if (!state.hasGoal || state.goalHold !== hold || distance > comeAlongLimit()) {
       // First time, the owner became free or busy, or they walked off: (re)take a spot and go there.
       takeSpot()
       state.act = 'walk'
@@ -723,13 +795,8 @@ export function stepVisit(
         takeSpot()
         return result
       }
-      const aside = asideDirection(state, target)
-      state.asideX = aside.x
-      state.asideZ = aside.z
-      state.act = 'aside'
-      state.hasGoal = false
-      state.goalDistance = 0
-      state.goalArrived = false
+      // It is right beside him: nearer than it would have come, and near enough.
+      stayHere()
     } else if (left <= Math.max(VISIT.arriveDistance, reach) && segmentGap(state.x, state.z, state.goalX, state.goalZ, target.x, target.z) >= FOLLOW.asideDistance) {
       if (left > 0) {
         state.x = state.goalX
@@ -749,24 +816,15 @@ export function stepVisit(
   }
 
   if (state.act === 'aside') {
-    // The spot was blocked. Once the agent itself is clear of the 1 m aside, pick again.
-    if (!state.hasGoal && distance >= FOLLOW.asideDistance) {
-      takeSpot()
-      state.act = 'walk'
-      return result
-    }
-    if (distance >= FOLLOW.asideClear) {
-      state.act = 'stand'
+    if (!stepAside(state, target, distance, step)) {
       // The owner walked into an agent that had already arrived. It stays where the step aside took it.
       state.goalX = state.x
       state.goalZ = state.z
       state.goalDistance = distance
-      state.goalArrived = true
+      state.hasGoal = state.goalArrived = true
+      state.goalHold = hold
       result.picked = true
     } else {
-      const reach = FOLLOW.walkSpeed * step
-      state.x += state.asideX * reach
-      state.z += state.asideZ * reach
       result.moved = true
       turnTo(state, Math.atan2(state.asideX, state.asideZ), step, result)
       return result

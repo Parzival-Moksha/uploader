@@ -1,7 +1,7 @@
 import type { CarbonMission } from './carbon-missions'
 import type { Mission } from './village-missions'
 import { isNamedIn } from './mission-dispatch'
-import { headOf } from './mission-status'
+import { fieldsFirst, headOf } from './mission-status'
 import { doneText, missionDoneAt } from './mission-done'
 import { formatAssignedAgents, type SiliconMissionAccounting } from './silicon-accounting'
 import { activeLane, type WorkActive } from './work-vow'
@@ -60,7 +60,7 @@ export function applySavedCarbonScore<T extends CarbonMission>(list: T[] | null,
 }
 export function siliconListItem(m: Mission, names: string[] = []): MissionListItem {
   const head: Record<string, string> = {}
-  for (const line of m.markdown.replace(/\r\n?/g, '\n').split('\n')) {
+  for (const line of fieldsFirst(m.markdown).replace(/\r\n?/g, '\n').split('\n')) {
     if (!line.trim() || line.startsWith('#') || !line.includes(':')) break
     head[line.slice(0, line.indexOf(':')).trim().toLowerCase()] = line.slice(line.indexOf(':') + 1).trim()
   }

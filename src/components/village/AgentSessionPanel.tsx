@@ -14,7 +14,7 @@ import { CUSTOM_MODEL_VALUE, cleanModelId, harnessModelOptions, type ModelOption
 import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
 import { effectiveStatus, isClaudeParked, type EngineAgentState } from '../../store/slices/agentEngineSlice'
-import { getAgentEngineClient } from '../../lib/agent-engine-client'
+import { ENGINE_OLDER_THAN_PAGE, getAgentEngineClient, isUnknownCommandError } from '../../lib/agent-engine-client'
 import { beginCancel, beginMove, moveView, movePhase, runtimeMoves, type MovePhase } from '../../lib/village/runtime-move'
 import { showNotice } from '../forge/GlobalNotice'
 import { AgentSessionView, StatusPill } from './AgentSessionView'
@@ -32,6 +32,7 @@ import {
   pressVillageView,
   villageEscape,
 } from './village-actions'
+import { AgentUnbuiltNote } from './AgentUnbuiltNote'
 import { VillageComposer } from './VillageComposer'
 import { EffortSelect } from './EffortSelect'
 import { AccountSelect } from './AccountSelect'
@@ -55,7 +56,7 @@ import { useKitStyle } from '@/components/ui-kit'
 import { raiseLayer, useLayer } from '@/lib/ui-kit/layers'
 import { isAcpRuntime, RUNTIME_LABEL, type EngineRuntime } from '../../lib/agent-engine-types'
 import { runtimeMenuBlocked } from './runtime-choice'
-import { modePickFor, moveModeWords, rememberApplies, saveMoveMode, savedMoveMode, type MoveModeChoice } from './runtime-modes'
+import { keptNothing, moveMenu, moveModeWords, savableMode, saveMoveMode, savedMoveMode, withoutThere, type MenuLine, type MoveOffer, type MoveOffers } from './runtime-modes'
 
 
 function useViewport() {
@@ -279,7 +280,9 @@ export function AgentSessionPanel() {
 
       {/* Keyed by agent: N to the next agent gets a fresh box, and T's "mic on" request finds it. The build's page has
           none: it is read-only, the foreman's own thread is one tab away. */}
-      {panelTab === 'mindcraft' || showingBuild || mazed ? null : agent.owned ? (
+      {panelTab === 'mindcraft' || showingBuild || mazed ? null : agent.unbuilt ? (
+        <AgentUnbuiltNote agent={agent} />
+      ) : agent.owned ? (
         agent.alive || agent.status !== 'error' ? composer : (
           <div className="shrink-0 border-t border-white/10 pt-2 text-[11.5px] text-rose-100/90">
             The process stopped. Sending a message restarts it.
@@ -409,9 +412,6 @@ const PANEL_RUNTIMES: Array<[EngineRuntime, string]> = [
   ['opencode', 'OpenCode'],
 ]
 
-/** The mode a move starts from: on Gemini by the standing pick, the one from before it (as the engine reads it). */
-const modeOfMove = (agent: EngineAgentState) => (agent.runtime === 'gemini' && agent.permissionMode === 'bypassPermissions' && agent.beforeStanding ? agent.beforeStanding.mode : agent.permissionMode) || null
-
 /**
  * The move in flight and its result, per agent and per request, kept in the page-wide store (runtime-move.ts) so leaving
  * Settings for the chat and coming back finds it still going. The handlers below are thin: beginMove / beginCancel hold the rules.
@@ -435,7 +435,7 @@ function useRuntimeMove(agent: EngineAgentState) {
 }
 
 /** Address, model and key for a move onto Any model. The command waits until Move. The key, if typed, is kept on this page first. */
-function PiMove({ agent, pending, run, onCancel }: { agent: EngineAgentState; pending: boolean; run: (target: string, label: string, lands: string, call: MoveCall) => boolean; onCancel: () => void }) {
+function PiMove({ agent, offer, pending, run, onCancel }: { agent: EngineAgentState; offer: MoveOffer | null; pending: boolean; run: (target: string, label: string, lands: string, call: MoveCall) => boolean; onCancel: () => void }) {
   const [address, setAddress] = useState(ENDPOINT_PICKS[0].baseUrl)
   const [model, setModel] = useState('')
   const [api, setApi] = useState<'openai' | 'anthropic'>('openai')
@@ -444,11 +444,8 @@ function PiMove({ agent, pending, run, onCancel }: { agent: EngineAgentState; pe
   const keyName = endpointKeyName(address)
   const keyKept = Boolean(keyName && kept.includes(keyName))
   const reach = endpointReach(address)
-  const mode = modeOfMove(agent) || ''
-  const modeOk = mode === '' || mode === 'default'
-  // Pi has one mode, asking before every write. An agent in another mode picks it explicitly; the engine never does it for him.
-  const [askFirst, setAskFirst] = useState(false)
-  const ready = reach !== 'bad' && Boolean(model.trim()) && (modeOk || askFirst)
+  // Pi has no way to ask, and the button says so: pressing it is his pick. An agent that asked nothing before keeps its own mode's name.
+  const ready = reach !== 'bad' && Boolean(model.trim())
   useEffect(() => {
     let live = true
     getAgentEngineClient().cmd('modelKeys', {}).then(r => { if (live) setKept((r.keys || []).filter(k => k.set).map(k => k.name)) }).catch(() => { /* an older engine: no keys yet */ })
@@ -470,7 +467,8 @@ function PiMove({ agent, pending, run, onCancel }: { agent: EngineAgentState; pe
         agentId: agent.id,
         runtime: 'pi',
         book: true,
-        ...(!modeOk && askFirst ? { mode: 'default' } : {}),
+        ...(offer && !offer.refused ? {} : { mode: 'bypassPermissions' }),
+        promised: 'nothing',
         endpoint: { ...endpoint, ...(used ? { keyName: used } : {}) },
       })
     })
@@ -482,25 +480,21 @@ function PiMove({ agent, pending, run, onCancel }: { agent: EngineAgentState; pe
       <KitTextField label="Model" value={model} onChange={event => setModel(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. qwen3:32b" hint="its name as that address knows it" />
       <KitTextField type="password" autoComplete="off" label="Key (optional)" value={key} onChange={event => setKey(event.target.value)} onKeyDown={stopKeys} hint="only if the address asks for one; kept in the keychain on this computer" />
       <div className="text-[12px] opacity-70" data-any-model-key={keyKept ? 'kept' : 'none'}>{keyKept ? 'A key is kept for this address.' : 'No key kept for this address.'}</div>
-      {!modeOk && (
-        <div data-pi-mode-pick className="flex flex-col gap-2 rounded-md border border-white/10 p-2">
-          <div className="text-[12px] opacity-80">{MODE_LABEL[mode] || mode} does not exist on Pi. How should {agent.name} work there?</div>
-          <div className="flex flex-wrap gap-2">
-            <KitButton type="button" variant={askFirst ? 'primary' : 'plain'} disabled={pending} onClick={() => setAskFirst(v => !v)}>{askFirst ? '✓ ' : ''}Asks before every write</KitButton>
-          </div>
-        </div>
-      )}
+      <div data-pi-asks className="text-[12px] opacity-80">Pi has no way to ask: {agent.name} would run commands and change files there by itself.</div>
       <KitSelectField label="It speaks" value={api} onChange={event => setApi(event.target.value === 'anthropic' ? 'anthropic' : 'openai')} onKeyDown={stopKeys} title="Almost every address speaks the OpenAI style.">
         <option value="openai">OpenAI style (most addresses)</option>
         <option value="anthropic">Anthropic style</option>
       </KitSelectField>
       <div className="flex flex-wrap gap-2">
-        <KitButton type="button" variant="primary" disabled={pending || !ready} onClick={move}>Move</KitButton>
+        <KitButton type="button" variant="primary" disabled={pending || !ready} onClick={move}>Move, it asks nothing there</KitButton>
         <KitButton type="button" variant="plain" disabled={pending} onClick={onCancel}>Cancel</KitButton>
       </div>
     </div>
   )
 }
+
+/** The menu's value while a move runs. */
+const MOVING = '__moving'
 
 /** Runtime, from his click, between turns: same avatar, home, memory and mission, a fresh session. Any model waits for an address and a model. */
 export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
@@ -508,18 +502,21 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
   const { view: { switching, result: moveResult, cancelling }, run, cancel: takeBack } = useRuntimeMove(agent)
   const pending = cancelling || Boolean(switching)
   const [picked, setPicked] = useState<EngineRuntime | null>(null)
-  const [needsMode, setNeedsMode] = useState<EngineRuntime | null>(null)
-  const [rememberFor, setRememberFor] = useState<EngineRuntime | null>(null)
+  const [remember, setRemember] = useState(false)
+  // Said here and not as a notice: the one that says it has moved would take its place at once.
+  const [notKept, setNotKept] = useState<{ agent: string; text: string } | null>(null)
   const [, bump] = useState(0)
   const current = (agent.runtime || 'claude') as EngineRuntime
-  // With strict permissions on, the engine does not apply the standing pick: Gemini is then asked about like the others.
-  const [strict, setStrict] = useState(false)
+  // What a move to each app does now, from the engine; asked again when his agent's mode or app changes, and each time he goes to the menu.
+  const [got, setGot] = useState<{ of: string; offers: MoveOffers | 'unknown' } | null>(null)
+  const of = `${agent.id} ${current}`
+  const offers = got?.of === of ? got.offers : null // never another agent's answer
+  const [asked, askAgain] = useState(0)
   useEffect(() => {
     let live = true
-    getAgentEngineClient().cmd('strictPermissions', {}).then(r => { if (live) setStrict(r.data?.on === true) }).catch(() => { /* an older engine */ })
+    getAgentEngineClient().cmd('moveOffers', { agentId: agent.id }).then(r => { if (live && r.data?.offers) setGot({ of, offers: r.data }) }).catch(error => { if (live && (isUnknownCommandError(describeError(error)) || describeError(error).includes(ENGINE_OLDER_THAN_PAGE))) setGot({ of, offers: 'unknown' }) })
     return () => { live = false }
-  }, [agent.id, current])
-  const moveFrom = modeOfMove(agent)
+  }, [agent.id, of, agent.permissionMode, agent.effectivePermissionMode, agent.locked, agent.allowedOnly, asked])
   const shown = picked || current
   const blocked = runtimeMenuBlocked(agent)
   // Working is no longer a reason to refuse: the pick is booked and the agent moves at its next pause (the owner, 9 Dec).
@@ -532,53 +529,47 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
     : working
       ? 'It is working. Pick a runtime and it moves at its next pause.'
       : 'Same avatar, home, memory and mission. A fresh session on the runtime you pick. It is told its handover file, up to 20 recent messages, excerpts of up to 10 of your recent requests (400 characters each), and a short summary of its recent history when one could be written. The rest of the older thread stays on disk; the new session does not read it.'
-  useEffect(() => { setPicked(null); setNeedsMode(null); setRememberFor(null) }, [agent.id, current])
-  const moveTo = (runtime: string, mode?: string) => {
-    const label = labelOf(runtime)
-    const lands = mode || (runtime === 'gemini' && !strict ? 'bypassPermissions' : '') // what the move lands in, for the words
-    setNeedsMode(null)
-    setRememberFor(null)
-    run(runtime, label, lands ? moveModeWords(runtime, lands).toLowerCase() : '', () => getAgentEngineClient().cmd('changeRuntime', { agentId: agent.id, runtime, book: true, ...(mode ? { mode } : {}) }))
+  useEffect(() => { setPicked(null) }, [agent.id, current])
+  const lines = moveMenu(offers, PANEL_RUNTIMES, current, savedMoveMode)
+  const moveTo = (line: MenuLine) => {
+    if (remember) {
+      // Not every line has a mode to keep: then nothing is kept, and a pick he saved before stays as it is.
+      const keep = savableMode(line)
+      if (keep) saveMoveMode(line.runtime, keep)
+      const earlier = savedMoveMode(line.runtime)
+      setNotKept(keep ? null : { agent: agent.id, text: keptNothing(labelOf(line.runtime), earlier ? withoutThere(moveModeWords(line.runtime, earlier)) : null) })
+      setRemember(false)
+    } else setNotKept(null)
+    run(line.runtime, labelOf(line.runtime), line.words ? withoutThere(line.words) : '', () => getAgentEngineClient().cmd('changeRuntime', { agentId: agent.id, runtime: line.runtime, book: true, ...(line.mode ? { mode: line.mode } : {}), ...(line.lands ? { promised: line.lands } : {}) }))
   }
-  const choices: readonly MoveModeChoice[] = needsMode ? modePickFor(needsMode, moveFrom) : []
   const savedForAny = (['gemini', 'grok', 'codex', 'hermes'] as const).filter(r => savedMoveMode(r))
+  const refused = offers && offers !== 'unknown' ? [...new Set(Object.values(offers.offers).filter(o => o.refused && !o.pick).map(o => o.refused as string))] : []
   return (
     <div className="flex flex-col gap-2">
       <KitSelectField
         label="Runtime"
         data-agent-runtime={shown}
-        value={switching ? switching.runtime : shown}
+        value={switching ? MOVING : shown}
         disabled={!can}
         hint={hint}
+        onFocus={() => askAgain(n => n + 1)}
         onChange={event => {
-          const runtime = event.target.value as EngineRuntime
+          const line = lines.find(l => l.value === event.target.value)
           // Taking a booked move back is the button's job; the menu only changes what is picked.
-          if (!runtime || runtime === current) { setPicked(null); setNeedsMode(null); setRememberFor(null); return }
-          setNeedsMode(null)
-          setRememberFor(null)
-          if (runtime === 'pi') { setPicked('pi'); return }
+          if (!line || line.runtime === current) { setPicked(null); return }
+          if (line.runtime === 'pi') { setPicked('pi'); return }
           setPicked(null)
-          // Gemini moves straight away: asks nothing is his standing pick (the engine's); only a pick he saved here overrides it.
-          if (runtime === 'gemini' && !strict) { moveTo(runtime, savedMoveMode(runtime) || undefined); return }
-          // His mode has no equivalent there (auto, plan, dontAsk): he picks one of the runtime's own, or uses his saved choice. The engine never picks.
-          if (modePickFor(runtime, moveFrom).length) {
-            const saved = savedMoveMode(runtime)
-            if (saved) moveTo(runtime, saved)
-            else setNeedsMode(runtime)
-            return
-          }
-          moveTo(runtime)
+          moveTo(line)
         }}
         onKeyDown={event => event.stopPropagation()}
       >
         {!PANEL_RUNTIMES.some(([id]) => id === current) && <option value={current}>{RUNTIME_LABEL[current]}</option>}
-        {PANEL_RUNTIMES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        {/* Its own line while a move runs: an app may have only lines with a mode, and none of them says that it is on its way. */}
+        {switching && <option value={MOVING}>Moving to {switching.label}...</option>}
+        {lines.map(line => <option key={line.value} value={line.value} disabled={line.disabled}>{line.label}</option>)}
       </KitSelectField>
-      {can && !switching && (
-        <div data-runtime-asks className="text-[12px] opacity-80">
-          {current !== 'gemini' && (savedMoveMode('gemini') || 'bypassPermissions') === 'bypassPermissions' ? 'On Gemini this agent asks nothing before it runs commands, unless Strict permissions is on. ' : ''}Pi never asks, and OpenCode asks only if its own settings say so.
-        </div>
-      )}
+      {can && !switching && refused.length > 0 && <div data-runtime-refused className="text-[12px] opacity-80">{refused.join(' ')}</div>}
+      {can && !switching && offers === 'unknown' && <div data-runtime-unknown className="text-[12px] opacity-80">The engine is older than this page and cannot say what an agent asks after a move. Pick how it should work there.</div>}
       {switching && (
         <div data-runtime-switching={switching.runtime} role="status" aria-live="polite" className="flex items-center gap-2 text-[12px] text-sky-100">
           <span aria-hidden className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-sky-300/40 border-t-sky-200" />
@@ -592,34 +583,26 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
       )}
       {booked && (
         <div data-runtime-booked={booked.runtime} className="flex flex-wrap items-center gap-2 text-[12px]">
-          <span>Moves to {labelOf(booked.runtime)} at its next pause{booked.mode || (booked.runtime === 'gemini' && !strict) ? ` (${moveModeWords(booked.runtime, booked.mode || 'bypassPermissions').toLowerCase()})` : ''}.</span>
+          <span>Moves to {labelOf(booked.runtime)} at its next pause{booked.mode ? ` (${withoutThere(moveModeWords(booked.runtime, booked.mode))})` : booked.promised === 'nothing' ? ' (asks nothing)' : ''}.</span>
           <KitButton type="button" variant="plain" disabled={pending} onClick={takeBack}>Take it back</KitButton>
         </div>
       )}
-      {needsMode && choices.length > 0 && (
-        <div data-runtime-mode-pick={needsMode} className="flex flex-col gap-2 rounded-md border border-white/10 p-2">
-          <div className="text-[12px] opacity-80">{MODE_LABEL[moveFrom || ''] || moveFrom} does not exist on {labelOf(needsMode)}. How should {agent.name} work there?</div>
-          <div className="flex flex-wrap gap-2">
-            {choices.map(c => (
-              <KitButton key={c.mode} type="button" variant="primary" disabled={pending} onClick={() => { if (rememberApplies(rememberFor, needsMode)) saveMoveMode(needsMode, c.mode); moveTo(needsMode, c.mode) }}>{c.words}</KitButton>
-            ))}
-            <KitButton type="button" variant="plain" disabled={pending} onClick={() => { setNeedsMode(null); setPicked(null); setRememberFor(null) }}>Cancel</KitButton>
-          </div>
-          <label className="flex items-center gap-2 text-[12px] opacity-80">
-            <input type="checkbox" checked={rememberApplies(rememberFor, needsMode)} onChange={event => setRememberFor(event.target.checked ? needsMode : null)} />
-            Use my pick for every move to {labelOf(needsMode)}
-          </label>
-        </div>
+      {can && !switching && picked !== 'pi' && (
+        <label data-runtime-remember className="flex items-center gap-2 text-[12px] opacity-80">
+          <input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
+          Keep the way I pick now for every move to that app
+        </label>
       )}
-      {!needsMode && savedForAny.length > 0 && current === 'claude' && (
+      {notKept?.agent === agent.id && <div data-runtime-not-kept role="status" className="text-[12px] opacity-80">{notKept.text}</div>}
+      {savedForAny.length > 0 && current === 'claude' && (
         <div data-runtime-saved-modes className="text-[12px] opacity-70">
           {savedForAny.map(r => (
-            <span key={r} className="mr-3">Moves to {labelOf(r)}: {moveModeWords(r, savedMoveMode(r) || '').toLowerCase()} (your saved pick){' '}
-              <button type="button" className="underline" onClick={() => { saveMoveMode(r, null); bump(n => n + 1) }}>forget</button></span>
+            <span key={r} className="mr-3">Moves to {labelOf(r)}: {withoutThere(moveModeWords(r, savedMoveMode(r) || ''))} (your saved pick){' '}
+              <button type="button" className="underline" onClick={() => { saveMoveMode(r, null); setNotKept(null); bump(n => n + 1) }}>forget</button></span>
           ))}
         </div>
       )}
-      {picked === 'pi' && current !== 'pi' && <PiMove agent={agent} pending={pending} run={run} onCancel={() => setPicked(null)} />}
+      {picked === 'pi' && current !== 'pi' && <PiMove agent={agent} offer={offers && offers !== 'unknown' ? offers.offers.pi || null : null} pending={pending} run={run} onCancel={() => setPicked(null)} />}
     </div>
   )
 }
@@ -662,7 +645,7 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
           {isAcpRuntime(agent.runtime) && (() => {
             const reported = agent.modes?.length ? agent.modes : agent.runtime === 'hermes' ? HERMES_MODES : agent.runtime === 'grok' ? GROK_MODES : []
             const modes = acpModesFor(agent.runtime, agent.runtime === 'grok' ? [...new Set([...GROK_MODES, ...reported])] : reported)
-            const choice = acpModeChoice(modes, agent.permissionMode, agent.effectivePermissionMode)
+            const choice = acpModeChoice(modes, agent.permissionMode, agent.effectivePermissionMode, agent.asksNote)
             return (
             <div className="flex flex-col gap-1">
             <KitSelectField
@@ -678,6 +661,7 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
                 <option value="">{choice.emptyLabel}</option>
                 {modes.map(mode => <option key={mode} value={mode}>{agent.runtime === 'opencode' && mode === 'bypassPermissions' ? "Don't ask (asks nothing)" : ACP_MODE_LABEL[mode] || mode}</option>)}
             </KitSelectField>
+            {agent.asksNote && <div className="kit-hint" data-asks-note>{agent.asksNote}</div>}
             {agent.runtime === 'gemini' && <div className="kit-hint" data-gemini-mode-state>In effect: {agent.effectivePermissionMode ? ACP_MODE_LABEL[agent.effectivePermissionMode] || agent.effectivePermissionMode : 'not yet reported'}. Bypass is a launch mode; entering or leaving it restarts this agent with the same session.</div>}
             </div>
             )

@@ -10,6 +10,7 @@
 // the missions board script.
 
 import { matchesControl } from '@/lib/controls/keybindings'
+import { fieldsFirst } from './mission-status'
 import type { SiliconMissionAccounting } from './silicon-accounting'
 import type { Vec3 } from './village-layout'
 
@@ -89,7 +90,7 @@ function firstParagraph(lines: string[], from: number): string {
 
 export function parseMission(file: string, text: string): Mission {
   const markdown = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
-  const lines = markdown.split('\n')
+  const lines = fieldsFirst(markdown).split('\n')
   const head: Record<string, string> = {}
   let bodyStart = 0
   for (; bodyStart < lines.length; bodyStart += 1) {

@@ -5,6 +5,8 @@
 //   POST   { file, who, text, guess? }  one more entry in the mission's log        (or { create: title, who })
 //   PUT    { file, markdown, expected } the whole text, refused when the file changed meanwhile
 // Local requests only: these are the owner's own notes, and agents edit the same files.
+// GET answers scripts and agents; PATCH, POST and PUT speak as the owner (defaulting by/who to 'owner'),
+// so only the Oasis page in a browser may write here (not scripts, agents or automated pages).
 // (/api/missions is the old SQLite mission system; this one is the markdown folder.)
 
 import { promises as fs } from 'node:fs'
@@ -19,6 +21,8 @@ import { emptySiliconAccounting, unknownSiliconAccounting } from '@/lib/village/
 import { questionsDir } from '@/lib/village/carbon-server'
 import { isMissionFile, parseMission, rankMissions } from '@/lib/village/village-missions'
 import { appendMissionLog, missionFileName, newMissionMarkdown, setMissionHeader, type MissionHeaderPatch } from '@/lib/village/village-mission-edit'
+import { fromOasisPage } from '@/lib/village/own-mission'
+import { isAutomationRequest } from '@/lib/village/work-vow'
 import { removeHeader, setHeader } from '../../../../../packages/oasis-agent-engine/src/mission-thread.js'
 import { MissionBusyError, withMissionLock } from '../../../../../packages/oasis-agent-engine/src/mission-file-lock.js'
 import { isDoneState } from '@/lib/village/mission-list'
@@ -45,6 +49,19 @@ async function readMission(file: string): Promise<string> {
 
 function fail(status: number, error: string) {
   return NextResponse.json({ error }, { status })
+}
+
+/** Writes speak as the owner (defaulting by/who to 'owner'): only the Oasis page in a real browser may write here. */
+function guardPageWrite(request: NextRequest): Response | null {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
+  if (!fromOasisPage(request.headers.get('origin'), request.headers.get('host'))) {
+    return fail(403, 'Only the Oasis page can edit or log on a mission here. Agents edit the mission file or use me.mjs thread.')
+  }
+  if (isAutomationRequest(request.headers.get('user-agent'), null)) {
+    return fail(403, 'automated pages cannot edit missions')
+  }
+  return null
 }
 
 // Inline edits and log writes must not put an old, open copy back over Done or an agent's reply.
@@ -95,9 +112,10 @@ export async function GET(request: NextRequest) {
 
 /** Header lines. What changed is written into the log, so scores keep a history. */
 export async function PATCH(request: NextRequest) {
-  const denied = guardAgentRoute(request)
+  const denied = guardPageWrite(request)
   if (denied) return denied
   const body = await request.json().catch(() => null) as { file?: unknown; patch?: MissionHeaderPatch; by?: unknown } | null
+  if (isAutomationRequest(request.headers.get('user-agent'), body)) return fail(403, 'automated pages cannot edit missions')
   const file = missionPath(body?.file)
   if (!file || !body?.patch || typeof body.patch !== 'object') return fail(400, 'file and patch are required')
   const patch = body.patch
@@ -118,9 +136,10 @@ export async function PATCH(request: NextRequest) {
 
 /** One more entry in the log, or a new mission. */
 export async function POST(request: NextRequest) {
-  const denied = guardAgentRoute(request)
+  const denied = guardPageWrite(request)
   if (denied) return denied
   const body = await request.json().catch(() => null) as { file?: unknown; who?: unknown; text?: unknown; guess?: { who?: unknown; text?: unknown }; create?: unknown } | null
+  if (isAutomationRequest(request.headers.get('user-agent'), body)) return fail(403, 'automated pages cannot edit missions')
   const who = typeof body?.who === 'string' && body.who.trim() ? body.who : 'owner'
   if (typeof body?.create === 'string' && body.create.trim()) {
     const name = missionFileName(body.create)
@@ -149,9 +168,10 @@ export async function POST(request: NextRequest) {
 
 /** The whole text. `expected` is what the editor started from: a file changed meanwhile is not overwritten. */
 export async function PUT(request: NextRequest) {
-  const denied = guardAgentRoute(request)
+  const denied = guardPageWrite(request)
   if (denied) return denied
   const body = await request.json().catch(() => null) as { file?: unknown; markdown?: unknown; expected?: unknown } | null
+  if (isAutomationRequest(request.headers.get('user-agent'), body)) return fail(403, 'automated pages cannot edit missions')
   const file = missionPath(body?.file)
   if (!file || typeof body?.markdown !== 'string' || typeof body.expected !== 'string') return fail(400, 'file, markdown and expected are required')
   if (body.markdown.length > MAX_BYTES) return fail(413, 'too long')

@@ -2,7 +2,8 @@ import { Server, matchMaker } from '@colyseus/core'
 import { WebSocketTransport } from '@colyseus/ws-transport'
 import http from 'node:http'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
-import { WorldRoom } from './rooms/WorldRoom.js'
+import { WorldRoom, resolveInternalCommandSecret } from './rooms/WorldRoom.js'
+import { markWorldDeleted, sameSecret } from './deleted-worlds.js'
 import { getRosterStats, getWorldPlayers, getWorldRoomMetrics, rosterHasSession } from './world-roster.js'
 import { isLocalAsk, worldCounts } from './commons-copies.js'
 import { worldRoomsFromListings } from './room-numbers.js'
@@ -121,6 +122,32 @@ const httpServer = http.createServer((req, res) => {
       .then(listings => {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
         res.end(JSON.stringify({ ok: true, counts: worldCounts(listings, worldIds) }))
+      })
+      .catch(error => {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: String(error?.message || error) }))
+      })
+    return
+  }
+  // POST /world-deleted?worldId=X: the page server says that a world's maker deleted it; its rooms end without saving.
+  // This machine only, never through a proxy, with the secret both servers share.
+  if (url.startsWith('/world-deleted')) {
+    const worldId = new URL(url, 'http://internal').searchParams.get('worldId') || ''
+    let trusted = false
+    try { trusted = isLocalAsk(req.socket.remoteAddress, req.headers) && sameSecret(req.headers['x-oasis-room-secret'], resolveInternalCommandSecret()) } catch { /* no secret set: nobody is trusted */ }
+    if (req.method !== 'POST' || !trusted || !/^[A-Za-z0-9_:.-]{1,96}$/.test(worldId)) {
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      res.end('oasis-room-server')
+      return
+    }
+    markWorldDeleted(worldId)
+    matchMaker.query({ name: 'world' })
+      .then(listings => Promise.allSettled(listings
+        .filter(listing => (listing.metadata as { worldId?: string } | undefined)?.worldId === worldId)
+        .map(listing => matchMaker.remoteRoomCall(listing.roomId, 'endDeleted'))))
+      .then(rooms => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, rooms: rooms.length }))
       })
       .catch(error => {
         res.writeHead(500, { 'content-type': 'application/json' })

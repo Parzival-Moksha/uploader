@@ -124,7 +124,17 @@ function browserDeps(): TylerDeps {
       return data.ok && data.cwd ? { ok: true, cwd: data.cwd, allowRules: data.allowRules ?? null } : { ok: false, error: data.error || `Tyler's folder could not be made (HTTP ${response.status}).` }
     },
     // Codex's first start may fetch its bridge (about 540 MB, once): give it time.
-    spawn: async args => (args.runtime === 'codex' ? (await client()).cmd('spawnAgent', args, { timeoutMs: 10 * 60_000 }) : (await client()).spawnAgent(args)),
+    spawn: async args => {
+      // As from the summon menu: not drawn until its show begins (summon-cast.ts).
+      const [engine, { expectSummonShow }, { useOasisStore }] = await Promise.all([client(), import('@/components/village/summon-cast'), import('@/store/oasisStore')])
+      const show = expectSummonShow(Object.keys(useOasisStore.getState().agentEngine.agents))
+      try {
+        const agent = await (args.runtime === 'codex' ? engine.cmd('spawnAgent', args, { timeoutMs: 10 * 60_000 }) : engine.spawnAgent(args)) as Awaited<ReturnType<typeof engine.spawnAgent>>
+        if (agent.sessionId) show.claim(agent.id)
+        else show.cancel()
+        return agent
+      } catch (error) { show.cancel(); throw error }
+    },
     arrive: agentId => { void import('@/components/village/summon-arrival').then(m => m.afterSummon(agentId, { here: true, avatar: TYLER_BODY, role: TYLER_ROLE })) },
     send: async (agentId, text) => (await client()).send(agentId, text),
     readSetup,

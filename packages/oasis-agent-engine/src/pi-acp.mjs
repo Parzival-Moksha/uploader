@@ -8,14 +8,18 @@
 //   OASIS_MODEL_API       openai-completions (default) | anthropic-messages
 //   OASIS_MODEL_KEY       the key, if the endpoint needs one. models.json names $OASIS_MODEL_KEY (Pi 1.8 expands
 //                         $NAME; a bare name is sent as the key itself). The value is never written.
+//   OASIS_PI_SESSIONS     the folder where this agent's talks are kept (pi-session.js): each session is a file there, and
+//                         session/load opens it again. Unset: nothing is kept and no session can be loaded.
+//   OASIS_MODEL_TEMPLATE  1: a llama-server, which takes a thinking level through the model's chat template (pi-model.js)
 // Each session gets its own Pi folder (PI_CODING_AGENT_DIR) with models.json and mcp.json (the Oasis world gate the
 // engine hands over in session/new as an HTTP MCP server). Pi asks before nothing (the owner's rule: the Oasis is
 // permissive); the gate still asks before Oasis tools that spend money or change worlds.
 import { spawn } from 'node:child_process';
 import { addPiUsage } from './pi-usage.js';
 import { trackPiTurn, emptyTurnError, newPiTurn } from './pi-turn-error.js';
-import { piProvider } from './pi-model.js';
+import { THINKING_PROVIDER, piProvider, piThinkingLevels, piThinkingOption, piThinkingProvider } from './pi-model.js';
 import { compactionNotice, anchorMessage } from './pi-compaction.js';
+import { checkPiSession, piSessionFile, pruneSessions } from './pi-session.js';
 import { DEFAULT_PI_CONTEXT_WINDOW, parseContextInt, piMessageContextTokens, piCompactionContextTokens } from './pi-context.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,6 +28,7 @@ import { randomUUID } from 'node:crypto';
 
 // Pi itself is installed once into ~/.oasis/runtimes/pi (runtimes.js setupRuntime('pi'), pinned by version and integrity).
 const PI_CLI = process.env.OASIS_PI_CLI || path.join(os.homedir(), '.oasis', 'runtimes', 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
+const KEPT = process.env.OASIS_PI_SESSIONS || null;
 // Each session's Pi folder (models.json, mcp.json); removed when the session's Pi ends.
 const PI_HOME = process.env.OASIS_PI_HOME || path.join(os.tmpdir(), 'oasis-pi');
 const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(path.dirname(PI_CLI), '..', '..', 'package.json'), 'utf8')).version; } catch { return null; } })();
@@ -44,7 +49,8 @@ function modelConfig() {
   const keyed = Boolean(process.env.OASIS_MODEL_KEY);
   const contextWindow = parseContextInt(process.env.OASIS_MODEL_CONTEXT_WINDOW);
   const maxTokens = parseContextInt(process.env.OASIS_MODEL_MAX_TOKENS);
-  return { base, id, api, keyed, ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}) };
+  const template = process.env.OASIS_MODEL_TEMPLATE === '1';
+  return { base, id, api, keyed, template, ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}) };
 }
 
 function piFolder(sessionId, mcpServers) {
@@ -52,7 +58,7 @@ function piFolder(sessionId, mcpServers) {
   fs.mkdirSync(dir, { recursive: true });
   const m = modelConfig();
   fs.writeFileSync(path.join(dir, 'models.json'), JSON.stringify({
-    providers: { oasis: piProvider(m) },
+    providers: { oasis: piProvider(m), [THINKING_PROVIDER]: piThinkingProvider(m) },
   }, null, 1));
   const servers = {};
   for (const s of mcpServers || []) {
@@ -76,15 +82,16 @@ function exposure(name) {
 const kindOf = (name) => (name === 'bash' ? 'execute' : name === 'read' ? 'read' : name === 'edit' || name === 'write' ? 'edit' : /^(grep|find|ls|glob)$/.test(name) ? 'search' : 'other');
 const textOf = (r) => (r?.content || []).map((c) => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n');
 
-function startPi(sessionId, cwd, mcpServers) {
+function startPi(sessionId, cwd, mcpServers, file = null) {
   const { dir, model } = piFolder(sessionId, mcpServers);
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(npm_|pnpm_|INIT_CWD$|PNPM_SCRIPT)/i.test(k)));
   env.PI_CODING_AGENT_DIR = dir;
+  delete env.OASIS_PI_SESSIONS;
   // Pi with built-in MCP (0.99+) needs Node 22.19+; OASIS_PI_NODE names a newer node when the engine's is older.
-  const proc = spawn(process.env.OASIS_PI_NODE || process.execPath, [PI_CLI, '--mode', 'rpc', '--no-session', '--provider', 'oasis', '--model', model.id], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  const s = { proc, prompt: null, compacting: null, tools: new Map(), model: model.id, contextWindow: model.contextWindow || DEFAULT_PI_CONTEXT_WINDOW, used: 0, dir, buf: '' };
+  const proc = spawn(process.env.OASIS_PI_NODE || process.execPath, [PI_CLI, '--mode', 'rpc', ...(file ? ['--session', file] : ['--no-session']), '--provider', 'oasis', '--model', model.id], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const s = { proc, prompt: null, compacting: null, tools: new Map(), asks: new Map(), config: model, level: null, model: model.id, contextWindow: model.contextWindow || DEFAULT_PI_CONTEXT_WINDOW, used: 0, dir, buf: '' };
   proc.stderr.on('data', (d) => log(String(d).trim().slice(0, 400)));
-  const gone = (why) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* left for the OS */ } if (s.compacting) { fail(s.compacting.id, `Pi stopped during compaction (${why})`); s.compacting = null; } if (s.prompt) { reply(s.prompt.id, { stopReason: 'end_turn' }); update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(Pi stopped, ${why})` } }); s.prompt = null; } sessions.delete(sessionId); };
+  const gone = (why) => { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* left for the OS */ } for (const a of s.asks.values()) a.reject(new Error(`Pi stopped (${why})`)); s.asks.clear(); if (s.compacting) { fail(s.compacting.id, `Pi stopped during compaction (${why})`); s.compacting = null; } if (s.prompt) { reply(s.prompt.id, { stopReason: 'end_turn' }); update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(Pi stopped, ${why})` } }); s.prompt = null; } sessions.delete(sessionId); };
   proc.on('exit', (code) => gone(`code ${code}`));
   // Not started at all, or ended before it read a long message: without a listener either would end this process too (Hacker 2049).
   proc.on('error', (e) => { log(`Pi: ${e.message}`); if (!proc.pid) gone(`it did not start: ${e.code || e.message}`); });
@@ -103,6 +110,11 @@ function startPi(sessionId, cwd, mcpServers) {
 }
 
 function onPiEvent(sessionId, s, e) {
+  if (e.type === 'response' && s.asks.has(e.id)) {
+    const a = s.asks.get(e.id); s.asks.delete(e.id);
+    if (e.success === false) a.reject(new Error(e.error || `Pi refused ${e.command}`)); else a.resolve(e.data);
+    return;
+  }
   trackPiTurn(s, e);
   if (e.type === 'message_update') {
     const a = e.assistantMessageEvent || {};
@@ -185,21 +197,55 @@ function onPiEvent(sessionId, s, e) {
 }
 
 const send = (s, m) => s.proc.stdin.write(JSON.stringify(m) + '\n');
+/** One command to Pi and its answer. */
+const ask = (s, m) => new Promise((resolve, reject) => { const id = `a-${randomUUID()}`; s.asks.set(id, { resolve, reject }); send(s, { id, ...m }); });
+
+/** A thinking level onto the running Pi, or none again ('default'): no restart, the talk stays. */
+async function setLevel(s, level) {
+  if (level === (s.level || 'default')) return;
+  const onto = (provider) => ask(s, { type: 'set_model', provider, modelId: s.model });
+  if (level === 'default') { await onto('oasis'); s.level = null; return; }
+  if (!s.level) await onto(THINKING_PROVIDER);
+  try { await ask(s, { type: 'set_thinking_level', level }); s.level = level; } catch (e) { if (!s.level) await onto('oasis').catch(() => {}); throw e; }
+}
+
+function openPi(sessionId, params, file) {
+  const s = startPi(sessionId, params.cwd || process.cwd(), params.mcpServers, file);
+  s.cwd = params.cwd;
+  s.awaitSettled = true;
+  sessions.set(sessionId, s);
+  return s;
+}
+const stateOf = (s) => ({ models: { currentModelId: s.model, availableModels: [{ modelId: s.model, name: s.model, _meta: { reasoningEfforts: piThinkingLevels(s.config).map((value) => ({ value })), reasoningEffort: 'default' } }] }, configOptions: [piThinkingOption(s.config)] });
 
 function onRequest(m) {
   const { id, method, params = {} } = m;
   try {
     if (method === 'initialize') {
-      return reply(id, { protocolVersion: 1, agentCapabilities: { loadSession: false, promptCapabilities: { image: false, audio: false, embeddedContext: false }, mcpCapabilities: { http: true, sse: false } }, authMethods: [], agentInfo: { name: 'pi', title: 'Pi', version: VERSION } });
+      return reply(id, { protocolVersion: 1, agentCapabilities: { loadSession: Boolean(KEPT), promptCapabilities: { image: false, audio: false, embeddedContext: false }, mcpCapabilities: { http: true, sse: false } }, authMethods: [], agentInfo: { name: 'pi', title: 'Pi', version: VERSION } });
     }
     if (method === 'session/new') {
       const sessionId = randomUUID();
-      const s = startPi(sessionId, params.cwd || process.cwd(), params.mcpServers);
-      s.cwd = params.cwd;
-      s.awaitSettled = true;
-      sessions.set(sessionId, s);
-      reply(id, { sessionId, models: { currentModelId: s.model, availableModels: [{ modelId: s.model, name: s.model }] } });
+      const file = KEPT ? piSessionFile(KEPT, sessionId) : null;
+      if (file) { fs.mkdirSync(KEPT, { recursive: true, mode: 0o700 }); fs.writeFileSync(file, '', { mode: 0o600 }); pruneSessions(KEPT, { spare: [file, ...[...sessions.keys()].map((id) => piSessionFile(KEPT, id))] }); }
+      const s = openPi(sessionId, params, file);
+      reply(id, { sessionId, ...stateOf(s) });
       update(sessionId, { sessionUpdate: 'usage_update', used: 0, size: s.contextWindow });
+      return undefined;
+    }
+    // Nothing is replayed: the engine keeps its own log of the thread. The answer waits until Pi stands with the talk in it.
+    if (method === 'session/load' && KEPT) {
+      const { sessionId } = params;
+      if (sessions.has(sessionId)) return fail(id, 'this session is open already');
+      const file = piSessionFile(KEPT, sessionId);
+      const kept = file ? checkPiSession(file, params.cwd) : { ok: false, why: 'it has no session file' };
+      if (!kept.ok) return fail(id, kept.why);
+      const s = openPi(sessionId, params, file);
+      ask(s, { type: 'get_state' }).then(() => {
+        s.used = kept.used;
+        reply(id, { ...stateOf(s), _meta: { messages: kept.messages, ...(kept.torn ? { torn: true } : {}) } });
+        update(sessionId, { sessionUpdate: 'usage_update', used: kept.used, size: s.contextWindow });
+      }, (e) => { s.proc.kill(); fail(id, e.message); });
       return undefined;
     }
     if (method === 'session/prompt') {
@@ -221,6 +267,14 @@ function onRequest(m) {
       return undefined;
     }
     if (method === 'session/set_model') return reply(id, {});
+    if (method === 'session/set_config_option') {
+      const s = sessions.get(params.sessionId);
+      if (!s) return fail(id, 'no such session');
+      if (params.configId !== 'thinking' || !['default', ...piThinkingLevels(s.config)].includes(params.value)) return fail(id, `Pi has no option ${params.configId} = ${params.value}`);
+      // One after the other: two quick picks end on the later one.
+      s.setting = (s.setting || Promise.resolve()).then(() => setLevel(s, params.value)).then(() => reply(id, { configOptions: [piThinkingOption(s.config, s.level)] }), (e) => fail(id, e.message));
+      return undefined;
+    }
     if (method === 'session/set_mode') return fail(id, 'Pi has no modes');
     return fail(id, `${method} is not offered`, -32601);
   } catch (e) { return fail(id, e.message); }
@@ -244,4 +298,13 @@ process.stdin.on('data', (d) => {
     else if (m.method) onNotification(m);
   }
 });
-process.stdin.on('end', () => { for (const s of sessions.values()) s.proc.kill(); process.exit(0); });
+// The engine closed: each Pi ends, and its folder goes with it (gone); the engine itself waits 3 s before it ends us.
+process.stdin.on('end', () => {
+  process.stdout.on('error', () => { /* nobody reads any more */ });
+  const left = [...sessions.values()].filter((s) => s.proc.pid && s.proc.exitCode === null && s.proc.signalCode === null);
+  setTimeout(() => process.exit(0), 2000).unref();
+  // Unanswered on purpose: a job cut off here is not a finished one. The engine keeps it open and carries it on at its
+  // next start (Hacker, 26 Dec: gone() would answer it with end_turn).
+  for (const s of sessions.values()) { s.prompt = null; s.compacting = null; }
+  Promise.all(left.map((s) => new Promise((done) => { s.proc.once('exit', done); s.proc.kill(); }))).then(() => process.exit(0));
+});

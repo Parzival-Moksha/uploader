@@ -19,6 +19,12 @@ export interface BodyFade {
   size: () => number
 }
 
+const fadeCopies = new WeakSet<THREE.Material>()
+/** Does this mesh wear see-through copies right now? Whoever changes a body's look waits for the fade's end: it puts the originals back. */
+export function wearsFade(mesh: THREE.Mesh): boolean {
+  return Array.isArray(mesh.material) ? mesh.material.some(m => fadeCopies.has(m)) : fadeCopies.has(mesh.material)
+}
+
 export function createBodyFade(skip: (mesh: THREE.Mesh) => boolean = () => false): BodyFade {
   let seen = new WeakSet<THREE.Object3D>()
   let swaps: Swap[] = []
@@ -35,6 +41,7 @@ export function createBodyFade(skip: (mesh: THREE.Mesh) => boolean = () => false
         const copies = list.map(material => {
           const copy = material.clone()
           copy.transparent = true
+          fadeCopies.add(copy)
           return copy
         })
         mesh.material = Array.isArray(original) ? copies : copies[0]

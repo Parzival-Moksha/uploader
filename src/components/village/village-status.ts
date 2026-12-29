@@ -124,9 +124,9 @@ export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unsee
   return { status, color: statusColor(status), label: `${statusLabel({ status, unseen: agent.unseen, parked: agent.parked, offline: agent.offline, runtime: agent.runtime, statusReason: agent.statusReason, decisions: agent.decisions, lastTurn: agent.lastTurn })}${resumed}${why}${missionsNote(agent)}`, helpers }
 }
 
-/** Agents the Oasis runs, and desktop-app sessions running the Oasis plugin (bridged), get a text box. */
-export function canTalkTo(agent: Pick<EngineAgentState, 'owned' | 'bridged'> | null | undefined): boolean {
-  return Boolean(agent && (agent.owned || agent.bridged))
+/** Agents the Oasis runs, and desktop-app sessions running the Oasis plugin (bridged), get a text box; one that could not be built takes no message. */
+export function canTalkTo(agent: (Pick<EngineAgentState, 'owned' | 'bridged'> & Partial<Pick<EngineAgentState, 'unbuilt'>>) | null | undefined): boolean {
+  return Boolean(agent && !agent.unbuilt && (agent.owned || agent.bridged))
 }
 
 export function agentDisplayName(agent: Pick<EngineAgentState, 'name' | 'title' | 'id'>): string {

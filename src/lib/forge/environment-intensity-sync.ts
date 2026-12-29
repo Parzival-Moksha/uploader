@@ -100,10 +100,17 @@ export function advanceEnvironmentSyncState(
   return false
 }
 
+let skyLight: number | null = null
+/** How strong the sky lights things in the world on screen; null when nobody keeps it. For a body that dresses between two
+ *  syncs: with a value of its own it glowed orange at dusk until the next one, up to 5 s (Citizens' films, 27 Dec). */
+export const worldSkyLight = (): number | null => skyLight
+export function forgetWorldSkyLight(): void { skyLight = null }
+
 export function applyEnvironmentIntensityToScene(
   scene: Pick<THREE.Object3D, 'traverse'>,
   target: number,
 ): number {
+  skyLight = target
   let updated = 0
   scene.traverse((obj) => {
     const mesh = obj as THREE.Mesh

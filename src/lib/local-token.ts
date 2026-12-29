@@ -65,6 +65,53 @@ export interface LocalGateRequest {
   headerToken: string | null
 }
 
+function plainPath(pathname: string): string {
+  let path = pathname
+  try { path = decodeURIComponent(pathname) } catch { /* a broken escape: judge it as written */ }
+  return path.replace(/\\/g, '/')
+}
+
+/** Is this address under /api, however it is spelled? */
+export function isApiPath(pathname: string): boolean {
+  return /^\/+api(\/|$)/i.test(plainPath(pathname))
+}
+
+/** /demo makes a world when it is visited (src/app/demo/route.ts): a visit another site sends is refused too. */
+export function changesOnVisit(pathname: string): boolean {
+  return /^\/+demo(\/|$)/i.test(plainPath(pathname))
+}
+
+/** OASIS_PAGE_ORIGINS: the exact addresses, besides this machine's own names, this page is opened at (a party, dev:lan). */
+export function pageOrigins(list: string | undefined = process.env.OASIS_PAGE_ORIGINS): string[] {
+  return (list || '').split(',').flatMap(entry => {
+    try {
+      const url = new URL(entry.trim())
+      return url.protocol === 'http:' || url.protocol === 'https:' ? [url.origin] : []
+    } catch {
+      return []
+    }
+  })
+}
+
+/**
+ * Where an /api request comes from: null when it is this Oasis's own page, or a program that names no page (agents,
+ * scripts, the engine); else why it is refused. `pages` are the named addresses of pageOrigins().
+ */
+export function otherSiteRefusal(req: { host: string | null; origin: string | null; secFetchSite: string | null }, pages: readonly string[] = []): string | null {
+  const host = (req.host || '').toLowerCase()
+  if (!isLoopbackHost(host) && !pages.some(page => new URL(page).host === host)) return 'The Oasis answers on this machine only.'
+  const site = (req.secFetchSite || '').toLowerCase()
+  if (site === 'cross-site') return 'Requests from other sites are refused.'
+  if (req.origin && pages.includes(req.origin)) return null
+  // Another port of this machine counts as the same site, and a plain look names no origin.
+  if (site === 'same-site') return 'Requests from other origins are refused.'
+  if (!req.origin) return null
+  try {
+    if (new URL(req.origin).host === host) return null
+  } catch { /* "null", or no address at all */ }
+  return 'Requests from other origins are refused.'
+}
+
 export type LocalGateVerdict =
   | { action: 'pass' }
   | { action: 'set-cookie' }
@@ -78,16 +125,13 @@ export type LocalGateVerdict =
 export function localGate(req: LocalGateRequest, required: string): LocalGateVerdict {
   if (!required) return { action: 'pass' }
   if (!isLoopbackHost(req.host)) return { action: 'deny', status: 403, error: 'The Oasis answers on this machine only.' }
-  const isApi = req.pathname.startsWith('/api/')
-  if (!isApi) return req.key && sameToken(req.key, required) ? { action: 'set-cookie' } : { action: 'pass' }
-  if (req.secFetchSite === 'cross-site') return { action: 'deny', status: 403, error: 'Requests from other sites are refused.' }
-  if (req.origin) {
-    try {
-      if (!isLoopbackHost(new URL(req.origin).host) || new URL(req.origin).host !== req.host) return { action: 'deny', status: 403, error: 'Requests from other origins are refused.' }
-    } catch {
-      return { action: 'deny', status: 403, error: 'Requests from other origins are refused.' }
-    }
+  if (changesOnVisit(req.pathname)) {
+    const refused = otherSiteRefusal(req)
+    if (refused) return { action: 'deny', status: 403, error: refused }
   }
+  if (!isApiPath(req.pathname)) return req.key && sameToken(req.key, required) ? { action: 'set-cookie' } : { action: 'pass' }
+  const refusal = otherSiteRefusal(req)
+  if (refusal) return { action: 'deny', status: 403, error: refusal }
   const given = req.headerToken || req.cookieToken || ''
   if (!sameToken(given, required)) return { action: 'deny', status: 401, error: 'This Oasis asks for its local key. Open it with `node scripts/oasis.mjs open` in its folder (or /oasis with the Claude Code plugin).' }
   return { action: 'pass' }

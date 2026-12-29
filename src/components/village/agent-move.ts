@@ -121,7 +121,7 @@ export async function liveInThisWorld(agentId: string, bring: AgentThingsHere | 
   useOasisStore.getState().saveWorldState()
   // Its home ground comes along: the same spot relative to its things, facing the same way.
   if (oldHome) {
-    await setVillageHome(here, key, { x: to.x, z: to.z, yaw: oldHome.yaw })
+    await setVillageHome(here, key, { x: to.x, z: to.z, yaw: oldHome.yaw, greeting: oldHome.greeting })
     await clearVillageHome(bring.from, key)
   }
   // Out of the old world only once this world's saved copy has them (read back from the server): a save that did not

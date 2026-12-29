@@ -388,7 +388,7 @@ function unregisterDialog(id: string): HTMLElement | null {
   return top
 }
 
-export function KitDialog({ open, title, children, actions, onClose, danger }: {
+export function KitDialog({ open, title, children, actions, onClose, danger, wide }: {
   open: boolean; title: ReactNode; children?: ReactNode
   /** Buttons along the bottom (KitButton). */
   actions?: ReactNode
@@ -396,6 +396,8 @@ export function KitDialog({ open, title, children, actions, onClose, danger }: {
   onClose: () => void
   /** A destructive choice: a red edge and a slow red pulse. */
   danger?: boolean
+  /** A window to work in (a list, a picker): wider, never taller than the screen; what is inside scrolls itself. */
+  wide?: boolean
 }) {
   const kit = useKitStyle()
   const boxRef = useRef<HTMLDivElement>(null)
@@ -437,7 +439,7 @@ export function KitDialog({ open, title, children, actions, onClose, danger }: {
   if (!open || typeof document === 'undefined') return null
   return createPortal(
     <div className="kit-dialog-backdrop" style={{ zIndex: z }} data-kit-dialog onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
-      <div ref={boxRef} role="dialog" aria-modal="true" aria-labelledby={titleId} data-kit-style={kit} data-danger={danger ? '1' : '0'} className="kit-dialog kit-panel" onKeyDown={trapTab}>
+      <div ref={boxRef} role="dialog" aria-modal="true" aria-labelledby={titleId} data-kit-style={kit} data-danger={danger ? '1' : '0'} data-wide={wide ? '1' : undefined} className="kit-dialog kit-panel" onKeyDown={trapTab}>
         <div className="kit-panel-head"><div id={titleId} className="kit-panel-title">{title}</div><KitCloseButton onClick={onClose} /></div>
         <div className="kit-dialog-body">{children}</div>
         {actions && <div className="kit-dialog-actions">{actions}</div>}

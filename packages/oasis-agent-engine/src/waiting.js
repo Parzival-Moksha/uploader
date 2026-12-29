@@ -8,8 +8,8 @@
 import { randomUUID } from 'node:crypto';
 import { fromWords, readOriginLine } from './origin.js';
 
-/** Why a message waits: fuel, internet, engine restart or an agent session coming back. */
-export const WAIT_WHY = Object.freeze({ fuel: 'fuel', offline: 'offline', restart: 'restart', restore: 'restore' });
+/** Why a message waits: fuel, internet, engine restart, an agent session coming back, his Stop while its app was opening, or its app that is still being set up. */
+export const WAIT_WHY = Object.freeze({ fuel: 'fuel', offline: 'offline', restart: 'restart', restore: 'restore', stopped: 'stopped', setup: 'setup' });
 
 /**
  * The `user.waiting` payload for a message sendNow holds back: text without its origin line, who it is from, its voice

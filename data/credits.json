@@ -1,9 +1,9 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2026-12-26T09:24:48+01:00",
+ "generatedAt": "2026-12-28T16:16:13+01:00",
  "summary": {
-  "totalEntries": 188,
-  "thirdPartyProjects": 159,
+  "totalEntries": 189,
+  "thirdPartyProjects": 160,
   "attributionStrictlyRequired": 5,
   "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
  },
@@ -906,6 +906,19 @@
   ],
   "textures": [
    {
+    "id": "public-academy-door-html",
+    "title": "academy-door.html",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Academy preview frame, MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/academy-door.html"
+    ]
+   },
+   {
     "id": "public-crafted-thumbs",
     "title": "crafted-thumbs",
     "author": "the Oasis",
@@ -963,6 +976,7 @@
      "public/ground/forest_leaves_03_diff_1k.jpg",
      "public/ground/ganges_river_pebbles_diff_1k.jpg",
      "public/ground/gravelly_sand_diff_1k.jpg",
+     "public/ground/keyhole-sand.webp",
      "public/ground/marble_01_diff_1k.jpg",
      "public/ground/marble_01_diff_1k.webp",
      "public/ground/metal_plate_diff_1k.jpg",
@@ -974,10 +988,9 @@
      "public/ground/rocky_terrain_02_diff_1k.jpg",
      "public/ground/snow_03_diff_1k.jpg",
      "public/ground/snow_field_aerial_diff_1k.jpg",
-     "public/ground/snow_field_aerial_diff_1k.webp",
-     "public/ground/thumbs/beach.webp"
+     "public/ground/snow_field_aerial_diff_1k.webp"
     ],
-    "notes": "37 files"
+    "notes": "38 files"
    },
    {
     "id": "public-ground-sbs1",
@@ -1219,7 +1232,7 @@
      "public/thumbs/av_esktix.jpg",
      "public/thumbs/av_eugenia.jpg"
     ],
-    "notes": "2099 files"
+    "notes": "2100 files"
    },
    {
     "id": "public-ui-keys-open",
@@ -1353,21 +1366,23 @@
      "public/hdri/belfast_sunset_puresky_2k.hdr",
      "public/hdri/blue_grotto_2k.hdr",
      "public/hdri/dikhololo_night_4k.jpg",
+     "public/hdri/dikhololo_night_env.hdr",
      "public/hdri/empty_warehouse_01_4k.jpg",
+     "public/hdri/empty_warehouse_01_env.hdr",
      "public/hdri/evening_road_01_puresky_2k.hdr",
      "public/hdri/forest_slope_4k.jpg",
+     "public/hdri/forest_slope_env.hdr",
      "public/hdri/kiara_1_dawn_4k.jpg",
+     "public/hdri/kiara_1_dawn_env.hdr",
      "public/hdri/lebombo_4k.jpg",
+     "public/hdri/lebombo_env.hdr",
      "public/hdri/outdoor_umbrellas_2k.hdr",
      "public/hdri/potsdamer_platz_4k.jpg",
+     "public/hdri/potsdamer_platz_env.hdr",
      "public/hdri/rooitou_park_4k.jpg",
-     "public/hdri/st_fagans_interior_4k.jpg",
-     "public/hdri/stadium_01_2k.hdr",
-     "public/hdri/studio_small_03_4k.jpg",
-     "public/hdri/sunny_vondelpark_2k.hdr",
-     "public/hdri/umhlanga_sunrise_2k.hdr",
-     "public/hdri/venice_sunset_4k.jpg"
-    ]
+     "public/hdri/rooitou_park_env.hdr"
+    ],
+    "notes": "39 files"
    },
    {
     "id": "public-skies",
@@ -1418,6 +1433,13 @@
      "public/conjured/anorak-solstice-observatory.glb",
      "public/conjured/debugger-amethyst-choir-2.glb",
      "public/conjured/demo-mosslight.glb",
+     "public/conjured/demo-plaza-astrolabe.glb",
+     "public/conjured/demo-plaza-celestial-arch.glb",
+     "public/conjured/demo-plaza-cowork-pavilion.glb",
+     "public/conjured/demo-plaza-fireside-hearth.glb",
+     "public/conjured/demo-plaza-floor.glb",
+     "public/conjured/demo-plaza-lantern-pylon.glb",
+     "public/conjured/demo-plaza-observatory-tree.glb",
      "public/conjured/demo-sea-above.glb"
     ]
    },

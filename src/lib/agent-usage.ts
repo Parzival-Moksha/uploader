@@ -10,11 +10,8 @@
 //     its log goes.
 //   Hermes: its state.db (HERMES_HOME, else %LOCALAPPDATA%/hermes or ~/.hermes), the sessions table's input, cache
 //     read, cache write and output tokens, on the day each session started. This PC's Hermes only.
+// This file only counts; the files are read by lib/agent-usage-reader.ts, in pieces and from where the last read stopped.
 // Server-side only. Days run 04:20 to 04:20 like the rest (claude-usage-index localDay).
-
-import { promises as fs, existsSync } from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 
 import { localDay, type TokenCounts } from './claude-usage-index'
 
@@ -38,6 +35,10 @@ export interface RuntimeUsage {
   firstDay: string | null
   /** Why something is missing or how it is counted (shown under its row). */
   note?: string
+  /** Its first count is still running: how many of its files are read. Its numbers are not known yet, so none is shown. */
+  counting?: { done: number; total: number }
+  /** Files of it that could not be read here: what they told before still counts, what is new in them is missing. */
+  unread?: number
   /** Nothing of it on this machine (no folder, no log). */
   absent?: boolean
   /** Its parts per day (YYYY-MM-DD, the 04:20 day), for the chart's bars beside Claude's models (the owner, 6 Dec: one bar of every agent). Not on Claude's row (its chart is its own). */
@@ -62,36 +63,64 @@ export function partsFrom(c: TokenCounts): Parts {
   return { input: c.input, cacheWrite: c.cacheWrite, cacheRead: c.cacheRead, output: c.output }
 }
 
-type DayParts = Map<string, Parts>
-function addDay(days: DayParts, day: string, p: Parts): void { days.set(day, addParts(days.get(day) || { ...ZERO_PARTS, ...nullsOf(p) }, p)) }
+export type DayParts = Map<string, Parts>
+export function addDay(days: DayParts, day: string, p: Parts): void { days.set(day, addParts(days.get(day) || { ...ZERO_PARTS, ...nullsOf(p) }, p)) }
 const nullsOf = (p: Parts): Partial<Parts> => Object.fromEntries(Object.entries(p).filter(([, v]) => v === null)) as Partial<Parts>
 
 // ── Codex ───────────────────────────────────────────────────────────────────────
 
-/** One Codex session file's lines -> its parts per day, from the growth of total_token_usage between events. */
-export function codexDays(text: string, days: DayParts = new Map()): DayParts {
-  let prev = { input: 0, cached: 0, cacheWrite: 0, output: 0 }
-  for (const line of text.split('\n')) {
-    if (!line.includes('"token_count"')) continue
-    let e: { timestamp?: string; payload?: { type?: string; info?: { total_token_usage?: Record<string, unknown>; last_token_usage?: Record<string, unknown> } | null } }
-    try { e = JSON.parse(line) } catch { continue }
-    if (e.payload?.type !== 'token_count' || !e.payload.info?.total_token_usage || !e.timestamp) continue
-    const at = new Date(e.timestamp)
-    if (Number.isNaN(at.getTime())) continue
-    const t = e.payload.info.total_token_usage
-    const now = { input: n(t.input_tokens), cached: n(t.cached_input_tokens), cacheWrite: n(t.cache_write_input_tokens), output: n(t.output_tokens) }
-    // A total that went down is a new count in the same file (a resumed session restarts it): this event's own turn.
-    const grew = now.input >= prev.input && now.output >= prev.output
-    const last = e.payload.info.last_token_usage || {}
-    const d = grew
-      ? { input: now.input - prev.input, cached: now.cached - prev.cached, cacheWrite: now.cacheWrite - prev.cacheWrite, output: now.output - prev.output }
-      : { input: n(last.input_tokens), cached: n(last.cached_input_tokens), cacheWrite: n(last.cache_write_input_tokens), output: n(last.output_tokens) }
-    prev = now
-    if (!d.input && !d.output && !d.cacheWrite) continue
-    const cached = Math.min(Math.max(0, d.cached), Math.max(0, d.input))
-    addDay(days, localDay(at), { input: Math.max(0, d.input) - cached, cacheRead: cached, cacheWrite: Math.max(0, d.cacheWrite), output: Math.max(0, d.output) })
+interface CodexTotals { input: number; cached: number; cacheWrite: number; output: number }
+/** What one Codex session file told so far: its last total (the next event counts by its growth), its days, its newest limit. */
+export interface CodexCount { last: CodexTotals; days: DayParts; limit: { at: number; windows: PlanWindow[] } | null }
+export const newCodexCount = (): CodexCount => ({ last: { input: 0, cached: 0, cacheWrite: 0, output: 0 }, days: new Map(), limit: null })
+/** The lines of a Codex session file that count. */
+export const CODEX_MARK = '"token_count"'
+
+type CodexLimits = Record<string, { used_percent?: unknown; window_minutes?: unknown; resets_at?: unknown } | null>
+
+/** One line of a Codex session file, added to what the file told so far. */
+export function codexLine(count: CodexCount, line: string): void {
+  if (!line.includes(CODEX_MARK)) return
+  let e: { timestamp?: string; payload?: { type?: string; rate_limits?: CodexLimits | null; info?: { total_token_usage?: Record<string, unknown>; last_token_usage?: Record<string, unknown> } | null } }
+  try { e = JSON.parse(line) } catch { return }
+  if (e.payload?.type !== 'token_count' || !e.timestamp) return
+  const at = new Date(e.timestamp)
+  if (Number.isNaN(at.getTime())) return
+  if (e.payload.rate_limits) codexLimit(count, at.getTime(), e.payload.rate_limits)
+  const t = e.payload.info?.total_token_usage
+  if (!t) return
+  const prev = count.last
+  const now = { input: n(t.input_tokens), cached: n(t.cached_input_tokens), cacheWrite: n(t.cache_write_input_tokens), output: n(t.output_tokens) }
+  // A total that went down is a new count in the same file (a resumed session restarts it): this event's own turn.
+  const grew = now.input >= prev.input && now.output >= prev.output
+  const last = e.payload.info?.last_token_usage || {}
+  const d = grew
+    ? { input: now.input - prev.input, cached: now.cached - prev.cached, cacheWrite: now.cacheWrite - prev.cacheWrite, output: now.output - prev.output }
+    : { input: n(last.input_tokens), cached: n(last.cached_input_tokens), cacheWrite: n(last.cache_write_input_tokens), output: n(last.output_tokens) }
+  count.last = now
+  if (!d.input && !d.output && !d.cacheWrite) return
+  const cached = Math.min(Math.max(0, d.cached), Math.max(0, d.input))
+  addDay(count.days, localDay(at), { input: Math.max(0, d.input) - cached, cacheRead: cached, cacheWrite: Math.max(0, d.cacheWrite), output: Math.max(0, d.output) })
+}
+
+/** The newest rate_limits Codex wrote in one session file: its windows and when it wrote them. */
+function codexLimit(count: CodexCount, at: number, limits: CodexLimits): void {
+  if (count.limit && at < count.limit.at) return
+  const windows: PlanWindow[] = []
+  for (const key of ['primary', 'secondary']) {
+    const w = limits[key]
+    if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) continue
+    const resets = typeof w.resets_at === 'number' && w.resets_at > 0 ? w.resets_at * 1000 : null
+    windows.push({ label: windowLabel(w.window_minutes), percent: Math.max(0, Math.min(100, Math.round(w.used_percent))), resetsAt: resets })
   }
-  return days
+  if (windows.length) count.limit = { at, windows }
+}
+
+/** One Codex session file's lines -> its parts per day, from the growth of total_token_usage between events, and its limit. */
+export function codexCount(text: string): CodexCount {
+  const count = newCodexCount()
+  for (const line of text.split('\n')) codexLine(count, line)
+  return count
 }
 
 /** Words for a window's length: 300 minutes is "5 hours", 10080 is "week" (what Codex's primary and secondary windows are). */
@@ -104,28 +133,6 @@ export function windowLabel(minutes: unknown): string {
   return `${m} minutes`
 }
 
-/** The newest rate_limits Codex wrote in one session file (token_count events): its windows and when it wrote them. */
-export function codexLimitFrom(text: string): { at: number; windows: PlanWindow[] } | null {
-  let best: { at: number; windows: PlanWindow[] } | null = null
-  for (const line of text.split(String.fromCharCode(10))) {
-    if (!line.includes('"rate_limits"')) continue
-    let e: { timestamp?: string; payload?: { type?: string; rate_limits?: Record<string, { used_percent?: unknown; window_minutes?: unknown; resets_at?: unknown } | null> | null } }
-    try { e = JSON.parse(line) } catch { continue }
-    const rl = e.payload?.type === 'token_count' ? e.payload.rate_limits : null
-    const at = e.timestamp ? new Date(e.timestamp).getTime() : NaN
-    if (!rl || Number.isNaN(at) || (best && at < best.at)) continue
-    const windows: PlanWindow[] = []
-    for (const key of ['primary', 'secondary']) {
-      const w = rl[key]
-      if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) continue
-      const resets = typeof w.resets_at === 'number' && w.resets_at > 0 ? w.resets_at * 1000 : null
-      windows.push({ label: windowLabel(w.window_minutes), percent: Math.max(0, Math.min(100, Math.round(w.used_percent))), resetsAt: resets })
-    }
-    if (windows.length) best = { at, windows }
-  }
-  return best
-}
-
 /** A window whose reset time has passed no longer holds: Codex's last reading is from before it, so its percent is not the plan's now (dropped, not shown as a stale number). */
 export function liveWindows(windows: PlanWindow[], now: number): PlanWindow[] {
   return windows.filter(w => w.resetsAt === null || w.resetsAt > now)
@@ -133,23 +140,29 @@ export function liveWindows(windows: PlanWindow[], now: number): PlanWindow[] {
 
 // ── Grok Build ──────────────────────────────────────────────────────────────────
 
-/** Grok's unified log -> its parts per day: one inference_done line per model call (no cache-write figure). */
+/** The lines of Grok's log that count. */
+export const GROK_MARK = 'inference_done'
+
+/** One line of Grok's unified log: one inference_done line per model call, each counted once (no cache-write figure). */
+export function grokLine(days: DayParts, seen: Set<string>, line: string): void {
+  if (!line.includes(GROK_MARK) || !line.includes('prompt_tokens')) return
+  let e: { ts?: string; sid?: string; msg?: string; ctx?: Record<string, unknown> }
+  try { e = JSON.parse(line) } catch { return }
+  if (!e.msg?.endsWith('inference_done') || !e.ctx || !e.ts) return
+  const key = `${e.sid}|${e.ctx.loop_index}|${e.ts}`
+  if (seen.has(key)) return
+  seen.add(key)
+  const at = new Date(e.ts)
+  if (Number.isNaN(at.getTime())) return
+  const prompt = n(e.ctx.prompt_tokens)
+  const cached = Math.min(n(e.ctx.cached_prompt_tokens), prompt)
+  addDay(days, localDay(at), { input: prompt - cached, cacheRead: cached, cacheWrite: null, output: n(e.ctx.completion_tokens) })
+}
+
+/** Grok's unified log -> its parts per day. */
 export function grokDays(text: string, days: DayParts = new Map()): DayParts {
   const seen = new Set<string>()
-  for (const line of text.split('\n')) {
-    if (!line.includes('inference_done') || !line.includes('prompt_tokens')) continue
-    let e: { ts?: string; sid?: string; msg?: string; ctx?: Record<string, unknown> }
-    try { e = JSON.parse(line) } catch { continue }
-    if (!e.msg?.endsWith('inference_done') || !e.ctx || !e.ts) continue
-    const key = `${e.sid}|${e.ctx.loop_index}|${e.ts}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    const at = new Date(e.ts)
-    if (Number.isNaN(at.getTime())) continue
-    const prompt = n(e.ctx.prompt_tokens)
-    const cached = Math.min(n(e.ctx.cached_prompt_tokens), prompt)
-    addDay(days, localDay(at), { input: prompt - cached, cacheRead: cached, cacheWrite: null, output: n(e.ctx.completion_tokens) })
-  }
+  for (const line of text.split('\n')) grokLine(days, seen, line)
   return days
 }
 
@@ -203,41 +216,6 @@ export function hermesDays(rows: HermesSessionRow[], days: DayParts = new Map())
     addDay(days, localDay(at), p)
   }
   return days
-}
-
-export function hermesHome(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.HERMES_HOME) return env.HERMES_HOME
-  const local = env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'hermes') : ''
-  if (local && existsSync(path.join(local, 'state.db'))) return local
-  return path.join(os.homedir(), '.hermes')
-}
-
-type SqliteDb = { prepare: (sql: string) => { all: () => unknown[] }; close: () => void }
-
-/**
- * A database opened read-only with Node's own SQLite (Node 22.13+; throws where it is not there, which callers
- * turn into "could not be read here"). It is taken from process.getBuiltinModule, NOT from createRequire: the page
- * build (webpack) turns `createRequire(...)('node:sqlite')` into `(void 0)('node:sqlite')`, so under the running
- * page no database could ever be opened (Gemini and Hermes read 0 on the owner's screen, 9 Dec).
- */
-function openReadOnly(file: string): SqliteDb {
-  const load = (process as unknown as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule
-  const sqlite = typeof load === 'function' ? (load.call(process, 'node:sqlite') as { DatabaseSync?: new (file: string, options?: { readOnly?: boolean }) => SqliteDb } | undefined) : undefined
-  if (!sqlite?.DatabaseSync) throw new Error('node:sqlite is not available in this Node')
-  return new sqlite.DatabaseSync(file, { readOnly: true })
-}
-
-/** Hermes's sessions, read-only (Node's own SQLite, Node 22.13+); null when this Node or this machine cannot. */
-function readHermesSessions(dbFile: string): HermesSessionRow[] | null {
-  if (!existsSync(dbFile)) return null
-  try {
-    const db = openReadOnly(dbFile)
-    try {
-      return db.prepare('SELECT started_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM sessions').all() as HermesSessionRow[]
-    } finally { db.close() }
-  } catch {
-    return null
-  }
 }
 
 // ── Antigravity (agy, Gemini) ───────────────────────────────────────────────────
@@ -340,52 +318,6 @@ export function agyDays(conversations: AgyConversation[], days: DayParts = new M
   return days
 }
 
-function readAgyConversation(file: string): AgyConversation | null {
-  try {
-    const db = openReadOnly(file)
-    try {
-      const calls = (db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all() as Array<{ data: Uint8Array | null }>).map(r => r.data).filter((d): d is Uint8Array => Boolean(d))
-      const stepTimes = new Map<number, number>()
-      let firstStep: number | null = null
-      for (const s of db.prepare('SELECT idx, metadata FROM steps ORDER BY idx').all() as Array<{ idx: number; metadata: Uint8Array | null }>) {
-        const t = s.metadata ? agyStepSeconds(s.metadata) : null
-        if (t === null) continue
-        stepTimes.set(Number(s.idx), t)
-        if (firstStep === null) firstStep = t
-      }
-      return { firstStep, calls, stepTimes }
-    } finally { db.close() }
-  } catch { return null }
-}
-
-const agyCache = new Map<string, { stamp: string; days: DayParts }>()
-
-async function geminiUsage(home: string, now: Date): Promise<RuntimeUsage> {
-  const base = { runtime: 'gemini' as const, label: 'Gemini (Antigravity)', source: 'its conversation databases (~/.gemini/antigravity*/conversations)' }
-  const limits: PlanLimits = { told: false, why: 'Allowance not told by Google' }
-  const files = [
-    ...(await listFiles(path.join(home, '.gemini', 'antigravity-cli', 'conversations'), name => name.endsWith('.db'))),
-    ...(await listFiles(path.join(home, '.gemini', 'antigravity', 'conversations'), name => name.endsWith('.db'))),
-  ]
-  if (!files.length) return { ...base, ...summarizeDays(new Map(), now, { cacheWrite: null }), absent: true, note: 'no Antigravity conversations on this machine', limits }
-  const days: DayParts = new Map()
-  let unread = 0
-  for (const file of files) {
-    let stamp = ''
-    try { const s = await fs.stat(file); const w = await fs.stat(`${file}-wal`).catch(() => null); stamp = `${s.size}:${s.mtimeMs}:${w ? `${w.size}:${w.mtimeMs}` : ''}` } catch { continue }
-    let entry = agyCache.get(file)
-    if (!entry || entry.stamp !== stamp) {
-      const conv = readAgyConversation(file)
-      if (!conv) { unread++; continue }
-      entry = { stamp, days: agyDays([conv]) }
-      agyCache.set(file, entry)
-    }
-    for (const [day, p] of entry.days) addDay(days, day, p)
-  }
-  const note = 'decoded from its database, which Google does not document: read fresh, read from cache and written (thinking included) are inferred; on the day of each call (the time of its first step); no cache-write figure'
-  return { ...base, ...summarizeDays(days, now, { cacheWrite: null }), note: unread ? `${note}; ${unread} database(s) could not be read here (needs Node 22.13 or newer)` : note, limits }
-}
-
 // ── the summary ─────────────────────────────────────────────────────────────────
 
 function shiftDay(day: string, by: number): string {
@@ -410,95 +342,12 @@ export function summarizeDays(days: DayParts, now = new Date(), nulls: Partial<P
   return { today: t, week: w, allTime: all, firstDay, days: Object.fromEntries(days) }
 }
 
-async function listFiles(dir: string, keep: (name: string) => boolean, out: string[] = []): Promise<string[]> {
-  let entries: import('node:fs').Dirent[]
-  try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return out }
-  for (const e of entries) {
-    const full = path.join(dir, e.name)
-    if (e.isDirectory()) await listFiles(full, keep, out)
-    else if (e.isFile() && keep(e.name)) out.push(full)
-  }
-  return out
-}
-
-// Codex files once read are kept by size (a session file only grows); Grok's log by size too.
-const codexCache = new Map<string, { size: number; days: DayParts; limit: { at: number; windows: PlanWindow[] } | null }>()
-let grokCache: { size: number; days: DayParts } | null = null
-
-async function codexUsage(home: string, now: Date): Promise<RuntimeUsage> {
-  const root = path.join(home, '.codex', 'sessions')
-  const files = await listFiles(root, name => name.startsWith('rollout-') && name.endsWith('.jsonl'))
-  const base = { runtime: 'codex' as const, label: 'Codex', source: 'its session logs (~/.codex/sessions)' }
-  if (!files.length) return { ...base, ...summarizeDays(new Map(), now), absent: true, note: 'no Codex sessions on this machine' }
-  const days: DayParts = new Map()
-  let newest: { at: number; windows: PlanWindow[] } | null = null
-  for (const file of files) {
-    let size = 0
-    try { size = (await fs.stat(file)).size } catch { continue }
-    let entry = codexCache.get(file)
-    if (!entry || entry.size !== size) {
-      try { const text = await fs.readFile(file, 'utf8'); entry = { size, days: codexDays(text), limit: codexLimitFrom(text) } } catch { continue }
-      codexCache.set(file, entry)
-    }
-    for (const [day, p] of entry.days) addDay(days, day, p)
-    if (entry.limit && (!newest || entry.limit.at > newest.at)) newest = entry.limit
-  }
-  return { ...base, ...summarizeDays(days, now), note: 'read fresh = input minus its cached part; written includes reasoning', limits: codexLimits(newest, now.getTime()) }
-}
-
 /** Codex's plan limit from the newest reading in its session files: only windows still running, else said plainly why not. */
 export function codexLimits(newest: { at: number; windows: PlanWindow[] } | null, now: number): PlanLimits {
   if (!newest) return { told: false, why: 'Allowance: Codex has not reported yet' }
   const windows = liveWindows(newest.windows, now)
   if (!windows.length) return { told: false, why: 'Allowance: reset since its last report' }
   return { told: true, windows, asOf: newest.at }
-}
-
-/** Grok writes no plan figure to any file (the short line is what the window says); `grok usage --json` needs its background service, which this reader never starts (Anorak, 7 Dec: files only). */
-const GROK_LIMITS: PlanLimits = { told: false, why: "Allowance only in Grok's /usage" }
-
-const grokSessionCache = new Map<string, { stamp: string; days: DayParts }>()
-
-async function grokUsage(home: string, now: Date): Promise<RuntimeUsage> {
-  // Its sessions' own counts first (every turn, cache writes included); the rotating log only where none is kept.
-  const files = await listFiles(path.join(home, '.grok', 'sessions'), name => name === 'usage.json')
-  if (files.length) {
-    const days: DayParts = new Map()
-    for (const file of files) {
-      let stamp = ''
-      try { const s = await fs.stat(file); stamp = `${s.size}:${s.mtimeMs}` } catch { continue }
-      let entry = grokSessionCache.get(file)
-      if (!entry || entry.stamp !== stamp) {
-        try { entry = { stamp, days: grokSessionDays(await fs.readFile(file, 'utf8')) } } catch { continue }
-        grokSessionCache.set(file, entry)
-      }
-      for (const [day, p] of entry.days) addDay(days, day, p)
-    }
-    return { runtime: 'grok', label: 'Grok', source: 'its sessions (~/.grok/sessions/*/usage.json)', ...summarizeDays(days, now), note: 'each turn on the day it ended; written includes reasoning', limits: GROK_LIMITS }
-  }
-  const file = path.join(home, '.grok', 'logs', 'unified.jsonl')
-  const base = { runtime: 'grok' as const, label: 'Grok', source: 'its log (~/.grok/logs/unified.jsonl)' }
-  let size = 0
-  try { size = (await fs.stat(file)).size } catch {
-    return { ...base, ...summarizeDays(new Map(), now, { cacheWrite: null }), absent: true, note: 'no Grok log on this machine' }
-  }
-  if (!grokCache || grokCache.size !== size) grokCache = { size, days: grokDays(await fs.readFile(file, 'utf8').catch(() => '')) }
-  return { ...base, ...summarizeDays(grokCache.days, now, { cacheWrite: null }), note: 'Grok does not record cache writes (—); only as far back as its log goes', limits: GROK_LIMITS }
-}
-
-function hermesUsage(now: Date): RuntimeUsage {
-  const db = path.join(hermesHome(), 'state.db')
-  const base = { runtime: 'hermes' as const, label: 'Hermes', source: 'its state.db sessions' }
-  if (!existsSync(db)) return { ...base, ...summarizeDays(new Map(), now), absent: true, note: 'no Hermes on this machine' }
-  const rows = readHermesSessions(db)
-  const nulls = { input: null, cacheWrite: null, cacheRead: null, output: null }
-  if (!rows) return { ...base, ...summarizeDays(new Map(), now, nulls), note: 'its database could not be read here (needs Node 22.13 or newer)' }
-  return { ...base, ...summarizeDays(hermesDays(rows), now), note: "on the day each session started; this PC's Hermes only" }
-}
-
-/** Codex, Grok, Hermes and Gemini (Antigravity) on this machine (Claude Code comes from claude-usage-index). */
-export async function otherRuntimesUsage(now = new Date(), home = os.homedir()): Promise<RuntimeUsage[]> {
-  return [await codexUsage(home, now), await grokUsage(home, now), hermesUsage(now), await geminiUsage(home, now)]
 }
 
 /** Claude Code's row, from its transcripts' summary (claude-usage-index), in the same shape as the others. */

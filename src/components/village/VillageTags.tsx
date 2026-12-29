@@ -16,7 +16,10 @@
 import { controlCode, keyShort } from '@/lib/controls/keybindings'
 import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useFrame } from '@react-three/fiber'
-import { Text } from '@react-three/drei'
+import { Html, Text } from '@react-three/drei'
+import { KitPanel } from '@/components/ui-kit'
+import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
+import { useOasisVR } from '../../lib/vr-state'
 import * as THREE from 'three'
 import { FontLoader, type Font } from 'three/examples/jsm/loaders/FontLoader.js'
 import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js'
@@ -25,6 +28,9 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { SIDE_DARKER, TAG, divideColor, isQuietMarker, shadeColor, tagScale, tagText, type TagMarker } from '../../lib/village/village-tags'
 import { getTagSettings, getTagSettingsVersion, subscribeTagSettings, type TagStyle } from '../../lib/village/tag-style'
 import { measureVillageBody } from './village-companion'
+import { BodyRetries } from '../../lib/village/body-retry'
+import { getVillageAvatar } from './village-actions'
+import { bodyHeightVersion, noteBodyHeight, noteBodyRadius, subscribeBodyHeights, villageBodyHeights } from './village-body-heights'
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const FONT_FILES = {
@@ -54,13 +60,21 @@ function loadFont(kind: FontKind): Promise<Font | null> {
   return promise
 }
 
+/** A font that did not arrive is asked for again a little later, so names come back without a reload. */
+const fontRetries = new BodyRetries(kind => { delete fontPromises[kind as FontKind] })
+
 function useFont(kind: FontKind | null): Font | null {
   const [ready, setReady] = useState<Font | null>(kind ? fonts[kind] ?? null : null)
   useEffect(() => {
     if (!kind) { setReady(null); return }
     let alive = true
-    void loadFont(kind).then(loaded => { if (alive) setReady(loaded) })
-    return () => { alive = false }
+    const ask = () => void loadFont(kind).then(loaded => {
+      if (!alive) return
+      if (loaded) setReady(loaded)
+      else fontRetries.failed(kind, ask)
+    })
+    ask()
+    return () => { alive = false; fontRetries.leave(kind, ask) }
   }, [kind])
   return kind ? fonts[kind] ?? ready : null
 }
@@ -313,31 +327,19 @@ function keysRowGeometry(bold: Font, regular: Font): THREE.BufferGeometry {
 
 // ─── how high each tag reaches (the desk screen keeps clear of it) ──────────────────────────────────
 
-const tops = new Map<string, number>()
-const topListeners = new Set<() => void>()
-let topVersion = 0
-
-function noteTop(agentId: string, top: number): void {
-  const before = tops.get(agentId)
-  if (before !== undefined && Math.abs(before - top) < 0.01) return
-  tops.set(agentId, top)
-  topVersion += 1
-  topListeners.forEach(listener => listener())
-}
-
 /**
  * How high above the agent's feet its tag reaches at the chosen size, marker included (its slot is kept whether
  * or not a marker shows): the desk screen over it stays above this (VillageWorld).
  */
 export function useVillageTagReach(agentId: string): number {
-  useSyncExternalStore(listener => { topListeners.add(listener); return () => { topListeners.delete(listener) } }, () => topVersion, () => 0)
+  useSyncExternalStore(subscribeBodyHeights, bodyHeightVersion, () => 0)
   useSyncExternalStore(subscribeTagSettings, getTagSettingsVersion, () => 0)
   return villageTagReach(agentId)
 }
 
 /** The same, read now (for code that runs every few frames rather than in a render). */
 export function villageTagReach(agentId: string): number {
-  return (tops.get(agentId) ?? TAG.defaultTop) + (TAG.markerAt + TAG.markerSize / 2) * getTagSettings().size
+  return (villageBodyHeights.get(agentId) ?? TAG.defaultTop) + (TAG.markerAt + TAG.markerSize / 2) * getTagSettings().size
 }
 
 /** Where a desk screen floats over its agent (station-local), clear of everything its tag can show. */
@@ -376,7 +378,8 @@ export function VillageTagDriver() {
           // (a body without any skeleton is taken as it is after ten seconds).
           tag.tries += 1
           tag.top = body.top
-          noteTop(tag.agentId, body.top)
+          noteBodyHeight(tag.agentId, body.top)
+          if (body.rigged) noteBodyRadius(tag.agentId, body.radius, getVillageAvatar(tag.agentId), true)
           tag.measured = body.rigged || tag.tries > 20
           root.position.y = body.top
         }
@@ -418,7 +421,42 @@ export function VillageTagDriver() {
 
 const NO_RAYCAST = () => {}
 
-export function VillageTag({ agentId, name, color, rim, status, statusColor, marker, avatarKey, x, z, keys = false }: {
+// A roof can hide the sign while the person underneath is in plain view. Keep the line anchored
+// above their name but readable through the lintel, and at a stable size as the camera moves.
+const welcomeAt = new THREE.Vector3()
+function greetingPosition(anchor: THREE.Object3D, camera: THREE.Camera, size: { width: number; height: number }) {
+  welcomeAt.setFromMatrixPosition(anchor.matrixWorld).project(camera)
+  const x = (1 + welcomeAt.x) * size.width / 2
+  const y = (1 - welcomeAt.y) * size.height / 2
+  const edge = Math.min(196, size.width * 0.44)
+  // Html retains the previous coordinates to check for movement.
+  if (x < 0 || x > size.width || y < 0 || y > size.height) return [-500, -500]
+  return [THREE.MathUtils.clamp(x, edge, size.width - edge), Math.max(148, y)]
+}
+
+function HomeGreeting({ line, quietMark }: { line: string; quietMark: boolean }) {
+  const vr = useOasisVR(s => s.active)
+  const y = quietMark ? TAG.markerAt + TAG.markerSize / 2 : TAG.nameAt + 0.29
+  if (!vr) return (
+    <Html position={[0, y, 0]} calculatePosition={greetingPosition} zIndexRange={WORLD_Z_RANGE}
+      style={{ pointerEvents: 'none', userSelect: 'none', transform: 'translate(-50%, calc(-100% - 5px))' }}>
+      <KitPanel data-home-greeting="" data-compact="" style={{ width: 'min(370px, 82vw)', pointerEvents: 'none', paddingTop: 6 }}>
+        <div style={{ fontSize: 16, fontWeight: 600, lineHeight: 1.32, textAlign: 'center', overflowWrap: 'anywhere' }}>{line}</div>
+      </KitPanel>
+    </Html>
+  )
+  return (
+    <Text name="village-home-greeting" font={TROIKA_FONT} fontSize={0.19} maxWidth={4} textAlign="center"
+      color="#ffffff" outlineWidth="14%" outlineColor="#000000" anchorX="center" anchorY="bottom"
+      position={[0, y, 0]} raycast={NO_RAYCAST} material-toneMapped={false}
+      material-depthTest={false} material-depthWrite={false} renderOrder={1000}>
+      {line}
+    </Text>
+  )
+}
+
+export function VillageTag({ agentId, name, color, rim, status, statusColor, marker, avatarKey, x, z, keys = false, greeting }: {
+  greeting?: string
   /** The owner is near it (its T / E / F work): the keys show over its head. */
   keys?: boolean
   agentId: string
@@ -494,6 +532,9 @@ export function VillageTag({ agentId, name, color, rim, status, statusColor, mar
   return (
     <group ref={root} position-x={x} position-z={z} name="village-tag">
       <group ref={board}>
+        {keys && greeting && (!marker || isQuietMarker(marker)) && (
+          <Suspense fallback={null}><HomeGreeting line={greeting} quietMark={!!marker} /></Suspense>
+        )}
         {style === 'outline' ? (
           // Its own boundary: while the font file loads only these words wait, not the whole scene.
           <Suspense fallback={null}>

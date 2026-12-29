@@ -26,19 +26,20 @@ export const SKY_BACKGROUNDS = [
   { id: 'stadium', name: 'Stadium', path: '/hdri/stadium_01_2k.hdr' },
   { id: 'sunny_vondelpark', name: 'Sunny Vondelpark', path: '/hdri/sunny_vondelpark_2k.hdr' },
   { id: 'umhlanga_sunrise', name: 'Umhlanga Sunrise', path: '/hdri/umhlanga_sunrise_2k.hdr' },
-  // drei's built-in presets light the scene from its 1k HDR (1024 px around the whole sky: a blur in a headset, the
-  // owner in Quest 3S, 14 Dec, 'super pixelated'); each draws its background from the same Poly Haven sky's own
-  // tonemapped picture at 4096 px instead (CC0, public/hdri/).
-  { id: 'city', name: 'City (Potsdamer Platz)', path: null, preset: 'city', backgroundPath: '/hdri/potsdamer_platz_4k.jpg' },
-  { id: 'dawn', name: 'Dawn', path: null, preset: 'dawn', backgroundPath: '/hdri/kiara_1_dawn_4k.jpg' },
-  { id: 'forest', name: 'Forest', path: null, preset: 'forest', backgroundPath: '/hdri/forest_slope_4k.jpg' },
-  { id: 'sunset', name: 'Sunset (Venice)', path: null, preset: 'sunset', backgroundPath: '/hdri/venice_sunset_4k.jpg' },
-  { id: 'park', name: 'Park', path: null, preset: 'park', backgroundPath: '/hdri/rooitou_park_4k.jpg' },
-  { id: 'night_preset', name: 'Night (Dikhololo)', path: null, preset: 'night', backgroundPath: '/hdri/dikhololo_night_4k.jpg' },
-  { id: 'studio', name: 'Studio', path: null, preset: 'studio', backgroundPath: '/hdri/studio_small_03_4k.jpg' },
-  { id: 'warehouse', name: 'Warehouse', path: null, preset: 'warehouse', backgroundPath: '/hdri/empty_warehouse_01_4k.jpg' },
-  { id: 'apartment', name: 'Apartment (Lobby)', path: null, preset: 'apartment', backgroundPath: '/hdri/lebombo_4k.jpg' },
-  { id: 'lobby', name: 'Lobby (St Fagans)', path: null, preset: 'lobby', backgroundPath: '/hdri/st_fagans_interior_4k.jpg' },
+  // drei's preset skies. Each draws its background from the Poly Haven sky's own tonemapped picture at 4096 px (the
+  // owner in Quest 3S, 14 Dec: from the 1k light it was 'super pixelated') and is lit by the same sky's light at 512 px,
+  // which comes with the Oasis (scripts/make-preset-lights.py). drei fetched it from the internet: where that server
+  // could not be reached the world stood dim under plain stars (28 Dec). CC0, public/hdri/.
+  { id: 'city', name: 'City (Potsdamer Platz)', path: null, envPath: '/hdri/potsdamer_platz_env.hdr', backgroundPath: '/hdri/potsdamer_platz_4k.jpg' },
+  { id: 'dawn', name: 'Dawn', path: null, envPath: '/hdri/kiara_1_dawn_env.hdr', backgroundPath: '/hdri/kiara_1_dawn_4k.jpg' },
+  { id: 'forest', name: 'Forest', path: null, envPath: '/hdri/forest_slope_env.hdr', backgroundPath: '/hdri/forest_slope_4k.jpg' },
+  { id: 'sunset', name: 'Sunset (Venice)', path: null, envPath: '/hdri/venice_sunset_env.hdr', backgroundPath: '/hdri/venice_sunset_4k.jpg' },
+  { id: 'park', name: 'Park', path: null, envPath: '/hdri/rooitou_park_env.hdr', backgroundPath: '/hdri/rooitou_park_4k.jpg' },
+  { id: 'night_preset', name: 'Night (Dikhololo)', path: null, envPath: '/hdri/dikhololo_night_env.hdr', backgroundPath: '/hdri/dikhololo_night_4k.jpg' },
+  { id: 'studio', name: 'Studio', path: null, envPath: '/hdri/studio_small_03_env.hdr', backgroundPath: '/hdri/studio_small_03_4k.jpg' },
+  { id: 'warehouse', name: 'Warehouse', path: null, envPath: '/hdri/empty_warehouse_01_env.hdr', backgroundPath: '/hdri/empty_warehouse_01_4k.jpg' },
+  { id: 'apartment', name: 'Apartment (Lobby)', path: null, envPath: '/hdri/lebombo_env.hdr', backgroundPath: '/hdri/lebombo_4k.jpg' },
+  { id: 'lobby', name: 'Lobby (St Fagans)', path: null, envPath: '/hdri/st_fagans_interior_env.hdr', backgroundPath: '/hdri/st_fagans_interior_4k.jpg' },
 ] as const
 
 /** A generated sky's tiny preview (128x64, ~1 KB; scripts/make-sky-previews.mjs), painted until its full picture is in. */
@@ -51,6 +52,12 @@ export function skyPreviewPath(backgroundId: string | null | undefined): string 
 /** The picker's landscape picture of a sky: 400x200 WebP, cut at the horizon (scripts/make-sky-thumbs.mjs), a few KB, for every sky. */
 export function skyThumbPath(backgroundId: string): string {
   return `/sky-thumbs/${backgroundId}.webp`
+}
+
+/** Whether a world's sky also lights what stands in it; the plain stars, and no sky at all, do not. */
+export function skyBringsLight(backgroundId: string | null | undefined): boolean {
+  const sky = SKY_BACKGROUNDS.find(s => s.id === backgroundId)
+  return Boolean(sky && (sky.path || 'envPath' in sky))
 }
 
 /** Skies a world brings with it and nobody picks: their picture is a tiny stand-in behind the world's own sky dome (Merge Kid, 24 Dec). */

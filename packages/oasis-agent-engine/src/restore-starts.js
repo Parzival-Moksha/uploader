@@ -11,12 +11,14 @@ export class RestoreStarts {
     this.pending = [];
     this.nextStartAt = 0;
     this.running = null;
+    this.wake = () => {};
   }
 
   add(id, start, prepare) {
     return new Promise((resolve, reject) => {
       const entry = { id, start, resolve, reject, ready: !prepare };
       this.pending.push(entry);
+      this.wake(); // the loop below may be waiting on the ones before it, for as long as their turn takes
       if (prepare) {
         entry.preflight = Promise.resolve().then(prepare).then(
           (holder) => { entry.holder = holder; entry.ready = true; },
@@ -44,7 +46,7 @@ export class RestoreStarts {
       }
       const ready = this.pending.findIndex((entry) => entry.ready);
       if (ready < 0) {
-        await Promise.race(this.pending.map((entry) => entry.preflight));
+        await Promise.race([new Promise((resolve) => { this.wake = resolve; }), ...this.pending.map((entry) => entry.preflight)]);
         continue;
       }
       const waitMs = this.nextStartAt - this.now();

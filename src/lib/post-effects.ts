@@ -8,6 +8,7 @@
 // Leaving E let it fade, which is why switching away and back cured it. Pure: Scene's PostProcessing and the
 // camera controller feed it what they see.
 
+import { SAVER_LEVEL } from './flop-saver'
 import type { InputState } from './input-manager'
 
 /** The settings' own strengths (what the effect is when it is on and you are not sprinting). */
@@ -42,6 +43,17 @@ export function chromaticOffset(enabled: boolean, sprint: number, boost = true):
 export function vignetteDarkness(enabled: boolean, sprint: number, boost = true): number {
   if (!enabled) return 0
   return VIGNETTE_BASE + (boost ? sprintEffect(sprint, true) * VIGNETTE_SPRINT_BOOST : 0)
+}
+
+/** Edge smoothing of the kept output buffer while no effect runs, up to the level where the saver drops it. */
+export const OUTPUT_ONLY_SAMPLES = 4
+
+/**
+ * MSAA samples of the output buffer while every effect is off: 4 below the Saver level, so names and signs do not
+ * fray where a desktop stays for long, and none from there on. Never more than the effects themselves had.
+ */
+export function outputOnlySamples(level: number, effectSamples: number): number {
+  return level >= SAVER_LEVEL ? 0 : Math.min(OUTPUT_ONLY_SAMPLES, effectSamples)
 }
 
 /** The post-processing stack runs only for an effect that is on (a sprint alone never starts it). */

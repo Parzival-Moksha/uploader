@@ -164,7 +164,8 @@ async function assignDemoWorld(request: NextRequest, eventSlug: string, targetCa
   const worlds = await prisma.world.findMany({
     where: {
       name: { startsWith: prefix },
-      visibility: { in: ['public_edit', 'ffa', 'unlisted_edit'] },
+      // Only public rooms can be handed to the next visitor by the event router.
+      visibility: { in: ['public_edit', 'ffa'] },
     },
     select: {
       id: true,

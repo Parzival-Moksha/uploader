@@ -9,6 +9,7 @@ import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import * as THREE from 'three'
 
 import { StudioBackdrop, DEFAULT_BACKDROP } from '@/components/forge/ModelPreview'
+import { ModelLoadBoundary } from '@/components/forge/ModelLoadBoundary'
 import {
   CANONICAL_MOUTH_SHAPES,
   buildCharacterMouthTimeline,
@@ -1047,6 +1048,7 @@ export function LipSyncLabPanel({ isOpen, onClose }: LipSyncLabPanelProps) {
                     <ambientLight intensity={1.2} />
                     <directionalLight intensity={2.2} position={[3, 4, 4]} />
                     <directionalLight intensity={0.7} position={[-2, 2, -2]} color="#88c7ff" />
+                    <ModelLoadBoundary path={selectedAvatarUrl}>
                     <Suspense fallback={null}>
                       <StudioBackdrop imageUrl={DEFAULT_BACKDROP} />
                       <AvatarStage
@@ -1063,6 +1065,7 @@ export function LipSyncLabPanel({ isOpen, onClose }: LipSyncLabPanelProps) {
                         onFrameComputed={setPreviewFrame}
                       />
                     </Suspense>
+                    </ModelLoadBoundary>
                     <OrbitControls
                       ref={orbitRef}
                       enablePan

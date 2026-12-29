@@ -1,10 +1,11 @@
 'use client'
 
 import { useFrame } from '@react-three/fiber'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 
 import { getCameraSnapshot } from '@/lib/camera-bridge'
+import { FirstPlace } from '@/lib/first-place'
 import { wrapYaw } from '@/lib/wrap-yaw'
 import { createRoomCommandSender } from '@/lib/world-commands/room-command-sender'
 import { terrainResetEpoch } from '@/lib/forge/terrain-reset-epoch'
@@ -35,6 +36,7 @@ import { DEFAULT_PROFILE_AVATAR_3D_URL } from '@/lib/profile-defaults'
 import { readProfile } from '@/lib/profile-client'
 import { showNotice } from './GlobalNotice'
 import { hopFromFullCopy, isCopyFullError, useRoomChip } from '@/lib/room-chip'
+import { createRoomRetry, useRoomWait } from '@/lib/room-rejoin'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useOasisStore } from '@/store/oasisStore'
 import { runWithoutQuestTracking } from '@/lib/quests'
@@ -253,7 +255,7 @@ function animationStateForSpeed(speed: number): string {
 const TALKABLE_PLAYER_PREFIX = 'party-djinn'
 const TALK_RADIUS_M = 4
 
-function RemotePresenceAvatar({
+export function RemotePresenceAvatar({
   player,
   chatBubble,
   bodies,
@@ -270,6 +272,7 @@ function RemotePresenceAvatar({
   const hosted = useIsHostedOasis()
   useBodySolid(groupRef, !hosted && player.role !== 'visitor' && !player.isAgent)
   const bufferRef = useRef<RemoteSnapshot[]>([])
+  const [firstPlace] = useState(() => new FirstPlace(!player.isAgent))
   // Server↔local time anchor. We compute serverNow as
   //   serverNow = performance.now() - firstLocalTime + firstServerTime
   // After this anchor is set on the first incoming snapshot, we render at
@@ -323,17 +326,8 @@ function RemotePresenceAvatar({
         profileName: player.displayName,
       })
 
-  // One-shot seed: place the group at the player's incoming pose before the
-  // first useFrame runs, so a new remote doesn't appear at world origin and
-  // visibly slide toward its spawn.
-  useEffect(() => {
-    const group = groupRef.current
-    if (!group) return
-    group.position.set(player.position[0], player.position[1], player.position[2])
-    group.rotation.y = player.yaw
-    lastPosRef.current.set(player.position[0], player.position[1], player.position[2])
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  // Unseen until the frame loop below has put it at its first place (lib/first-place.ts).
+  useLayoutEffect(() => { if (groupRef.current) groupRef.current.visible = false }, [])
 
   useEffect(() => {
     const tracker = powerjumpTrackerRef.current
@@ -392,6 +386,17 @@ function RemotePresenceAvatar({
     if (buffer.length === 0) return
 
     const localNow = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const { position: latestPlace, yaw: latestYaw } = buffer[buffer.length - 1]
+    const first = firstPlace.next(latestPlace, latestYaw, localNow)
+    group.visible = first !== 'unseen'
+    if (first === 'unseen') return
+    if (first === 'put') {
+      buffer.splice(0, buffer.length - 1)
+      const groundY = sampleTerrainHeightAt(useOasisStore.getState().terrainHeights, latestPlace[0], latestPlace[2])
+      group.position.set(latestPlace[0], resolveRemoteElevation(latestPlace[1], groundY), latestPlace[2])
+      group.rotation.y = latestYaw
+      powerjumpTrackerRef.current.reset()
+    }
     const anchor = timeAnchorRef.current
     const serverNow = anchor ? (localNow - anchor.firstLocal + anchor.firstServer) : localNow
     const renderTime = serverNow - REMOTE_RENDER_DELAY_MS
@@ -596,6 +601,8 @@ export function MultiplayerPresenceLayer() {
   const presenceIsGoogleForm = isOnlineVisit ? false : activeWorldIsGoogleForm
   const presencePvpEnabled = isOnlineVisit ? false : activeWorldPvpEnabled
   const reconnectAttemptRef = useRef(0)
+  /** The world whose copies were all full, once the person was told. */
+  const toldFullRef = useRef<string | null>(null)
   // Tracks which world we last cleared live-strokes for, so transient WS
   // reconnects (which bump reconnectTick) don't wipe in-progress strokes.
   const clearedWorldIdRef = useRef<string | null>(null)
@@ -788,6 +795,9 @@ export function MultiplayerPresenceLayer() {
     }))
   }, [])
 
+  // Another world, or another kind of room: that wait is over (a retry in the same world keeps it).
+  useEffect(() => () => useRoomWait.getState().end(), [presenceWorldId, collabKey, presenceIsGoogleForm])
+
   useEffect(() => {
     if (!presenceWorldId) {
       setPlayers([])
@@ -879,24 +889,13 @@ export function MultiplayerPresenceLayer() {
 
     let disposed = false
     let connection: MultiplayerRoomConnection | null = null
-    let reconnectTimer: number | null = null
+    let worldGone = false
 
     setPlayers([])
 
-    const scheduleReconnect = (rateLimited = false) => {
-      if (disposed) return
-      const attempt = reconnectAttemptRef.current + 1
-      reconnectAttemptRef.current = attempt
-      // Exponential backoff capped at 15s: 1s, 2s, 4s, 8s, 15s, 15s... Told 'too often' (the doorman's join cap): wait
-      // the cap's whole window share at once, 15 s, plus a little spread so a hall's phones don't retry in step.
-      const delayMs = rateLimited
-        ? 15000 + Math.floor(Math.random() * 5000)
-        : Math.min(15000, 1000 * Math.pow(2, attempt - 1))
-      if (typeof window === 'undefined') return
-      reconnectTimer = window.setTimeout(() => {
-        if (!disposed) setReconnectTick(t => t + 1)
-      }, delayMs)
-    }
+    // One timer per failed connection, and the line for whoever waits longer than a moment (lib/room-rejoin.ts).
+    const reconnect = createRoomRetry({ attempts: reconnectAttemptRef, retry: () => setReconnectTick(t => t + 1) })
+    useRoomWait.getState().begin(activeWorldId)
 
     const initialWorldAvatar = outboundPresenceAvatarUrl(avatarUrlRef.current, {
       hosted: hostedOasisRef.current,
@@ -936,6 +935,16 @@ export function MultiplayerPresenceLayer() {
         if (!mutation) return
         worldMutationBus.applyIncoming(mutation)
       },
+      onWorldDeleted: () => {
+        // Before the world stands on this page the usual retry goes on, and is told again: a page that opens an old
+        // address is still being taken somewhere else, and nobody deleted anything under its feet.
+        if (disposed || !useOasisStore.getState()._worldReady) return
+        // No way back into this room: no retry, no line about waiting. The store says so and goes to the first world.
+        worldGone = true
+        reconnect.end()
+        useRoomWait.getState().end()
+        useOasisStore.getState().leaveDeletedWorld(activeWorldId)
+      },
       onRoomOverflow: info => {
         if (disposed) return
         // One plain line (the Innkeeper, 28 Nov): the world's first room is full, this page is in another one.
@@ -952,6 +961,8 @@ export function MultiplayerPresenceLayer() {
         if (disposed) return
         if (state === 'connected') {
           reconnectAttemptRef.current = 0
+          toldFullRef.current = null
+          useRoomWait.getState().end()
         } else if (state === 'closed' || state === 'error') {
           console.warn('[oasis-room] connection lost:', state, detail || '')
           // Only the layer's reconnect path may null the sender. Guard so we
@@ -963,7 +974,9 @@ export function MultiplayerPresenceLayer() {
             connectionRef.current = null
             useOasisStore.getState().setWorldCommandAuthority(null)
           }
-          scheduleReconnect()
+          if (worldGone) return
+          useRoomWait.getState().begin(activeWorldId)
+          reconnect.lost()
         }
       },
     })
@@ -1023,19 +1036,19 @@ export function MultiplayerPresenceLayer() {
           // go to a copy with a seat. None has one: say so and keep retrying here, so a seat that frees lets us in.
           void hopFromFullCopy(activeWorldId).then(went => {
             if (disposed || went) return
-            if (reconnectAttemptRef.current === 0) showNotice('This Oasis is full right now. You will join as soon as someone leaves.', 'info')
-            scheduleReconnect()
+            if (toldFullRef.current !== activeWorldId) showNotice('This Oasis is full right now. You will join as soon as someone leaves.', 'info')
+            toldFullRef.current = activeWorldId
+            useRoomWait.getState().hush(activeWorldId)
+            reconnect.lost()
           })
           return
         }
-        scheduleReconnect(isJoinRateLimited(error))
+        reconnect.lost(isJoinRateLimited(error))
       })
 
     return () => {
       disposed = true
-      if (reconnectTimer !== null && typeof window !== 'undefined') {
-        window.clearTimeout(reconnectTimer)
-      }
+      reconnect.end()
       // Only null the sender if we're disposing the active connection — a
       // newer effect may have already wired its own sender.
       if (connection === connectionRef.current) {

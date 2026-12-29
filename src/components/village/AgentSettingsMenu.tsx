@@ -158,7 +158,7 @@ function WalkingSection({ agentId, agentKey, name }: { agentId: string; agentKey
           parked where you sent it · follow me again
         </button>
       )}
-      {view === 'council' && <div className="ml-5 mt-0.5 text-[10.5px] text-white/50">in the Council's circle until it ends</div>}
+      {view === 'council' && <div className="ml-5 mt-0.5 text-[10.5px] text-white/50">in the Council&apos;s circle until it ends</div>}
     </div>
   )
 }

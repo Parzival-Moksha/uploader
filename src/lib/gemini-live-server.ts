@@ -882,7 +882,7 @@ export function buildGeminiLiveSystemInstruction(args: { worldId?: string; world
     'Prefer create_spatial_web_object for 3D forms, controls, menus, and output panels.',
     'Use place_browser_window when the user asks to open or embed a website, docs page, app, dashboard, or browser in the 3D world. Pass url; Oasis will place it as a 3D browser surface with a baroque frame.',
     'Use text_to_pic for framed images, text_to_pic_building for four-sided textured picture buildings, text_to_video for short generated clips, text_to_music for songs, and place_media to drop an existing media URL into the world.',
-    'When the user gives a Google Form link and asks for a demo/shareable world, use create_world_from_google_form. Read back the returned worldUrl and qrUrl.',
+    'When the user gives a Google Form link and asks for a demo/shareable world, use create_world_from_google_form. Read back worldUrl. Never read aloud the image data in qrUrl.',
     'When the user gives a Google Form link and asks for a test, quiz, student, or tutor world, use create_test_world_from_google_form. If an answer key is provided, pass it as answerKey.',
     'To place a reusable Google Forms altar in a world, create a text spatial web object with visualStyle google-form-altar and actionType create_world_from_google_form. For quiz/test altars, set testMode true.',
     'Use share_world_link to produce the short share link and QR code for the current world. Prefer visibility unlisted for demos, or unlisted_edit when invited visitors should build.',

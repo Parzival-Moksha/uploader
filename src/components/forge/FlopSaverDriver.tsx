@@ -54,7 +54,7 @@ export function FlopSaverDriver() {
     if (cap !== null && cap < FLOP_HIGH_FPS) { watcher.frame(1000, now); return }
     const level = levelFor(watcher.frame(duration, now))
     if (level !== getFlopLevel()) setFlopLevel(level)
-  })
+  }, -1) // Apply the new tier before this frame's lighting and draw.
 
   // Resolution: a multiplier on the screen's own pixel ratio. Phones start from at most 1.5 device pixels per CSS
   // pixel (Perf, 28 Nov: a 3x phone at R3F's default cap of 2 drew 4x the pixels of 1x). Applied here, not as the

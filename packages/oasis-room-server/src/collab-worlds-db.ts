@@ -239,6 +239,8 @@ export class CollabStore {
   readonly db: SqlDatabase
   readonly dir: string
   readonly file: string
+  private readonly lifetime = new AbortController()
+  readonly closeSignal = this.lifetime.signal
   private readonly now: () => number
   private readonly log: (line: string) => void
   private readonly dbBytes: number
@@ -516,5 +518,9 @@ export class CollabStore {
     this.q.lock.run(until, id)
   }
 
-  close(): void { this.db.close() }
+  close(): void {
+    // Cancel periodic work synchronously, before SQLite invalidates its statements.
+    this.lifetime.abort()
+    this.db.close()
+  }
 }

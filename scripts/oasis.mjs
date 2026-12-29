@@ -298,7 +298,7 @@ function listFiles(dir) {
 export function sourceFingerprint(home = HOME, enginePort = ENGINE_PORT) {
   const hash = createHash('sha1').update(`engine:${enginePort}\n`)
   const files = [...listFiles(path.join(home, 'src')), ...['package.json', 'pnpm-lock.yaml', 'next.config.mjs', 'tsconfig.json',
-    'tailwind.config.js', 'postcss.config.js', 'instrumentation.ts', 'prisma/schema.prisma', '.env.production'].map((f) => path.join(home, f))]
+    'tailwind.config.js', 'postcss.config.js', 'prisma/schema.prisma', '.env.production'].map((f) => path.join(home, f))]
   for (const file of files) {
     let data
     try { data = fs.readFileSync(file) } catch { continue }

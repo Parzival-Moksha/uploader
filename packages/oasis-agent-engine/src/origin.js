@@ -164,7 +164,9 @@ export function resolveOrigin({ ctx, source = null, agents = [], senders = [] })
     const s = senders.find((x) => same(x.secret, ctx.senderSecret));
     if (s) return { kind: 'sender', name: s.name };
   }
-  if (ctx.via === 'ws' && ctx.browser) return { kind: 'owner', via: 'page' };
+  // His page's own socket. What he writes in Mindcraft there comes over the same socket and says so; the word 'Mindcraft'
+  // from anywhere else proves nothing and stays a claim.
+  if (ctx.via === 'ws' && ctx.browser) return { kind: 'owner', via: source === 'Mindcraft' ? 'mindcraft' : 'page' };
   return { kind: 'unverified', ...(typeof source === 'string' && source ? { claims: source.slice(0, 40) } : {}) };
 }
 
@@ -176,7 +178,7 @@ function sliceCodePoints(raw, max) {
 /** Who, in a few words. */
 export function originWords(o) {
   if (!o) return 'an unverified sender';
-  if (o.kind === 'owner') return o.via === 'telegram' ? 'the owner, on Telegram' : o.via === 'voice' ? 'the owner, by voice' : 'the owner, in the Oasis';
+  if (o.kind === 'owner') return o.via === 'telegram' ? 'the owner, on Telegram' : o.via === 'voice' ? 'the owner, by voice' : o.via === 'mindcraft' ? 'the owner, in Mindcraft' : 'the owner, in the Oasis';
   if (o.kind === 'online-mission') {
     const clean = String(o.author || o.name || 'Unknown').replace(/[\u0000-\u001f\u007f"\]\r\n]+/g, ' ').trim();
     const author = sliceCodePoints(clean, 32).trim() || 'Unknown';
@@ -201,6 +203,7 @@ export function fromWords(words) {
   if (w === 'the owner, on Telegram') return { kind: 'owner', via: 'telegram' };
   if (w === 'the owner, by voice') return { kind: 'owner', via: 'voice' };
   if (w === 'the owner, in the Oasis') return { kind: 'owner', via: 'page' };
+  if (w === 'the owner, in Mindcraft') return { kind: 'owner', via: 'mindcraft' };
   if (w === 'your schedule') return { kind: 'schedule' };
   const onlineMission = /^an online mission by "([^"]+)"/.exec(w);
   if (onlineMission) return { kind: 'online-mission', name: sliceCodePoints(onlineMission[1], 32).trim() || 'Unknown' };
@@ -218,7 +221,7 @@ export function fromWords(words) {
  */
 export function originFrom(o) {
   if (!o) return { kind: 'unverified' };
-  if (o.kind === 'owner') return { kind: 'owner', via: o.via === 'telegram' ? 'telegram' : o.via === 'voice' ? 'voice' : 'page' };
+  if (o.kind === 'owner') return { kind: 'owner', via: ['telegram', 'voice', 'mindcraft'].includes(o.via) ? o.via : 'page' };
   if (o.kind === 'online-mission') return { kind: 'online-mission', name: sliceCodePoints(o.author || o.name || 'Unknown', 32).trim() || 'Unknown' };
   if (o.kind === 'sender') return o.name === 'Mindcraft' ? { kind: 'owner', via: 'mindcraft' } : { kind: 'sender', name: String(o.name).slice(0, 60) };
   if (o.kind === 'agent') return { kind: 'agent', name: String(o.name).slice(0, 60) };
@@ -279,8 +282,10 @@ export function neutralizeTags(text) {
 
 export function guardText(text, o) {
   let t = String(text ?? '');
-  if (o?.kind === 'owner') return t;
+  if (o?.kind === 'owner' && o.via !== 'mindcraft') return t;
   t = neutralizeTags(t);
+  // A Mindcraft note is his words inside a mission's title and an agent's file: no tag of the engine's in any of it.
+  if (o?.kind === 'owner') return t;
   const m = t.match(/^\s*From\s+([^,:(\n]{1,40})/i);
   if (m) {
     const claimed = m[1].trim().toLowerCase();
@@ -298,7 +303,7 @@ export function stampText(text, o) {
   // The owner's slash command (/compact, /model …) must stay the first thing the agent reads, or it is no longer a
   // command (Hermes builder, 28 Nov: the line in front turned the page's /compact into text). Anyone else's stays
   // stamped, so it never runs as a command in another agent.
-  if (o?.kind === 'owner' && /^\s*\/[a-z]/i.test(String(text ?? ''))) return String(text);
+  if (o?.kind === 'owner' && o.via !== 'mindcraft' && /^\s*\/[a-z]/i.test(String(text ?? ''))) return String(text);
   return `${originLine(o)}\n${guardText(text, o)}`;
 }
 

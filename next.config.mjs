@@ -30,12 +30,7 @@ const nextConfig = {
   // all of it and crashes the build on a protected link there (EPERM, 9 Dec 2026, the third laptop).
   outputFileTracing: false,
 
-  // ─═̷─═̷─🌐─═̷─═̷─ Run instrumentation.ts on Node startup. ─═̷─═̷─🌐─═̷─═̷─
-  // Required on Next 14.x (becomes default in Next 15). Without this flag
-  // the instrumentation hook is silently skipped — the IPv4 DNS-order patch
-  // that fixes ENOTFOUND on half-IPv6 Windows networks would not run.
   experimental: {
-    instrumentationHook: true,
     // A quiet build of his copy (scripts/oasis-village-build.mjs --quiet): 4 build workers on its 4 cores.
     ...(Number(process.env.OASIS_NEXT_CPUS) > 0 ? { cpus: Number(process.env.OASIS_NEXT_CPUS) } : {}),
   },
@@ -116,6 +111,16 @@ const nextConfig = {
       {
         source: '/:path*',
         headers: securityHeaders,
+      },
+      // The Academy's door (public/academy-door.html): a page a visitor pasted runs inside it. The first header closes the
+      // network to it where a browser knows it (Chrome; WebRTC and link rel=prerender too), others ignore it. The policy
+      // takes the place of the one above, whose base-uri would refuse the base that hides our address (Hacker, 27 Dec).
+      {
+        source: '/academy-door.html',
+        headers: [
+          { key: 'Connection-Allowlist', value: '()' },
+          { key: 'Content-Security-Policy', value: "object-src 'none'; frame-ancestors 'self'" },
+        ],
       },
     ]
   },

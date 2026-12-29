@@ -118,6 +118,7 @@ function statesFor(engine: EngineRuntimeReport | null, page: RuntimeReport | nul
     const k = engine.grok
     if (k) {
       if (!k.found) out.grok = { ...out.grok, ...notInstalled(installGuide('grok', system, away)) }
+      else if (k.checking) out.grok = { ...out.grok, hint: 'Asking Grok whether you are signed in…' }
       else if (k.loggedIn === false) out.grok = { ...out.grok, ...notSignedIn(signInGuide('grok', system, away)) }
       else out.grok = { ...out.grok, ready: true, hint: k.loggedIn == null ? `If it says it is not signed in: run \`${grokLogin(system)}\` in a terminal once.` : '', models: modelOptions(k.models), modes: (k.modes || []).map(mode => [mode.id, mode.name || mode.id] as [string, string]), defaultMode: k.modes?.find(mode => mode.default)?.id || '' }
     }

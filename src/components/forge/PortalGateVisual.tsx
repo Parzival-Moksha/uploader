@@ -12,6 +12,7 @@ import {
 } from '../../lib/portal-gates'
 import { fitPortalSign, layoutPortalLabel, portalLabelHeight, PORTAL_LABEL_WIDTH } from '../../lib/portal-labels'
 import { isHostedBuild } from '../../lib/hosted-build'
+import { LettersNet, PlainLetters } from './LettersNet'
 
 interface PortalGateVisualProps {
   gate: PortalGate
@@ -44,19 +45,45 @@ function fitPortalLine({ container, width, height }: OnCenterCallbackProps) {
   container.scale.setScalar(Math.min(1, PORTAL_LABEL_WIDTH / width, 0.36 / height))
 }
 
+/** The sign over a gate. Its font missing costs the 3D letters: the gate stands and works, its name in plain letters. */
 function PortalLabel({ gate }: { gate: PortalGate }) {
+  const sign = useRef<THREE.Group>(null)
+  useFrame(() => {
+    if (sign.current) fitPortalSign(sign.current)
+  })
+  return (
+    <group ref={sign} position={[0, portalLabelHeight(gate.variant), 0]}>
+      <LettersNet font={PORTAL_LABEL_FONT} plain={<PlainPortalLetters gate={gate} />}>
+        <PortalLetters gate={gate} />
+      </LettersNet>
+    </group>
+  )
+}
+
+/** About as wide as the page's own font runs, for the line breaks. */
+const PLAIN_METRICS = { resolution: 1, glyphs: { '?': { ha: 0.8 } } }
+
+function PlainPortalLetters({ gate }: { gate: PortalGate }) {
+  const palette = PORTAL_LABEL_COLORS[gate.variant] ?? PORTAL_LABEL_COLORS['threshold-ring']
+  const lines = layoutPortalLabel(getPortalGateLabel(gate), PLAIN_METRICS)
+  return (
+    <>
+      {lines.map(({ text, size }, i) => (
+        <PlainLetters key={i} text={text} size={size} color={palette.face} maxWidth={PORTAL_LABEL_WIDTH} opacity={gate.inert ? 0.5 : 1} position={[0, (lines.length - 1 - i) * 0.42, 0]} />
+      ))}
+    </>
+  )
+}
+
+function PortalLetters({ gate }: { gate: PortalGate }) {
   const palette = PORTAL_LABEL_COLORS[gate.variant] ?? PORTAL_LABEL_COLORS['threshold-ring']
   const label = getPortalGateLabel(gate)
   const font = useFont(PORTAL_LABEL_FONT)
   const lines = useMemo(() => layoutPortalLabel(label, font.data), [label, font])
   const dim = gate.inert ? 0.4 : 1
-  const sign = useRef<THREE.Group>(null)
-  useFrame(() => {
-    if (sign.current) fitPortalSign(sign.current)
-  })
   // Stack up from the variant's arch clearance, centring each line independently.
   return (
-    <group ref={sign} position={[0, portalLabelHeight(gate.variant), 0]}>
+    <>
       {lines.map(({ text, size }, i) => (
         <Center
           key={i}
@@ -94,7 +121,7 @@ function PortalLabel({ gate }: { gate: PortalGate }) {
           </Text3D>
         </Center>
       ))}
-    </group>
+    </>
   )
 }
 

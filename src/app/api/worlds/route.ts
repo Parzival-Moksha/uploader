@@ -15,6 +15,7 @@ import {
   getRegistry, createWorld, saveWorld,
   type WorldState,
 } from '@/lib/forge/world-server'
+import { newWorldStart } from '@/lib/forge/new-world-start'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // GET /api/worlds — All worlds for the authenticated user
@@ -39,7 +40,7 @@ export async function GET(request: Request) {
 // ═══════════════════════════════════════════════════════════════════════════
 // POST /api/worlds — Create a new world OR import one
 //
-// Body (create):  { name: string, icon?: string, visibility?: string }
+// Body (create):  { name: string, icon?: string, visibility?: string, ground?: true }  (ground: lib/forge/new-world-start.ts)
 // Body (import):  { import: true, meta?: WorldMeta, state: WorldState }
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -99,7 +100,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Missing "name" field' }, { status: 400 })
     }
 
-    const meta = await createWorld(body.name, body.icon || '🌍', userId, { visibility: body.visibility })
+    const start = newWorldStart(body.ground)
+    const meta = await createWorld(body.name, body.icon || '🌍', userId, { visibility: body.visibility, ...(start ? { start } : {}) })
     await recordOasisAnalyticsEvent({
       request,
       eventType: 'world_created',
@@ -110,7 +112,8 @@ export async function POST(request: Request) {
         visibility: meta.visibility,
       },
     })
-    return NextResponse.json(meta, { status: 201 })
+    // The page that goes there at once shows the same ground and sky without loading the world again.
+    return NextResponse.json(start ? { ...meta, start } : meta, { status: 201 })
 
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)

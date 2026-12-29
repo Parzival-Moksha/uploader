@@ -24,6 +24,7 @@ import {
   getServerActiveWorld,
   createWorld, deleteWorld, exportWorld, importWorld,
   cancelPendingSave,
+  hasInFlightWorldSave, hasPendingWorldSave,
   saveWasRefused,
   loadPublicWorld,
   type SaveWorldResponse,
@@ -35,6 +36,7 @@ import { clearRetryingRejectedForWorld, getLegacyFallbackSaveWorldId, hasRetryin
 import { OASIS_DUSK_WORLD_ID, previousVisit, rememberWorldVisit, returnWorlds } from '../lib/forge/world-return'
 import { worldMutationBus } from '../lib/world-mutation-bus'
 import { applyStoreWorldCommand } from '../lib/world-commands/store-adapter'
+import { addedIds, isSweptWorld, noteBuilt, WORLD_SAVED_EVENT, type WorldSavedDetail } from '../lib/keep/keep-it'
 import type { WorldCommandKind, WorldCommandPayloadByKind } from '../lib/world-commands/types'
 import type { SpellId } from '../lib/spellbook'
 import { normalizeCraftChoice } from '../lib/craft-models'
@@ -114,6 +116,7 @@ import {
 } from '../lib/agent-avatar-utils'
 import { DEFAULT_AGENT_AVATAR_URL, getDefaultAgentAvatarUrl, resolveAgentAvatarUrl, sanitizeAgentAvatarList } from '../lib/agent-avatar-catalog'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '../lib/profile-defaults'
+import { rememberOwnBody, rememberedOwnBody } from '../lib/own-body-memory'
 import {
   foldTransformIntoAgentAvatar,
   isSharedAgentAvatarType as isSharedAgentAvatarWorldType,
@@ -145,6 +148,7 @@ import { noteStationTurn } from '../lib/studio/studio-notes'
 import { applyShow, noteShowStation } from '../lib/studio/shows-client'
 import { readWorldSpawn, readZoneStarts, type WorldSpawn, type ZoneStart } from '../lib/world-spawn'
 import { SHOW_SWITCH_ID } from '../lib/studio/shows'
+import { giveGift } from '../lib/forge/gift-bridge'
 import { RUN_STATUS_ID, followStudioJob, setStudioJobPhase, studioJobBusy } from '../lib/studio/studio-job-follow'
 import { BROWSER_ADDRESS_FOCUS_EVENT, BROWSER_FOCUS_DELAY_MS, markPlacedBrowserWindow } from '../lib/browser-window-arrival'
 import {
@@ -918,7 +922,7 @@ interface OasisState {
   placeConjuredAssetInWorld: (assetId: string) => void
   removeConjuredAssetFromWorld: (assetId: string) => void
   /** `library: false` keeps a copy of a scene that is already in the library, or ships with the Oasis, out of it. */
-  addCraftedScene: (scene: CraftedScene, options?: { library?: boolean }) => void
+  addCraftedScene: (scene: CraftedScene, options?: { library?: boolean; restore?: boolean; effect?: boolean }) => void
   removeCraftedScene: (id: string) => void
   /** May this page change the world it shows (a Collab Room guest never; a hosted world without metadata fails closed). */
   canWriteCurrentWorld: () => boolean
@@ -951,7 +955,7 @@ interface OasisState {
   // ─═̷─═̷─🪄 PLACEMENT + VFX ACTIONS ─═̷─═̷─🪄
   enterPlacementMode: (pending: PlacementPending) => void
   cancelPlacement: () => void
-  placeCatalogAssetAt: (catalogId: string, name: string, path: string, defaultScale: number, position: [number, number, number], audioUrl?: string) => string
+  placeCatalogAssetAt: PlacementSlice['placeCatalogAssetAt']
   placeImageAt: PlacementSlice['placeImageAt']
   placeVideoAt: PlacementSlice['placeVideoAt']
   updateCatalogPlacement: (id: string, updates: Partial<import('../lib/conjure/types').CatalogPlacement>) => void
@@ -1081,7 +1085,10 @@ interface OasisState {
   saveWorldNow: () => Promise<SaveWorldResponse | null>
   switchWorld: (worldId: string) => void
   createNewWorld: (name: string, icon?: string) => string   // returns new world id
-  deleteWorldById: (worldId: string) => Promise<boolean>
+  /** `onRefused` hears why, in words a person can use, when the server gave them. */
+  deleteWorldById: (worldId: string, onRefused?: (why: string) => void) => Promise<boolean>
+  /** The room says that the world this page stands in was deleted by its maker: say so and go to the first world. */
+  leaveDeletedWorld: (worldId: string) => void
   refreshWorldRegistry: () => Promise<void>
   exportCurrentWorld: () => Promise<string | null>
   importWorldFromJson: (json: string) => Promise<string | null>  // returns new world id or null
@@ -1150,11 +1157,15 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   }
 
   // ░▒▓ withUndo — wraps any world-mutating action with undo snapshot capture ▓▒░
-  const withUndo = (label: string, icon: string, fn: () => void) => {
+  const withUndo = (label: string, icon: string, fn: () => void, options?: { restore?: boolean }) => {
     if (get()._isUndoRedoing) { fn(); return }
     const before = captureWorldSnapshot(get())
     fn()
     const after = captureWorldSnapshot(get())
+    // What this visitor builds in the plaza that is swept every night, for "Keep it" (lib/keep/keep-it.ts).
+    const worldId = get().viewingWorldId || get().activeWorldId
+    // Restoring an object after a refused pick-up does not make the visitor its author.
+    if (!options?.restore && isSweptWorld(worldId)) noteBuilt(addedIds(before, after), worldId, after)
     set(state => ({
       undoStack: [...state.undoStack, { label, icon, timestamp: Date.now(), before, after }].slice(-MAX_UNDO_STACK),
       redoStack: [],  // new action clears redo stack
@@ -1263,9 +1274,25 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     mergedAgain?: boolean
     // One notice for each load he left, however many of its saves are refused.
     toldLeft?: boolean
+    // Its save on leaving failed while it was still on screen (the next world was loading): told once it has left.
+    lostOnLeaving?: boolean
+    // Its changes that did not reach the Oasis, from the first failed save on, and once `shown` the card "not saved yet"
+    // that stands for them, with a key of its own and the world's name: whatever becomes of those changes takes this
+    // card's place and no other's (Merge Kid 5973: a late answer for home replaced the visit's card).
+    card?: { key: string; worldId: string; world: string; shown?: boolean }
+    // What the server will hold in the end, against what he last made (Merge Kid 5979, 5980, 5984). `edited`: a change no
+    // save holds yet. `last`: the newest save made, or his last world once the load has ended. `out`: the newest save on
+    // its way that nothing drops any more. `stored`: what the server holds for certain: its last answer, until a save of
+    // another world fails, which it may have taken with only the answer lost (Merge Goat 5985). While one is on its way,
+    // nothing is settled: it can still land over what is stored.
+    edited?: boolean
+    last?: NonNullable<SentWorld>
+    out?: NonNullable<SentWorld>
+    stored?: NonNullable<SentWorld>
   }
   let load: LoadSaves = {}
-  const newLine = <T,>(loadedAt: T): T => { cancelDelayedWorldSave(); contentLine += 1; load = {}; return loadedAt }
+  let cardsShown = 0
+  const newLine = <T,>(loadedAt: T): T => { cancelDelayedWorldSave(); if (load.lostOnLeaving && !load.out) tellLeftUnreached(load); else settleCardAtEnd(load); contentLine += 1; load = {}; return loadedAt }
   // A hand on this page emptied the world, in which load. Only that load's saves may say "cleared"; an empty state from
   // anywhere else (a bad load, a stale page) goes without, and the server keeps the world it has. The mark ends as soon
   // as the world holds something again, however that came, and once the server has taken the clear.
@@ -1299,6 +1326,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   const scheduleSave = () => {
     if ((get().isViewMode && !get().isViewModeEditable) || !canWriteCurrentWorld() || isCollabWorldFenced() || !get()._worldReady || shouldSkipFullSaveForRoomCommandAuthority() || hasUnreconciledRejectedCommand()) return
     const line = contentLine
+    load.edited = true
     const fire = () => {
       if (contentLine !== line) return
       if (get()._isReceivingRemoteUpdate) {
@@ -1311,8 +1339,51 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     scheduleDelayedWorldSave(fire, 100)
   }
   type SentWorld = Parameters<typeof putNewerOnTop>[2] | undefined
+  const tellWorld = (message: string, tone: 'info' | 'warn', more: { sticky?: boolean; about?: string; replaces?: string } = {}) => {
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message, tone, ...more } }))
+  }
+  /** What is known now about a load's unsaved changes, in place of its card. The card is settled with it. */
+  const inPlaceOfCard = (saves: LoadSaves) => {
+    const replaces = saves.card?.key
+    saves.card = undefined
+    return replaces ? { replaces } : {}
+  }
+  const tellCardSaved = (saves: LoadSaves) => {
+    if (!saves.card?.shown) { saves.card = undefined; return }
+    const where = saves === load ? '' : ` in ${saves.card.world || 'the world you just left'}`
+    tellWorld(`The Oasis is back, and your changes${where} are saved.`, 'info', inPlaceOfCard(saves))
+  }
+  const tellCardLost = (saves: LoadSaves) => {
+    if (saves.card) tellWorld(`Your last changes${saves.card.world ? ` in ${saves.card.world}` : ''} were not saved.`, 'warn', inPlaceOfCard(saves))
+  }
+  const sameWorld = (a: SentWorld, b: SentWorld) => !!a && !!b && (a === b || asText(a) === asText(b))
+  const noteUnanswered = (saves: LoadSaves, sent: SentWorld) => { if (!sameWorld(saves.stored, sent)) saves.stored = undefined }
+  // The load on screen ends with a change that never reached the Oasis. A save on its way answers for it, if it holds that
+  // change or can still land over it; else it is known now: stored, or lost (a reload that drops a change still waiting, a
+  // world that could not be saved on leaving). Told also after one failed save, before any card (Merge Goat 5975).
+  const settleCardAtEnd = (saves: LoadSaves) => {
+    if (!saves.card) return
+    if (saves.edited) saves.last = worldSnapshotOf(get())
+    saves.edited = false
+    const isStored = sameWorld(saves.stored, saves.last)
+    if (saves.out && (isStored || sameWorld(saves.out, saves.last))) return
+    if (isStored) tellCardSaved(saves)
+    else tellCardLost(saves)
+  }
+  const newCard = (): NonNullable<LoadSaves['card']> => {
+    const { isViewMode, viewingWorldMeta, worldRegistry } = get()
+    const worldId = currentLoadedWorldId() ?? ''
+    const name = isViewMode ? viewingWorldMeta?.name : worldRegistry.find(world => world.id === worldId)?.name
+    return { key: `world-save-${++cardsShown}`, worldId, world: name ? `"${name}"` : '' }
+  }
   const noteStored = (saves: LoadSaves, result: SaveWorldResponse | null, sent?: SentWorld) => {
+    const wasOut = !!sent && saves.out === sent
+    if (wasOut) saves.out = undefined
     if (!result?.saved) return
+    saves.stored = sent
+    // On screen the newest save answers for itself; after it, his last world is held against what was stored last.
+    if (saves === load) { if (!saves.edited && sent === saves.last) tellCardSaved(saves) }
+    else if (wasOut && saves.card) { if (sameWorld(sent, saves.last)) tellCardSaved(saves); else tellCardLost(saves) }
     saves.unsaved = undefined
     if (sent && saves.heldByServer) saves.heldByServer = sent
   }
@@ -1333,18 +1404,71 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       else if (saves.mergedAgain) return
       // Refused after he left: the saves waiting behind it were dropped with it (world-persistence.ts).
       else if (result?.refusedEmpty) tellLeftNotSaved(saves)
-      else if (result?.conflict && carriedMore(saves, sent)) tellLeftChanged(saves)
+      else if (result?.conflict) settleLeftConflict(saves, !sameWorld(saves.stored, saves.card ? saves.last : sent) && (carriedMore(saves, sent) ?? !!saves.card))
     }
   }
   const tellLeft = (saves: LoadSaves, message: string) => {
     if (saves.toldLeft) return
     saves.toldLeft = true
-    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message, tone: 'warn' } }))
+    const world = saves.card?.world
+    tellWorld(world ? message.replace('the world you just left', () => world) : message, 'warn', inPlaceOfCard(saves))
   }
+  /** Refused after he left: lost, or the server already holds all of it. */
+  const settleLeftConflict = (saves: LoadSaves, lostWork: boolean) => { if (lostWork) tellLeftChanged(saves); else tellCardSaved(saves) }
   const tellLeftNotSaved = (saves: LoadSaves) => tellLeft(saves, 'Saving would have emptied the world you just left, so your last change there was not saved.')
   const tellLeftChanged = (saves: LoadSaves) => tellLeft(saves, 'Someone else changed the world you just left at the same moment, so your last change there was not saved.')
+  const tellLeftUnreached = (saves: LoadSaves) => tellLeft(saves, 'The Oasis could not be reached, so your last changes in the world you just left were not saved.')
+  // ░▒▓ A save that never arrived is sent again ▓▒░ (Debugger, 26 Dec). With the Oasis restarting, or the connection gone,
+  // a save failed without a word and nothing sent it again until the next change: a reload before that lost it. The world
+  // on screen is saved again, later each time, by the ordinary save with all its guards. One that fails twice is told
+  // (a restart is often over by the second try), and so is the save that then gets through.
+  const SAVE_AGAIN_FIRST_MS = 2000
+  const SAVE_AGAIN_MAX_MS = 60_000
+  let lost: { line: number; wait: number; tries: number } | null = null
+  let saveAgainTimer: ReturnType<typeof setTimeout> | null = null
+  const saveAgainIn = (ms: number) => {
+    if (saveAgainTimer) clearTimeout(saveAgainTimer)
+    saveAgainTimer = setTimeout(() => {
+      saveAgainTimer = null
+      if (lost?.line !== contentLine || isCollabWorldFenced()) return
+      if (get()._isReceivingRemoteUpdate) { saveAgainIn(500); return }
+      get().saveWorldState()
+    }, ms)
+  }
+  // Called for a save that was sent and failed, never for one dropped on purpose (world-persistence.ts onFailed).
+  const noteSaveLost = (line: number, saves: LoadSaves, sent: SentWorld) => {
+    noteUnanswered(saves, sent)
+    if (line !== contentLine) {
+      // Its newest save, on its way when he left: nothing of it is sent again.
+      if (!saves.card || saves.out !== sent) return
+      if (sameWorld(saves.stored, saves.last)) tellCardSaved(saves)
+      else tellLeftUnreached(saves)
+      return
+    }
+    // The save before it held the same world and was stored: nothing is lost, and nothing needs sending again.
+    if (sameWorld(saves.stored, sent)) {
+      if (!saves.edited && sent === saves.last) tellCardSaved(saves)
+      return
+    }
+    if (lost?.line !== contentLine) lost = { line: contentLine, wait: SAVE_AGAIN_FIRST_MS, tries: 0 }
+    lost.tries += 1
+    // Made at the first failure, while its world is on screen to be named; shown at the second.
+    load.card ??= newCard()
+    if (lost.tries === 2 && !load.card.shown) {
+      load.card.shown = true
+      tellWorld(`Your last changes${load.card.world ? ` in ${load.card.world}` : ''} are not saved yet: the Oasis cannot be reached. Keep this page open, it keeps trying. This card tells you when they are saved.`, 'warn', { sticky: true, about: load.card.key })
+    }
+    saveAgainIn(lost.wait)
+    lost.wait = Math.min(SAVE_AGAIN_MAX_MS, lost.wait * 2)
+  }
+  const noteSaveArrived = () => {
+    if (saveAgainTimer) { clearTimeout(saveAgainTimer); saveAgainTimer = null }
+    lost = null
+    load.lostOnLeaving = false
+  }
   const handleWorldSaveResult = (result: SaveWorldResponse | null, sent?: SentWorld) => {
     if (!result) return
+    if (result.saved) noteSaveArrived()
     if (result.refusedEmpty) {
       // The screen is empty and the stored world is not: the next save of this screen would hold one thing only.
       if (typeof window !== 'undefined') {
@@ -1370,9 +1494,9 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           if (now._worldLoadedAt !== loadedAt || currentLoadedWorldId() !== worldId || !saveWasRefused() || now._isReceivingRemoteUpdate) return
           console.warn('[World] The server holds a newer world: loading it again (the change that was refused is not saved)')
           // Never silent (Merge Goat on 82168318): the person sees that his last change did not stay (GlobalNotice's event).
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message: 'Someone else changed this world at the same moment, so your last change was not saved. Do it again.', tone: 'warn' } }))
-          }
+          // In place of "not saved yet, it keeps trying": this change is not tried again.
+          tellWorld('Someone else changed this world at the same moment, so your last change was not saved. Do it again.', 'warn', inPlaceOfCard(load))
+          lost = null
           now.loadWorldState({ silent: true, remote: true })
         }, CONFLICT_RELOAD_MS)
       }
@@ -1386,6 +1510,9 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       const savedFor = result.forkedFromWorldId || result.worldId
       if (savedFor && savedFor !== currentLoadedWorldId() && result.worldId !== getActiveWorldId()) return
       set({ _worldLoadedAt: result.savedAt })
+      // What the server has now, for whoever wants to say so (KeepIt's "Saved"): the world as sent, not as it is since.
+      const worldId = currentLoadedWorldId()
+      if (sent && worldId && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent<WorldSavedDetail>(WORLD_SAVED_EVENT, { detail: { worldId, sent: sent as WorldSavedDetail['sent'] } }))
     }
   }
 
@@ -1413,7 +1540,11 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     const worldId = visit ? get().viewingWorldId : get().activeWorldId
     if (!worldId) return
     load.mergedAgain = true
+    // What the card is about goes on in the next load, and so does the card.
+    const card = load.card
+    load.card = undefined
     newLine(null)
+    load.card = card
     const line = contentLine
     readingLine = line
     let wait = 5000
@@ -1490,6 +1621,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       redoStack: [],
       _undoBatch: null,
     })
+    if (!isNew) tellCardLost(load)
     if (isNew) get().saveWorldState()
     else if (get().isViewMode) noteVisitAcknowledged()
     // Someone else wrote while this world was being read: with nothing of its own to save, the screen takes theirs.
@@ -1569,7 +1701,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     if (result?.conflict) {
       console.warn(`[World] Save of the world just left (${worldId}) refused by the server's version guard`)
       // A visit sends its leaving save only when something waited; his own world sends one always.
-      if (carriedMore(saves, saved) ?? visit) tellLeftChanged(saves)
+      settleLeftConflict(saves, !sameWorld(saves.stored, saves.card ? saves.last : saved) && (carriedMore(saves, saved) ?? (visit || !!saves.card)))
     } else if (result?.refusedEmpty) {
       console.warn(`[World] Save of the world just left (${worldId}) refused: it would have emptied the world`)
       tellLeftNotSaved(saves)
@@ -1592,14 +1724,34 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     if (!worldId) return null
     const snapshot = worldSnapshotOf(state)
     const sent = visit ? JSON.stringify(snapshot) : null
-    if (visit && visitAcknowledged?.line === contentLine && visitAcknowledged.snapshot === sent) return null
+    if (visit && visitAcknowledged?.line === contentLine && visitAcknowledged.snapshot === sent) { tellCardSaved(load); return null }
     const loadedAt = state._worldLoadedAt
     const line = contentLine
     const saves = load
     const mark = clearMarkFor(snapshot)
     // In that world's order: after its save on the way, with that save's time only if it is of this same load
     // (world-persistence.ts saveWorldInOrder).
-    return () => { void saveWorldInOrder(snapshot, worldId, loadedAt, line, !!mark).then(answerOfNamedSave(worldId, sent, visit, line, saves, mark, snapshot)) }
+    // Failed, it is told at its first failure, for nothing of it is sent again once he has left. His own world is saved on
+    // leaving whether or not anything changed: then only if a change was still waiting, on its way or lost.
+    const waiting = visit || hasPendingWorldSave() || hasInFlightWorldSave(worldId) || lost?.line === line || !!saves.card
+    const failed = () => {
+      noteUnanswered(saves, snapshot)
+      if (sameWorld(saves.stored, snapshot)) { tellCardSaved(saves); return }
+      if (line !== contentLine) { if (waiting) tellLeftUnreached(saves); return }
+      saves.lostOnLeaving = waiting
+      noteSaveLost(line, saves, snapshot)
+    }
+    return () => {
+      saves.last = saves.out = snapshot
+      saves.edited = false
+      const answered = answerOfNamedSave(worldId, sent, visit, line, saves, mark, snapshot)
+      void saveWorldInOrder(snapshot, worldId, loadedAt, line, !!mark, failed).then(result => {
+        const newest = saves.out === snapshot
+        answered(result)
+        // Dropped before it was sent: no answer comes for it any more.
+        if (!result && line !== contentLine && newest) tellCardLost(saves)
+      })
+    }
   }
 
   // The world on screen saved (saveWorldState). `now`: sent at once rather than after his own world's 1 s wait, and the
@@ -1687,7 +1839,9 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       const sent = JSON.stringify(worldSnapshotOf(get()))
       const line = contentLine
       const saves = load
-      return saveWorldInOrder(worldState, viewingWorldId, _worldLoadedAt, line, clearsWorld).then(result => {
+      saves.last = saves.out = worldState
+      saves.edited = false
+      return saveWorldInOrder(worldState, viewingWorldId, _worldLoadedAt, line, clearsWorld, () => noteSaveLost(line, saves, worldState)).then(result => {
         answerOfNamedSave(viewingWorldId, sent, true, line, saves, mark, worldState)(result)
         return result
       })
@@ -1696,7 +1850,14 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       // one save at a time): read now, a change made while a save was on its way was refused as a conflict and lost.
       // Read then only within this load: a save that waited across a reload goes with its own load's time.
       const line = contentLine
-      debouncedSaveWorld(worldState, 1000, { line, clearsWorld, onResult: resultOfLine(line, mark, worldState), getClientLoadedAt: () => (contentLine === line ? get()._worldLoadedAt : _worldLoadedAt) })
+      const saves = load
+      saves.last = worldState
+      saves.edited = false
+      debouncedSaveWorld(worldState, 1000, {
+        line, clearsWorld, onFailed: () => noteSaveLost(line, saves, worldState), onResult: resultOfLine(line, mark, worldState),
+        // Asked for when it is sent, never for one dropped while it waits.
+        getClientLoadedAt: () => { saves.out = worldState; return contentLine === line ? get()._worldLoadedAt : _worldLoadedAt },
+      })
       // Now: sent at once, after the save on its way (world-persistence.ts sendInOrder), and its answer handed back.
       return now ? flushPendingSaveWorld() : Promise.resolve(null)
     }
@@ -1974,8 +2135,10 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   // A trip publishes its destination before the load finishes. Its departure may
   // be deleted in the meantime, even when it is no longer the active id (Kid 4338).
   const deletedWorlds = new Set<string>()
+  // Worlds this page is deleting right now, and whether their room has already said they are gone.
+  const deletingWorlds = new Map<string, { roomSaidGone: boolean }>()
   const warnWorld = (message: string) => {
-    if (isBrowser) window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message, tone: 'warn' } }))
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message, tone: 'warn' } }))
   }
 
   // A deleted world cannot be saved on departure or reloaded if a switch fails.
@@ -2141,12 +2304,15 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     if (!stillHere()) return
     const registry = get().worldRegistry.filter(w => !deletedWorlds.has(w.id))
     const candidates = returnWorlds(registry, removed, previous, hosted, landing?.source === 'stored' ? undefined : landing?.worldId, fallback)
+    // A deployment that names its first world takes everybody there, the maker too (Anorakdev, 27 Dec).
+    const first = landing?.landing && !deletedWorlds.has(landing.landing) ? landing.landing : undefined
+    if (first) candidates.unshift(first)
     for (const id of candidates) {
       const world = await loadWorld(id)
       if (!stillHere()) return
       if (!world || deletedWorlds.has(id)) continue
       const visiting = get().isViewMode || isCollabWorldFenced()
-      const preview = previous?.preview && registry.some(w => w.id === previous.id)
+      const preview = id !== first && previous?.preview && registry.some(w => w.id === previous.id)
       if (visiting || preview) {
         // A new visit keeps its contents. A previous public preview reopens under
         // its own permissions. Both need a real world behind Back.
@@ -2425,7 +2591,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   _preFocusCameraState: null,
 
   // ─═̷─═̷─🧑 AVATAR ─═̷─═̷─🧑
-  avatar3dUrl: DEFAULT_PROFILE_AVATAR_3D_URL, // Default avatar for local mode
+  avatar3dUrl: rememberedOwnBody() ?? DEFAULT_PROFILE_AVATAR_3D_URL, // the profile's own comes a moment later (ProfileButton)
 
   // ─═̷─═̷─🖼️ IMAGINE — text-to-image ─═̷─═̷─🖼️
   generatedImages: JSON.parse(stored('oasis-generated-images') || '[]') as GeneratedImage[],
@@ -2513,16 +2679,18 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     // ░▒▓ Spawn at the position already set on the scene (derived from avatar forward) ▓▒░
     withUndo('Add crafted', '🔮', () => {
       runLocalWorldCommand('crafted.add', { scene })
-    })
+    }, options)
     // Persist to library — survives deletion from world (not a gallery copy: its scene is there already, or ships)
     if (options?.library !== false) {
       addToSceneLibrary(scene).then(() =>
         getSceneLibrary().then(lib => set({ sceneLibrary: lib }))
       )
     }
-    // ░▒▓ Spell VFX on materialization ▓▒░
-    get().spawnPlacementVfx(scene.position)
-    worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position: scene.position } })
+    // ░▒▓ Spell VFX on materialization ▓▒░ (not for a small gift put down: the burst hid it)
+    if (options?.effect !== false) {
+      get().spawnPlacementVfx(scene.position)
+      worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position: scene.position } })
+    }
     // Auto-save world on scene add
     scheduleSave()
   },
@@ -2689,6 +2857,12 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     if (object.visualStyle === 'answer-readout') return
     if (object.formId && spatialObjectBelongsToGoogleForm(object) && object.action?.type !== 'submit_form'
       && formAnswersFrozen(get().spatialWebObjects, object.formId)) return
+    // A gift goes into the presser's own hands: nothing is marked, saved, sent to others or lit up in the world, so it
+    // works in a read-only world too.
+    if (object.type === 'button' && object.action?.type === 'gift') {
+      playSpatialWebSound(giveGift(object.action.targetObjectId || '') ? 'buttonClick' : 'error')
+      return
+    }
 
     const now = new Date().toISOString()
     const effectPosition = resolveSpatialWebObjectPosition(object, get().transforms[id])
@@ -4573,10 +4747,15 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     // A world already full of gates (a busy commons on the deployed Oasis: Merge Goat, 28 Nov) gets no more: past
     // NEW_WORLD_GATE_CAP its maker is taken to the new world instead. The gate goes into the world they made it from;
     // if they have left it by the time the new world exists, it is not dropped into wherever they are now.
+    // The World menu has closed by the time this is known: said in a notice, or the press looks like nothing happened.
+    const notMade = (err: unknown) => {
+      console.error('[World] Could not create the world:', err)
+      warnWorld(`The new world "${name}" could not be opened. Look in the World menu before you make it again.`)
+    }
     if (get()._worldReady && canWriteCurrentWorld() && get().portalGates.length < NEW_WORLD_GATE_CAP) {
       const pose = gatePoseAhead(derivePlayerCastSpawn(4))
       const fromWorldId = get().activeWorldId
-      createWorld(name, icon).then(meta => {
+      createWorld(name, icon, { ground: true }).then(meta => {
         get().refreshWorldRegistry()
         if (isCollabWorldFenced() || get().activeWorldId !== fromWorldId) {
           console.warn(`[World] Made "${name}" (${meta.id}); left ${fromWorldId} or entered online meanwhile, so no gate was placed`)
@@ -4590,12 +4769,12 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           rotationY: pose.rotationY,
         })
         console.log(`[World] Created new world: "${name}" (${meta.id}), a gate to it opened here`)
-      }).catch(err => console.error('[World] Could not create the world:', err))
+      }).catch(err => notMade(err))
       return ''
     }
 
     // Create and switch to new world (async) — seed with default lights so it's not pitch black
-    createWorld(name, icon).then(meta => {
+    createWorld(name, icon, { ground: true }).then(meta => {
       if (isCollabWorldFenced()) {
         void get().refreshWorldRegistry()
         return
@@ -4619,7 +4798,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           worldRegistry: registry,
           terrainParams: null,
           terrainHeights: createFlatTerrainHeights(),
-          groundPresetId: 'none',
+          groundPresetId: meta.start?.groundPresetId || 'none',
           groundTiles: {},
           craftedScenes: [],
           worldConjuredAssetIds: [],
@@ -4636,7 +4815,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           transforms: {},
           behaviors: {},
           worldLights: defaultLights,
-          worldSkyBackground: '',
+          worldSkyBackground: meta.start?.skyBackgroundId || '',
           worldAmbience: '',
           worldSpawn: null, worldZoneStarts: undefined,
           selectedObjectId: null,
@@ -4650,13 +4829,25 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         rememberWorldVisit({ id: meta.id })
         console.log(`[World] Created new world: "${name}" (${meta.id})`)
       })
-    })
+    }).catch(err => notMade(err))
     return '' // id available async via worldRegistry
   },
 
-  deleteWorldById: async (worldId) => {
-    if (isCollabWorldFenced() || !(await deleteWorld(worldId))) {
-      warnWorld('Could not delete the world. Please try again.')
+  deleteWorldById: async (worldId, onRefused) => {
+    let why = 'Could not delete the world. Please try again.'
+    const deleting = { roomSaidGone: false }
+    let gone = false
+    if (!isCollabWorldFenced()) {
+      deletingWorlds.set(worldId, deleting)
+      try {
+        gone = await deleteWorld(worldId, said => { why = said; onRefused?.(said) })
+      } finally {
+        deletingWorlds.delete(worldId)
+      }
+    }
+    // The answer can get lost after the world is gone; its room only ever says so on the server's word.
+    if (!gone && !deleting.roomSaidGone) {
+      warnWorld(why)
       return false
     }
     deletedWorlds.add(worldId)
@@ -4670,6 +4861,30 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     await get().refreshWorldRegistry()
     if (here && get().activeWorldId === worldId) await returnAfterDelete(worldId)
     return true
+  },
+
+  leaveDeletedWorld: (worldId) => {
+    if (!worldId || isCollabWorldFenced()) return
+    // The page that deletes it goes its own way, with no word about a maker.
+    const deleting = deletingWorlds.get(worldId)
+    if (deleting) { deleting.roomSaidGone = true; return }
+    if (deletedWorlds.has(worldId)) return
+    deletedWorlds.add(worldId)
+    set(state => ({ worldRegistry: state.worldRegistry.filter(w => w.id !== worldId) }))
+    const { isViewMode, viewingWorldId, activeWorldId } = get()
+    if ((isViewMode ? viewingWorldId : activeWorldId) === worldId) {
+      cancelPendingSave()
+      terrainBroadcaster.reset()
+      // A visit ends here too. Until the first world has loaded, this page stands in a world that is gone: nothing of it
+      // can be saved, here or anywhere else.
+      set({
+        isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, activeWorldId: worldId,
+        _worldReady: false, _isReceivingRemoteUpdate: false, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0,
+        selectedSpellId: null, undoStack: [], redoStack: [], _undoBatch: null,
+      })
+      warnWorld('This world was deleted by its maker.')
+    }
+    if (get().activeWorldId === worldId) void returnAfterDelete(worldId)
   },
 
   refreshWorldRegistry: async () => {
@@ -4742,7 +4957,11 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     get().loadWorldState()
   },
 
-  setAvatar3dUrl: (url) => set({ avatar3dUrl: url || DEFAULT_PROFILE_AVATAR_3D_URL }),
+  setAvatar3dUrl: (url) => {
+    const avatar3dUrl = url || DEFAULT_PROFILE_AVATAR_3D_URL
+    rememberOwnBody(avatar3dUrl)
+    set({ avatar3dUrl })
+  },
 
   // ─═̷─═̷─🪟 PANEL Z-ORDERING ─═̷─═̷─🪟
   ...createPanelZSlice({ set, get }),

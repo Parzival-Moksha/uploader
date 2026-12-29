@@ -18,6 +18,7 @@ import { createHumanoidVRM, disposeHumanoidVRM } from '@/lib/forge/glb-humanoid-
 import { isUALAnimation, loadAnimationClip, retargetClipForVRM, retargetUALClipForVRM } from '@/lib/forge/animation-library'
 import { buildAuthoredClip, isAuthoredClip } from '@/lib/forge/authored-clips'
 import { currentGaitClip } from '@/lib/forge/locomotion-set'
+import { applyNaturalFallbackPose } from '@/lib/forge/avatar-thumb-framing'
 
 /** Slightly to the right and above, as in the avatar gallery. */
 const VIEW = new THREE.Vector3(0.3, 0.18, 1).normalize()
@@ -88,31 +89,62 @@ function Body({ url, onReady, onFail }: { url: string; onReady: () => void; onFa
       createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, url.split('/').pop())
       const vrm = nativeVrm ?? createdGlbVrm ?? undefined
       const loaded = vrm ? vrm.scene : gltf.scene
-      if (vrm) VRMUtils.rotateVRM0(vrm)
+      if (vrm) {
+        VRMUtils.rotateVRM0(vrm)
+        // Drop arms to a natural relaxed pose BEFORE the first frame so the body never stands
+        // like a T-pose scarecrow while the walk/idle animation pack waits for worldWalkable().
+        applyNaturalFallbackPose(vrm)
+        vrm.update(0)
+      }
       const group = new THREE.Group()
       group.add(loaded)
-      group.updateMatrixWorld(true)
-      // The body's middle at the origin; the camera fits its height (the idle's arms hang, so the height decides).
+      const updateSkeletons = () => {
+        group.updateMatrixWorld(true)
+        group.traverse(obj => {
+          const skinned = obj as THREE.SkinnedMesh
+          if (skinned.isSkinnedMesh) skinned.skeleton?.update()
+        })
+      }
+      const mixer = vrm ? new THREE.AnimationMixer(vrm.scene) : null
+      if (vrm) vrmRef.current = vrm
+      if (mixer) mixerRef.current = mixer
+
+      const applyClip = (clip: THREE.AnimationClip | null) => {
+        if (!clip || !vrm || !mixer || cancelled || mixerRef.current !== mixer) return false
+        mixer.clipAction(clip).play()
+        mixer.update(0)
+        vrm.update(0)
+        updateSkeletons()
+        return true
+      }
+
+      // If the clip is already cached (fast), pose into the live walk/idle before showing frame 0.
+      const clipPromise = vrm ? showcaseClipFor(vrm, url).catch(() => null) : Promise.resolve(null)
+      const quickClip = vrm
+        ? await new Promise<THREE.AnimationClip | null>(resolve => {
+          const timer = window.setTimeout(() => resolve(null), 80)
+          void clipPromise.then(clip => { window.clearTimeout(timer); resolve(clip) })
+        })
+        : null
+      if (cancelled) return
+      const appliedEarly = applyClip(quickClip)
+
+      updateSkeletons()
+      // The body's middle at the origin; the camera fits its height (arms already relaxed/posed, never T-pose).
       const box = new THREE.Box3().setFromObject(group, true)
       const size = box.getSize(new THREE.Vector3())
       const center = box.getCenter(new THREE.Vector3())
       loaded.position.sub(center)
       bodyFit.current = { height: size.y, radius: turnRadius(group) }
       refit(camera.aspect)
-      // On screen at once; the idle (a large animation file the first time) starts when it has come.
       setRoot(group)
       onReadyRef.current()
-      if (vrm) {
-        vrmRef.current = vrm
-        const mixer = new THREE.AnimationMixer(vrm.scene)
-        mixerRef.current = mixer
-        const idle = await showcaseClipFor(vrm, url).catch(() => null)
-        if (idle && !cancelled && mixerRef.current === mixer) {
-          mixer.clipAction(idle).play()
-          // The idle's pose is what turns now (arms down): measure it and stand where it fits.
-          mixer.update(0)
-          vrm.update(0)
-          if (bodyFit.current) { bodyFit.current = { height: bodyFit.current.height, radius: turnRadius(group) }; refit(camera.aspect) }
+
+      if (vrm && !appliedEarly) {
+        const laterClip = await clipPromise
+        if (applyClip(laterClip) && bodyFit.current) {
+          bodyFit.current = { height: bodyFit.current.height, radius: turnRadius(group) }
+          refit(camera.aspect)
         }
       }
     }).catch(err => {
@@ -143,14 +175,96 @@ function Body({ url, onReady, onFail }: { url: string; onReady: () => void; onFa
   return root ? <primitive object={root} /> : null
 }
 
-/** A drag turns it; let go and the slow turn comes back after a moment. */
+/**
+ * Decide whether a single-finger touch drag on the 3D body showcase is a vertical page scroll
+ * or a horizontal body turn. Vertical (or diagonal-vertical) movement ALWAYS scrolls the page;
+ * only a clearly horizontal drag turns the body.
+ */
+export function classifyShowcaseTouchGesture(dx: number, dy: number): 'pending' | 'scroll' | 'turn' {
+  if (Math.hypot(dx, dy) < 8) return 'pending'
+  return Math.abs(dx) > Math.abs(dy) ? 'turn' : 'scroll'
+}
+
+/** A drag turns it; let go and the slow turn comes back after a moment. On touch screens, vertical swipes ALWAYS scroll the page and only horizontal swipes turn the body. */
 function TurnControls() {
+  const { camera, gl, events } = useThree()
   const controls = useRef<React.ElementRef<typeof OrbitControls>>(null)
   const resumeAt = useRef(0)
   useFrame(() => {
     const c = controls.current
     if (c && !c.autoRotate && performance.now() > resumeAt.current) c.autoRotate = true
   })
+
+  useEffect(() => {
+    // drei's OrbitControls connects to events.connected (the R3F wrapper div), NOT gl.domElement,
+    // and sets its style.touchAction = 'none', which swallows vertical swipes on every phone.
+    // Force pan-y across the entire chain from the canvas up to [data-character-showcase] and
+    // intercept touch pointers on that same target element before OrbitControls sees them.
+    const canvasEl = gl.domElement
+    const targetEl = (events.connected as HTMLElement | undefined) || canvasEl
+    const forcePanY = () => {
+      let node: HTMLElement | null = canvasEl
+      while (node) {
+        node.style.touchAction = 'pan-y'
+        if (node.hasAttribute('data-character-showcase')) break
+        node = node.parentElement
+      }
+      targetEl.style.touchAction = 'pan-y'
+    }
+    forcePanY()
+
+    let active: { id: number; startX: number; startY: number; lastX: number; mode: 'pending' | 'scroll' | 'turn' } | null = null
+    const axisY = new THREE.Vector3(0, 1, 0)
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') return
+      forcePanY()
+      // Keep OrbitControls off touch pointers so it never calls setPointerCapture or tilts on vertical swipes.
+      event.stopImmediatePropagation()
+      active = { id: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, mode: 'pending' }
+    }
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (!active || event.pointerId !== active.id) return
+      event.stopImmediatePropagation()
+      if (active.mode === 'scroll') return
+      if (active.mode === 'pending') {
+        const next = classifyShowcaseTouchGesture(event.clientX - active.startX, event.clientY - active.startY)
+        if (next === 'pending') return
+        active.mode = next
+        if (next === 'scroll') return
+        if (controls.current) controls.current.autoRotate = false
+        resumeAt.current = Number.POSITIVE_INFINITY
+      }
+      const dx = event.clientX - active.lastX
+      active.lastX = event.clientX
+      if (dx !== 0) {
+        const target = controls.current?.target ?? new THREE.Vector3(0, 0, 0)
+        camera.position.sub(target).applyAxisAngle(axisY, -dx * 0.011).add(target)
+        camera.lookAt(target)
+        controls.current?.update()
+        canvasEl.dataset.turnAngle = String(Math.round((Math.atan2(camera.position.x - target.x, camera.position.z - target.z) * 180) / Math.PI))
+      }
+    }
+
+    const finish = (event: PointerEvent) => {
+      if (!active || event.pointerId !== active.id) return
+      if (active.mode === 'turn') resumeAt.current = performance.now() + 2500
+      active = null
+    }
+
+    targetEl.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('pointermove', onPointerMove, true)
+    window.addEventListener('pointerup', finish, true)
+    window.addEventListener('pointercancel', finish, true)
+    return () => {
+      targetEl.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('pointermove', onPointerMove, true)
+      window.removeEventListener('pointerup', finish, true)
+      window.removeEventListener('pointercancel', finish, true)
+    }
+  }, [camera, gl, events.connected])
+
   return (
     <OrbitControls
       ref={controls}
@@ -175,8 +289,9 @@ export function BodyShowcase({ url, className }: { url: string; className?: stri
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
   return (
-    // A finger dragging here turns the body; it must never scroll the menu behind it (touch-action none, and no scroll chaining).
-    <div className={`relative cursor-grab overflow-hidden active:cursor-grabbing ${className ?? ''}`} data-character-showcase title="Drag to turn" style={{ touchAction: 'none', overscrollBehavior: 'contain' }}>
+    // Vertical touch swipes ALWAYS scroll the menu behind this preview (touch-action: pan-y); only sideways swipes turn the body.
+    <div className={`relative cursor-grab overflow-hidden active:cursor-grabbing ${className ?? ''}`} data-character-showcase title="Swipe sideways to turn" style={{ touchAction: 'pan-y' }}>
+      <style>{'[data-character-showcase], [data-character-showcase] div, [data-character-showcase] canvas { touch-action: pan-y !important; }'}</style>
       {/* A soft pool of light under the body, behind the canvas. */}
       <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(ellipse 60% 42% at 50% 62%, rgba(245,201,106,0.16), rgba(0,0,0,0) 70%)' }} />
       <Canvas
@@ -184,7 +299,7 @@ export function BodyShowcase({ url, className }: { url: string; className?: stri
         dpr={[1, 2]}
         camera={{ fov: 28, near: 0.05, far: 50 }}
         gl={{ antialias: true, alpha: true, powerPreference: 'low-power' }}
-        style={{ opacity: ready ? 1 : 0, transition: 'opacity 400ms ease-out', touchAction: 'none' }}
+        style={{ opacity: ready ? 1 : 0, transition: 'opacity 400ms ease-out', touchAction: 'pan-y' }}
       >
         <ambientLight intensity={1.1} color="#b8b2d0" />
         <directionalLight position={[2.5, 3.5, 4]} intensity={2.1} />

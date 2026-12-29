@@ -95,6 +95,8 @@ export interface EngineRuntimeState {
   version?: string | null
   /** true / false, or null when it cannot tell (Claude on a Mac keychain). */
   loggedIn?: boolean | null
+  /** Grok: its first answer about the sign-in is still on its way (runtimes.js askGrok). */
+  checking?: boolean
   /** Codex: logged in and the Oasis's Codex adapter present. */
   ready?: boolean
   /** Codex's bridge: bytes so far while it downloads (null once found), expected about 540e6, the last setup error. */
@@ -189,6 +191,8 @@ export interface EngineAgentSnapshot {
   buildOf?: string | null
   /** Locked by the owner (Citizens' a82d764e): only his page changes its mode, Chrome or allowed tools, or unlocks it. */
   locked?: boolean
+  /** Saved, but it could not be built at the engine's start (unbuilt.js): it stands there with its reason and takes no message. */
+  unbuilt?: boolean
   /** Only its allowed list, nothing asked: anything else is refused with one line (no card). */
   allowedOnly?: boolean
   /** What waits for the owner's Yes or No on this agent (engine confirm.js asks): the first line, then the rest. */
@@ -218,6 +222,8 @@ export interface EngineAgentSnapshot {
   resolvedModel?: string | null
   permissionMode?: string | null
   effectivePermissionMode?: string | null
+  /** What the panel says when "it asks" would not be true (engine hermes.js settleAsks), else null. */
+  asksNote?: string | null
   effort?: string | null
   /** The effort the process runs with (the CLI default when `effort` is null); from get_settings. */
   resolvedEffort?: string | null
@@ -241,7 +247,7 @@ export interface EngineAgentSnapshot {
   /** It waits for the internet (engine network.js): offline since then. Missing on older engines. */
   offline?: { since: number } | null
   /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
-  bookedMove?: { runtime: string; mode?: string; at: number } | null
+  bookedMove?: { runtime: string; mode?: string; promised?: string; at: number } | null
   /** It moved here because its own app's plan ran out, and goes back to `runtime` when that refills (about `until`, ms). */
   planHome?: { runtime: string; until: number } | null
   /** On Gemini by his standing pick: the mode before it, which a move away starts from. */
@@ -260,6 +266,8 @@ export interface EngineAgentSnapshot {
   alive?: boolean
   pid?: number | null
   pendingUser?: number
+  /** Messages kept in the journal after the owner pressed Stop while the app was opening (cleared on next word, move, or drop). */
+  heldWaiting?: number
   /** When the running turn began (null between turns; absent from an engine started before 10 Dec). */
   turnSince?: number | null
   permissions?: EnginePermissionRequest[]
@@ -307,7 +315,9 @@ interface EngineEventEnvelope<K extends string> {
 export type EngineInitEvent = EngineEventEnvelope<'init'> & {
   sessionId?: string
   model?: string
-  permissionMode?: string
+  permissionMode?: string | null
+  /** Grok, or an app whose asking mode does not hold: the words for the panel. With it, permissionMode null is "not known". */
+  asksNote?: string | null
   cwd?: string
   tools?: string[]
   observed?: boolean
@@ -318,7 +328,8 @@ export type EngineMetaEvent = EngineEventEnvelope<'meta'> & {
   models?: EngineModelInfo[]
   subscription?: string | null
   claudeCodeVersion?: string
-  permissionMode?: string
+  permissionMode?: string | null
+  asksNote?: string | null
   title?: string
   resolvedEffort?: string | null
   /** An ACP agent's own permission modes. */
@@ -438,7 +449,7 @@ export type ClaudePaysChoice = 'auto' | 'key' | 'subscription'
 export type ClaudePaysView = { choice: ClaudePaysChoice; key: boolean; payer: 'key' | 'subscription'; line: string; forged?: boolean }
 export type EngineNoticeEvent = EngineEventEnvelope<'notice'> & { subtype?: string; text?: string; model?: string; action?: string }
 export type EngineErrorEvent = EngineEventEnvelope<'error'> & { message?: string; retrying?: boolean }
-export type EngineExitEvent = EngineEventEnvelope<'exit'> & { code?: number | null; signal?: string | null; stderr?: string[]; /** A planned stop to move to another Claude account: the session starts again at once. */ switching?: boolean }
+export type EngineExitEvent = EngineEventEnvelope<'exit'> & { code?: number | null; signal?: string | null; stderr?: string[]; /** A planned stop to move to another Claude account: the session starts again at once. */ switching?: boolean; /** He stopped it while its app was opening, and its thread already says so. */ stopped?: boolean; /** A far agent at rest lost its line and reconnects by itself: no news. */ quiet?: boolean }
 export type EngineModelEvent = EngineEventEnvelope<'model'> & { model?: string; resolved?: string; applied?: string; resolvedEffort?: string | null }
 /** Thinking effort switched for an owned agent (setEffort): live, or `applied: 'on next start'` when its process is down. */
 /** Its video to watch changed (made, following, later, watched): the record, or null. */
@@ -450,7 +461,7 @@ export type EngineBuildPastEvent = EngineEventEnvelope<'build.past'> & { pastBui
 export type EngineBuildEvent = EngineEventEnvelope<'build'> & { build: EngineAgentBuild | null }
 export type EngineEffortEvent = EngineEventEnvelope<'effort'> & { effort: string | null; resolvedEffort?: string | null; applied?: string }
 /** Permission mode switched for an owned agent (setPermissionMode). */
-export type EngineModeEvent = EngineEventEnvelope<'mode'> & { permissionMode: string; applied?: string }
+export type EngineModeEvent = EngineEventEnvelope<'mode'> & { permissionMode: string; applied?: string; effective?: string | null; asksNote?: string | null }
 export type EngineHookEvent = EngineEventEnvelope<'hook'> & { event?: string; toolName?: string | null }
 export type EngineRemovedEvent = EngineEventEnvelope<'removed'>
 
@@ -607,6 +618,8 @@ export interface EngineRestartInfo {
   redelivered: number
   /** "restarted at 18:02, 1 agent resumed"; null on a first start. */
   line: string | null
+  /** The saved list of agents was there but could not be used (cut off, damaged): what is wrong and where it is kept. */
+  listBroken?: string | null
 }
 
 /** The Claude accounts the agents run on (engine accounts.js). Never a token. */
@@ -821,12 +834,15 @@ export interface EngineCommandMap {
   modelKeys: { args: Record<string, never>; result: { keys: Array<{ name: string; set: boolean; baseUrl?: string }> } }
   /** The models an address offers (the engine asks it: the page never calls a foreign address), or a plain error. */
   listModels: { args: { baseUrl: string; keyName?: string }; result: { models: string[] } }
-  send: { args: { agentId: string; text: string; priority?: 'now' | 'later'; images?: EngineSendPicture[] }; result: { uuid: string; midTurn: boolean } }
+  /** source, mission: only for a Mindcraft note the page hands over itself (mindcraft-deliver.ts). */
+  send: { args: { agentId: string; text: string; priority?: 'now' | 'later'; images?: EngineSendPicture[]; source?: 'Mindcraft'; mission?: string }; result: { uuid: string; midTurn: boolean } }
   interrupt: { args: { agentId: string; cancelQueued?: boolean }; result: { ok: boolean; data?: unknown; error?: string } }
   setModel: { args: { agentId: string; model: string }; result: { ok: boolean; data?: { model?: string }; error?: string } }
   setPermissionMode: { args: { agentId: string; mode: string; restart?: boolean }; result: { ok: boolean; error?: string; needsRestart?: boolean; data?: { permissionMode: string; applied: string; restarted: boolean } } }
   /** Same agent, fresh session on another runtime (runtime.mjs / index.js changeRuntime). Between turns, from his page. A move to pi carries the endpoint a summon would. */
-  changeRuntime: { args: { agentId: string; runtime: string; endpoint?: AnyModelEndpoint; /** his pick, from the target's own modes, when the agent's mode has no equivalent there */ mode?: string; /** keep the move for the agent's next pause when it is working */ book?: boolean }; result: { ok: boolean; booked?: boolean; from?: string; to?: string; oldSession?: string | null; error?: string } }
+  changeRuntime: { args: { agentId: string; runtime: string; endpoint?: AnyModelEndpoint; /** his pick, from the target's own modes, when the agent's mode has no equivalent there */ mode?: string; /** keep the move for the agent's next pause when it is working */ book?: boolean; /** what the menu's line said it does there: a move that would land otherwise is not made */ promised?: string }; result: { ok: boolean; booked?: boolean; from?: string; to?: string; oldSession?: string | null; error?: string } }
+  /** What a move to each app does now, by the function that makes the move; moves nothing. */
+  moveOffers: { args: { agentId: string }; result: { ok: boolean; data: { strict: boolean; offers: Record<string, { mode?: string | null; lands?: string; words?: string; refused?: string; pick?: boolean; choices: Array<{ mode: string; lands: string; words: string }> }> } } }
   /** Takes a booked runtime move back. */
   cancelRuntimeMove: { args: { agentId: string }; result: { ok: boolean } }
   /** effort: a level, or null / 'default' for the CLI default. Live, no restart and no turn. */

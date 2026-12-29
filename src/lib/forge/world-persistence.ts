@@ -16,6 +16,7 @@ import type { TerrainParams } from './terrain-generator'
 import type { PortalGate } from '../portal-gates'
 import type { AgentAvatar, AgentWindow } from '../agent-window-types'
 import type { WorldWriteDecision } from './world-access'
+import type { NewWorldStart } from './new-world-start'
 import type { SpatialWebObject } from '../spatial-web'
 import type { PaintStroke } from './paint-stroke'
 import type { Text3DObject } from './text-3d-object'
@@ -23,6 +24,7 @@ import type { WorldSpawn, ZoneStart } from '../world-spawn'
 import { isCollabWorldFenced } from '../collab/collab-session'
 import { cancelDelayedWorldSave, consumeDelayedWorldSave, hasDelayedWorldSave } from './delayed-world-save'
 import { holdsDeepLinkUrl } from '../deep-link-url'
+import { addressBarCode, normalizeWorldShortCode } from '../world-code-format'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // WORLD STATE — the serializable snapshot of everything in a single Forge world
@@ -108,6 +110,7 @@ export interface WorldMeta {
   ownedByViewer?: boolean
   createdAt: string
   lastSavedAt: string
+  visibilityRevision?: string
   /** PvP enabled in this world (room reads this on join). */
   pvpEnabled?: boolean
 }
@@ -131,6 +134,8 @@ interface ActiveWorldServerState {
   mode: 'local' | 'hosted'
   source: 'stored' | 'welcome' | 'registry'
   authoritative: boolean
+  /** The world this deployment lands newcomers in, when it names one. */
+  landing?: string
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -156,12 +161,11 @@ export function setActiveWorldId(id: string, options: { publish?: boolean; keepD
   // (which would re-mount Scene); pure URL-bar update. Only does this for
   // a real world id, not the empty/default sentinel. ─═̷─
   if (!holdUrl && id && id !== DEFAULT_WORLD_ID && typeof window.history?.replaceState === 'function') {
-    const knownShortCode = window.__oasisWorldShortCodes?.[id]
-    const preferredShortCode = window.__oasisPreferredWorldId === id ? window.__oasisPreferredShortCode : undefined
-    const shortCode = knownShortCode || preferredShortCode
-    const expectedPath = shortCode && /^\d{4,6}$/.test(shortCode)
-      ? `/${encodeURIComponent(shortCode)}`
-      : `/w/${encodeURIComponent(id)}`
+    // A direct /w/ link must keep working, including when short links are temporarily limited.
+    const shortCode = normalizeWorldShortCode(window.__oasisPreferredWorldId === id
+      ? window.__oasisPreferredShortCode : window.__oasisWorldShortCodes?.[id])
+    const base = process.env.NEXT_PUBLIC_BASE_PATH || ''
+    const expectedPath = shortCode ? `${base}/${shortCode}` : `${base}/w/${encodeURIComponent(id)}`
     if (window.location.pathname !== expectedPath) {
       try { window.history.replaceState({}, '', expectedPath + window.location.search + window.location.hash) } catch { /* noop */ }
     }
@@ -200,6 +204,7 @@ export async function getServerActiveWorld(): Promise<ActiveWorldServerState | n
       mode: json.mode === 'hosted' ? 'hosted' : 'local',
       source: json.source === 'welcome' || json.source === 'registry' ? json.source : 'stored',
       authoritative: Boolean(json.authoritative),
+      ...(typeof json.landing === 'string' && json.landing ? { landing: json.landing } : {}),
     }
   } catch {
     return null
@@ -229,16 +234,49 @@ export async function getWorldRegistry(options?: { failures?: 'throw' }): Promis
 // CREATE / DELETE
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export async function setWorldVisibility(id: string, visibility: WorldMeta['visibility']): Promise<WorldMeta['visibility'] | null> {
+/**
+ * A world's code or visibility changed while the page is open: what later address changes use, and the address bar itself
+ * when it stands on this world. An old number in it would no longer open anything on a reload.
+ */
+export function noteWorldCode(world: Pick<WorldMeta, 'id' | 'visibility' | 'shortCode'>): void {
+  if (typeof window === 'undefined') return
+  const isPreferred = window.__oasisPreferredWorldId === world.id
+  const before = [window.__oasisWorldShortCodes?.[world.id], isPreferred ? window.__oasisPreferredShortCode : undefined]
+  const shown = addressBarCode(world)
+  const codes = { ...(window.__oasisWorldShortCodes || {}) }
+  if (shown) codes[world.id] = shown
+  else delete codes[world.id]
+  window.__oasisWorldShortCodes = codes
+  if (isPreferred) {
+    if (shown) window.__oasisPreferredShortCode = shown
+    else delete window.__oasisPreferredShortCode
+  }
+  const base = process.env.NEXT_PUBLIC_BASE_PATH || ''
+  const longPath = `${base}/w/${encodeURIComponent(world.id)}`
+  const here = window.location.pathname
+  if (here !== longPath && !before.some(code => code && (here === `${base}/${code}` || here === `/${code}`))) return
+  const url = new URL(window.location.href)
+  url.pathname = shown ? `${base}/${shown}` : longPath
+  url.searchParams.delete('short')
+  if (url.href === window.location.href) return
+  try { window.history.replaceState({}, '', url.pathname + url.search + url.hash) } catch { /* noop */ }
+}
+
+/**
+ * `shown`: the setting the page showed when the button was pressed. The answer is what the world has now, which may not be
+ * what was asked for. Null when no answer came: the change may still have gone through.
+ */
+export async function setWorldVisibility(id: string, visibility: WorldMeta['visibility'], shown?: WorldMeta['visibility'], shownRevision?: string): Promise<Pick<WorldMeta, 'visibility' | 'shortCode'> | null> {
   try {
-    const res = await fetch(`${API_BASE}/${id}/visibility`, {
+    const res = await fetch(`${API_BASE}/${encodeURIComponent(id)}/visibility`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ visibility }),
+      body: JSON.stringify({ visibility, shown, shownRevision }),
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const json = await res.json() as { visibility?: WorldMeta['visibility'] }
-    return json.visibility || visibility
+    const json = await res.json() as Partial<Pick<WorldMeta, 'visibility' | 'shortCode'>>
+    if (!json.visibility) throw new Error('No visibility in the answer')
+    return { visibility: json.visibility, shortCode: json.shortCode ?? null }
   } catch (err) {
     console.error('[WorldPersistence] Failed to set visibility:', err)
     return null
@@ -248,27 +286,35 @@ export async function setWorldVisibility(id: string, visibility: WorldMeta['visi
 export async function createWorld(
   name: string,
   icon = '🌍',
-  options: { visibility?: WorldMeta['visibility'] } = {},
-): Promise<WorldMeta> {
+  /** ground: a person makes this world to stand in; the public demo then starts it with a ground and a light sky. */
+  options: { visibility?: WorldMeta['visibility']; ground?: boolean } = {},
+): Promise<WorldMeta & { start?: NewWorldStart }> {
   const res = await fetch(API_BASE, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, icon, visibility: options.visibility }),
+    body: JSON.stringify({ name, icon, visibility: options.visibility, ...(options.ground ? { ground: true } : {}) }),
   })
   if (!res.ok) throw new Error(`Create world failed: HTTP ${res.status}`)
-  const meta = await res.json() as WorldMeta
+  const meta = await res.json() as WorldMeta & { start?: NewWorldStart }
   if (options.visibility && options.visibility !== meta.visibility) {
-    const visibility = await setWorldVisibility(meta.id, options.visibility)
-    if (visibility) return { ...meta, visibility }
+    const changed = await setWorldVisibility(meta.id, options.visibility)
+    if (changed) return { ...meta, ...changed }
   }
   return meta
 }
 
-export async function deleteWorld(id: string): Promise<boolean> {
+/** True once the world is gone, by this call or by another tab a moment ago. `onRefused` hears a refusal's own words
+ *  (building is paused, too many tries), when the server gave any a person can use. */
+export async function deleteWorld(id: string, onRefused?: (why: string) => void): Promise<boolean> {
   if (!id || id === DEFAULT_WORLD_ID) return false
   try {
     const res = await fetch(`${API_BASE}/${encodeURIComponent(id)}`, { method: 'DELETE' })
-    if (!res.ok) return false
+    if (!res.ok) {
+      const said = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null
+      if (res.status === 404 && said?.code === 'world_not_found') return true
+      if ((res.status === 403 || res.status === 429) && !said?.code && typeof said?.error === 'string') onRefused?.(said.error)
+      return false
+    }
     const reply = await res.json()
     return reply?.ok === true && reply.deleted === id
   } catch (err) {
@@ -297,6 +343,8 @@ export interface SaveWorldOptions {
   clientLoadedAt?: string | null
   /** The empty state being saved is a real clear: the last thing in the world was deleted by hand. */
   clearsWorld?: boolean
+  /** This very save was sent and failed (no connection, an error answer). A save dropped on purpose answers null too, without this. */
+  onFailed?: () => void
 }
 
 export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, worldId?: string, options: SaveWorldOptions = {}): Promise<SaveWorldResponse | null> {
@@ -348,6 +396,7 @@ export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, 
   } catch (err) {
     failedWorlds.add(id)
     console.error('[WorldPersistence] Failed to save:', err)
+    options.onFailed?.()
     return null
   }
 }
@@ -617,6 +666,7 @@ function sendInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: st
     const result = await saveWorld(state, worldId, {
       ...(clientLoadedAt ? { clientLoadedAt } : {}),
       ...(options?.clearsWorld ? { clearsWorld: true } : {}),
+      ...(options?.onFailed ? { onFailed: options.onFailed } : {}),
     })
     noteRefusedLine(options?.line, result)
     if (worldId) noteWorldAcknowledged(worldId, result, options?.line)
@@ -660,7 +710,7 @@ function trackWorldSave(worldId: string, tracked: Promise<void>) {
 }
 /** Saves to the world it names, after that world's save on its way, with the time that save's answer gave when that
  * save holds the same load's content (line), else the loaded time given. */
-export function saveWorldInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string, clientLoadedAt: string | null | undefined, line?: number, clearsWorld = false): Promise<SaveWorldResponse | null> {
+export function saveWorldInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string, clientLoadedAt: string | null | undefined, line?: number, clearsWorld = false, onFailed?: () => void): Promise<SaveWorldResponse | null> {
   // Root fence: never queue an online/guest snapshot behind an in-flight local save (prevents delayed overwrite after Go Local).
   if (isCollabWorldFenced()) return Promise.resolve(null)
   const known = worldAcknowledged.get(worldId)?.seq ?? 0
@@ -671,6 +721,7 @@ export function saveWorldInOrder(state: Omit<WorldState, 'version' | 'savedAt'>,
     const result = await saveWorld(state, worldId, {
       ...(loadedAt ? { clientLoadedAt: loadedAt } : {}),
       ...(clearsWorld ? { clearsWorld } : {}),
+      ...(onFailed ? { onFailed } : {}),
     })
     noteRefusedLine(line, result)
     noteWorldAcknowledged(worldId, result, line)

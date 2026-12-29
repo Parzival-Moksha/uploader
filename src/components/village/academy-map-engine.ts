@@ -10,17 +10,28 @@ import * as THREE from 'three'
 import { ACADEMY_KEY_COLOR, type AcademyIconPart, type AcademyKeyKind, type AcademyNodeLook } from '../../lib/village/village-academy'
 import type { KeyState } from '../../lib/village/keychain'
 import {
+  ACADEMY_MAP_LABEL_FONT_UNITS,
+  ACADEMY_MAP_MIN_NAME_PX,
   clampMapView,
+  crowdedMapLabels,
   fitMapView,
   fitMapViewInRect,
   frameMapNodes,
-  openMapView,
+  mapLabelFontPx,
+  nextSkillRingRadiusPx,
   pickMapNode,
+  pinchMapView,
+  placeMapCallout,
+  placeSideCallout,
+  resizeMapView,
+  zoomAnchorForInsets,
   zoomMapView,
   type AcademyMapInsets,
   type AcademyMapLayout,
   type AcademyMapPattern,
+  type AcademyMapPinch,
   type AcademyMapView,
+  type MapCalloutRect,
 } from '../../lib/village/academy-map'
 
 export interface MapNodeSpec {
@@ -42,16 +53,23 @@ export interface MapNodeSpec {
   stateWord?: string
   /** Not on the picked agent's path: drawn faint, no glow ("click on Tyler and have the Tyler skills light up"). */
   dim?: boolean
+  /** Browser-playable game node: marked with a small gold play badge on its top-right rim (clear of ring and key dots). */
+  playable?: boolean
 }
 
 export interface MapEngineHandlers {
   onHover: (id: string | null) => void
   onPick: (id: string) => void
+  /** Fires when the player actively drags, pinches, wheels, or clicks +/- to move or zoom the map. */
+  onUserMove?: () => void
 }
+
+/** Playable game badge geometry in board units from face center: stays strictly inside the NEXT ring (<= 0.665 < 0.72) and opposite key dots (top-right). */
+export const PLAY_BADGE = { dist: 0.50, radius: 0.165 } as const
 
 // Board units.
 const FACE = 1.5
-const LABEL = { width: 2.5, height: 0.7, gap: 0.1 }
+const LABEL = { width: 2.5, height: 0.7, gap: 0.22 }
 const TILE = { width: LABEL.width, height: FACE + LABEL.gap + LABEL.height }
 /** From the node's centre (the face's centre) to the tile's centre. */
 const TILE_OFFSET_Y = FACE / 2 - TILE.height / 2
@@ -64,6 +82,10 @@ const LANE_NAME_SCALE = 2.1
 /** Zoomed out, a node never gets smaller on screen than this many pixels per board unit would make it. */
 const MIN_NODE_PX = 25
 const MAX_ZOOM_GROW = 1.4
+/** Where a node's name stands, for finding names that cover each other. */
+const LABEL_BOX = { width: LABEL.width, height: LABEL.height, drop: FACE / 2 + LABEL.gap + LABEL.height / 2, face: FACE * 0.43, slack: 0.16 }
+/** The label's share of a tile, from its lower edge up (with half the gap: the key gems stand on the label's edge). */
+const LABEL_SHARE = (LABEL.height + LABEL.gap) / TILE.height
 const STATE_WORD: Record<AcademyNodeLook, string> = { locked: 'LOCKED', available: 'READY', claimed: 'CLAIMED', verified: 'VERIFIED' }
 
 // ─── printing ───────────────────────────────────────────────────────────────
@@ -164,14 +186,19 @@ function drawIcon(ctx: CanvasRenderingContext2D, icon: AcademyIconPart[], cx: nu
   ctx.restore()
 }
 
-function fit(ctx: CanvasRenderingContext2D, text: string, weight: number, size: number, maxWidth: number): void {
+function fit(ctx: CanvasRenderingContext2D, text: string, weight: number, size: number, maxWidth: number): number {
   ctx.font = `${weight} ${size}px ${FONT}`
   const width = ctx.measureText(text).width
-  if (width > maxWidth) ctx.font = `${weight} ${Math.floor((size * maxWidth) / width)}px ${FONT}`
+  if (width > maxWidth && width > 0) {
+    const shrunk = Math.max(1, Math.floor((size * maxWidth) / width))
+    ctx.font = `${weight} ${shrunk}px ${FONT}`
+    return shrunk
+  }
+  return size
 }
 
-/** One node's tile at (x, y): the face in its lane's shape and pattern, then the label with its key gems. `u`: pixels per board unit. */
-function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: number, y: number, u: number): void {
+/** One node's tile at (x, y): the face in its lane's shape and pattern, then the label with its key gems. `u`: pixels per board unit. Returns the printed name font height in board units. */
+function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: number, y: number, u: number): number {
   const w = TILE.width * u
   const face = FACE * u
   const cx = x + w / 2
@@ -184,7 +211,7 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
   ctx.save()
   shapePath(ctx, cx, cy, radius, node.corners)
   ctx.clip()
-  ctx.fillStyle = locked ? '#141926' : '#0b1020'
+  ctx.fillStyle = locked ? '#161d2e' : '#0b1020'
   ctx.fillRect(cx - face / 2, cy - face / 2, face, face)
   if (look === 'verified' || look === 'claimed') {
     const top = look === 'verified' ? cy - face / 2 : cy + radius * 0.08
@@ -196,7 +223,7 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
     ctx.fillRect(cx - face / 2, top, face, cy + face / 2 - top)
   }
   // The lane's own texture: faint on a dark face, a shade darker on a lit one.
-  ctx.globalAlpha = locked ? 0.1 : look === 'verified' ? 0.16 : 0.2
+  ctx.globalAlpha = locked ? 0.12 : look === 'verified' ? 0.16 : 0.2
   ctx.strokeStyle = look === 'verified' ? '#04101c' : locked ? '#94a3b8' : color
   drawPattern(ctx, node.pattern, cx, cy, radius)
   ctx.globalAlpha = 1
@@ -205,7 +232,7 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
   // The frame: dashed for an optional side skill, doubled for a flagship.
   shapePath(ctx, cx, cy, radius, node.corners)
   ctx.lineWidth = face * 0.045
-  ctx.strokeStyle = locked ? '#3a4252' : look === 'verified' ? '#ffffff' : color
+  ctx.strokeStyle = locked ? '#56657e' : look === 'verified' ? '#ffffff' : color
   if (node.perk) ctx.setLineDash([face * 0.07, face * 0.05])
   ctx.stroke()
   ctx.setLineDash([])
@@ -215,7 +242,7 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
     ctx.stroke()
   }
 
-  const ink = locked ? '#5b6474' : look === 'available' ? color : look === 'claimed' ? '#ffffff' : '#06121f'
+  const ink = locked ? '#a3b0c6' : look === 'available' ? color : look === 'claimed' ? '#ffffff' : '#06121f'
   if (node.icon?.length) drawIcon(ctx, node.icon, cx, cy, face * 0.46, ink, look === 'claimed' ? '#0b1020' : null)
   else {
     ctx.textAlign = 'center'
@@ -224,6 +251,28 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
     if (look === 'claimed') { ctx.lineWidth = face * 0.06; ctx.strokeStyle = '#0b1020'; ctx.strokeText(String(node.order), cx, cy + face * 0.02) }
     ctx.fillStyle = ink
     ctx.fillText(String(node.order), cx, cy + face * 0.02)
+  }
+
+  // Playable game badge: small gold play disc tucked at top-right rim (strictly inside NEXT ring, opposite bottom key dots).
+  if (node.playable) {
+    const offset = PLAY_BADGE.dist * Math.SQRT1_2 * u
+    const bx = cx + offset
+    const by = cy - offset
+    const br = PLAY_BADGE.radius * u
+    ctx.beginPath()
+    ctx.arc(bx, by, br, 0, Math.PI * 2)
+    ctx.fillStyle = '#fbbf24'
+    ctx.fill()
+    ctx.lineWidth = Math.max(1.5, u * 0.025)
+    ctx.strokeStyle = '#141008'
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(bx - br * 0.28, by - br * 0.44)
+    ctx.lineTo(bx + br * 0.5, by)
+    ctx.lineTo(bx - br * 0.28, by + br * 0.44)
+    ctx.closePath()
+    ctx.fillStyle = '#141008'
+    ctx.fill()
   }
 
   // The label.
@@ -241,34 +290,34 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
   ctx.fillStyle = locked ? 'rgba(17,21,30,0.86)' : 'rgba(8,12,24,0.92)'
   ctx.fill()
   ctx.lineWidth = Math.max(1.5, u * 0.022)
-  ctx.strokeStyle = locked ? '#343c4c' : color
+  ctx.strokeStyle = locked ? '#4a556a' : color
   ctx.stroke()
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const name = node.name.toUpperCase()
-  fit(ctx, name, 700, Math.round(lh * 0.45), w - u * 0.26)
-  ctx.fillStyle = locked ? '#8891a3' : '#f8fafc'
-  ctx.fillText(name, cx, ly + lh * 0.37)
+  const nameFontPx = fit(ctx, name, 700, Math.round(lh * 0.45), w - u * 0.26)
+  ctx.fillStyle = locked ? '#9aa6bc' : '#f8fafc'
+  ctx.fillText(name, cx, ly + lh * 0.42)
   ctx.font = `600 ${Math.round(lh * 0.24)}px ${FONT}`
-  ctx.fillStyle = locked ? '#667085' : color
+  ctx.fillStyle = locked ? '#79849a' : color
   const xp = node.xp ? `  ·  ${look === 'available' ? '+' : ''}${node.xp} XP` : ''
   const stateWord = node.stateWord || STATE_WORD[look]
-  ctx.fillText(`${stateWord}${look === 'verified' ? ' ✓' : ''}${xp}`, cx, ly + lh * 0.76)
+  ctx.fillText(`${stateWord}${look === 'verified' ? ' ✓' : ''}${xp}`, cx, ly + lh * 0.79)
 
-  // Its keys: gems on the label's upper edge (subscriptions gold, API keys blue).
+  // Its keys: gems sitting cleanly above the plate's upper edge (clear of the letters below).
   const gems = node.keys.slice(0, 8)
-  const gemR = u * 0.075
+  const gemR = u * 0.072
   gems.forEach(({ kind, state }, index) => {
     const gx = cx + (index - (gems.length - 1) / 2) * gemR * 2.5
-    const gy = ly + pad
+    const gy = ly - gemR * 0.45
     const color = ACADEMY_KEY_COLOR[kind]
     if (state === 'have') {
       // A key you hold: lit, with a halo and a white rim.
-      const halo = ctx.createRadialGradient(gx, gy, gemR * 0.4, gx, gy, gemR * 2.6)
+      const halo = ctx.createRadialGradient(gx, gy, gemR * 0.4, gx, gy, gemR * 2.1)
       halo.addColorStop(0, `${color}cc`)
       halo.addColorStop(1, `${color}00`)
       ctx.fillStyle = halo
-      ctx.fillRect(gx - gemR * 2.6, gy - gemR * 2.6, gemR * 5.2, gemR * 5.2)
+      ctx.fillRect(gx - gemR * 2.1, gy - gemR * 2.1, gemR * 4.2, gemR * 4.2)
     }
     ctx.beginPath()
     ctx.arc(gx, gy, state === 'have' ? gemR * 1.12 : gemR, 0, Math.PI * 2)
@@ -281,6 +330,7 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
     ctx.strokeStyle = state === 'have' ? '#ffffff' : state === 'missing' ? `${color}88` : '#05070d'
     ctx.stroke()
   })
+  return nameFontPx / Math.max(1, u)
 }
 
 function drawLaneTile(ctx: CanvasRenderingContext2D, name: string, color: string, x: number, y: number, u: number): void {
@@ -301,7 +351,7 @@ function drawLaneTile(ctx: CanvasRenderingContext2D, name: string, color: string
 
 /** What a node's tile shows: when this changes, the tile is printed again. */
 function tileSignature(spec: MapNodeSpec): string {
-  return `${spec.look}|${spec.stateWord || ''}|${spec.keys.map(key => key.state[0]).join('')}`
+  return `${spec.look}|${spec.stateWord || ''}|${spec.playable ? 'p' : ''}|${spec.keys.map(key => key.state[0]).join('')}`
 }
 
 // ─── shaders ────────────────────────────────────────────────────────────────
@@ -311,14 +361,19 @@ const TILE_VERTEX = /* glsl */ `
   attribute vec4 aRect;
   attribute float aScale;
   attribute float aBright;
+  attribute float aName;
   varying vec2 vUv;
   varying float vBright;
+  varying float vUp;
+  varying float vName;
   uniform vec2 uTile;
   uniform float uOffsetY;
   uniform float uZoom;
   void main() {
     vUv = aRect.xy + uv * aRect.zw;
     vBright = aBright;
+    vUp = uv.y;
+    vName = aName;
     // A negative scale marks a lane's name: it keeps its size on the board.
     float size = aScale < 0.0 ? -aScale : aScale * uZoom;
     vec3 p = aPos + vec3((position.xy * uTile + vec2(0.0, uOffsetY)) * size, 0.0);
@@ -328,9 +383,14 @@ const TILE_VERTEX = /* glsl */ `
 const TILE_FRAGMENT = /* glsl */ `
   uniform sampler2D uMap;
   uniform float uFade;
+  uniform float uLabelShare;
   varying vec2 vUv;
   varying float vBright;
+  varying float vUp;
+  varying float vName;
   void main() {
+    // A name that would cover its neighbours is left out until there is room.
+    if (vName < 0.5 && vUp < uLabelShare) discard;
     vec4 c = texture2D(uMap, vUv);
     if (c.a < 0.01) discard;
     gl_FragColor = vec4(c.rgb * vBright, c.a * uFade);
@@ -403,7 +463,16 @@ const LINE_FRAGMENT = /* glsl */ `
 
 // ─── the engine ─────────────────────────────────────────────────────────────
 
-const LOOK_BRIGHT: Record<AcademyNodeLook, number> = { locked: 0.8, available: 1, claimed: 1, verified: 1.08 }
+const LOOK_BRIGHT: Record<AcademyNodeLook, number> = { locked: 0.9, available: 1, claimed: 1, verified: 1.08 }
+/** Linear brightness factor for skills off the chosen agent path: dimmer than the active path, yet clearly visible and readable. */
+export const DIM_NODE_BRIGHT = 0.35
+/** Opaque themed surfaces per Oasis UI kit style so floating callout pills never bleed over nodes beneath them. */
+const CALLOUT_BG: Record<string, string> = {
+  glass: 'rgba(12, 16, 28, 0.92)',
+  forged: '#1c1710',
+  parchment: '#f4ead0',
+  rune: '#1b130b',
+}
 /** size, steady, pulse */
 const LOOK_GLOW: Record<AcademyNodeLook, [number, number, number]> = { locked: [0, 0, 0], available: [2.5, 0.1, 0.34], claimed: [2.6, 0.3, 0], verified: [3.3, 0.72, 0] }
 
@@ -428,6 +497,17 @@ export class AcademyMapEngine {
   private flashes = new Map<number, number>()
   /** The look each node's tile was last printed with. */
   private printed: string[] = []
+  /** Exact printed name letter height in board units per node (returned by drawNodeTile). */
+  private nameFontUnits: number[] = []
+  /** Whether each node's inline WebGL name plate is currently visible (>= 11 px and uncrowded). */
+  private nameVisible: boolean[] = []
+  private calloutHost: HTMLDivElement | null = null
+  private calloutPills: Array<{ root: HTMLDivElement; tag: HTMLSpanElement; title: HTMLDivElement; meta: HTMLDivElement; key: string }> = []
+  private focusRing: HTMLDivElement | null = null
+  private focusSvg: SVGSVGElement | null = null
+  private focusLine: SVGLineElement | null = null
+  private focusDot: SVGCircleElement | null = null
+  private kitStyle = 'glass'
 
   private atlas: { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture; cols: number; u: number; tileW: number; tileH: number } | null = null
   private tiles: THREE.Mesh | null = null
@@ -439,12 +519,27 @@ export class AcademyMapEngine {
 
   private view: AcademyMapView = { x: 0, y: 0, span: 40 }
   private goal: AcademyMapView = { x: 0, y: 0, span: 40 }
+  private fitSpan = 0
   private insets: AcademyMapInsets = { left: 0, top: 0, right: 0, bottom: 0 }
   private parallax = { x: 0, y: 0, goalX: 0, goalY: 0 }
   private drag: { id: number; x: number; y: number; moved: boolean; at: number } | null = null
+  /** The fingers (or the mouse) on the board right now; two of them pinch. */
+  private pointers = new Map<number, { x: number; y: number }>()
+  private pinch: AcademyMapPinch | null = null
+  /** The visitor put the board where it is: a change of size leaves it there. */
+  private moved = false
+  /** Pixels per board unit the visitor last zoomed to: kept through a size whose zoom limit cannot show it. */
+  private chosen = 0
+  /** The last real height of the canvas (a hidden one is 0 high). */
+  private lastHeight = 0
+  private declutter = false
+  private crowdedAt = 0
+  private namesPxAt = 0
   private velocity = { x: 0, y: 0 }
   private hovered: string | null = null
   private selected: string | null = null
+  private tapped: string | null = null
+  private focusId: string | null = null
   private scales: Float32Array = new Float32Array(0)
   private scaleGoals: Float32Array = new Float32Array(0)
   private busyUntil = 0
@@ -479,12 +574,26 @@ export class AcademyMapEngine {
     canvas.removeEventListener('wheel', this.onWheel)
     canvas.removeEventListener('dblclick', this.onDoubleClick)
     this.clearBoard()
+    this.calloutHost?.remove()
+    this.calloutHost = null
+    this.calloutPills = []
+    this.focusRing = null
+    this.focusSvg = null
+    this.focusLine = null
+    this.focusDot = null
     this.renderer.dispose()
     this.renderer.forceContextLoss()
   }
 
   resize(width: number, height: number): void {
     this.size = { width: Math.max(1, width), height: Math.max(1, height) }
+    if (height > 1) {
+      if (this.moved && this.layout && this.lastHeight > 1 && this.lastHeight !== height) {
+        this.goal = resizeMapView(this.goal, this.chosen, height, this.layout.radius, this.maxSpan())
+        this.view = { ...this.goal }
+      }
+      this.lastHeight = height
+    }
     this.renderer.setSize(this.size.width, this.size.height, false)
     this.camera.aspect = this.size.width / this.size.height
     this.camera.updateProjectionMatrix()
@@ -501,14 +610,40 @@ export class AcademyMapEngine {
     }
   }
 
+  /** The visitor moved or zoomed the board: from here on a change of size leaves it to them. */
+  private took(zoomed: boolean): void {
+    if (zoomed || !this.moved) this.chosen = this.size.height / this.goal.span
+    this.moved = true
+    this.handlers.onUserMove?.()
+  }
+
+  /** Whether the visitor moved or zoomed the board since it was last framed. */
+  isMoved(): boolean {
+    return this.moved
+  }
+
+  /** Leave out names that would cover a lit node or another name (they come back as you zoom in). */
+  setDeclutter(on: boolean): void {
+    this.declutter = on
+    this.crowdedAt = 0
+    this.wake()
+  }
+
+  /** Maximum allowed zoom-out span: always allows the fitted whole-wheel span (e.g. narrow phones). */
+  private maxSpan(): number {
+    return Math.max((this.layout?.radius || 1) * 2.6, this.fitSpan, this.goal.span, this.view.span)
+  }
+
   /** The whole board in view, respecting any overlay insets. */
   fit(): void {
     if (!this.layout) return
+    this.moved = false
     const hasInsets = this.insets.left > 0 || this.insets.top > 0 || this.insets.right > 0 || this.insets.bottom > 0
     this.goal =
       hasInsets && this.size.width > 1 && this.size.height > 1
         ? fitMapViewInRect(this.layout, this.size, this.insets)
         : fitMapView(this.layout.radius)
+    this.fitSpan = Math.max(this.fitSpan, this.goal.span)
     this.wake()
   }
 
@@ -522,7 +657,9 @@ export class AcademyMapEngine {
       ids && ids.length
         ? frameMapNodes(this.layout, ids, this.size, this.insets, options)
         : fitMapViewInRect(this.layout, this.size, this.insets)
+    this.moved = false
     this.goal = target
+    this.fitSpan = Math.max(this.fitSpan, target.span)
     if (options.immediate) {
       this.view = { ...target, span: target.span * 1.12 }
     }
@@ -530,7 +667,11 @@ export class AcademyMapEngine {
   }
 
   zoomBy(delta: number): void {
-    if (this.layout) this.goal = zoomMapView(this.goal, delta, 0, 0, this.layout.radius)
+    if (this.layout) {
+      const { px, py } = zoomAnchorForInsets(this.size, this.insets)
+      this.goal = zoomMapView(this.goal, delta, px, py, this.layout.radius, this.maxSpan())
+      this.took(true)
+    }
     this.wake()
   }
 
@@ -539,6 +680,26 @@ export class AcademyMapEngine {
     if (id === this.selected) return
     this.selected = id
     this.applyScaleGoals()
+  }
+
+  /** The chosen agent's next skill: shows a readable name pill when zoomed out. */
+  setFocus(id: string | null): void {
+    if (id === this.focusId) return
+    this.focusId = id
+    this.crowdedAt = 0
+    this.namesPxAt = 0
+    this.wake()
+  }
+
+  /** Active Oasis UI kit style for readable zoomed-out callout pills. */
+  setKitStyle(style: string): void {
+    if (!style || style === this.kitStyle) return
+    this.kitStyle = style
+    for (const pill of this.calloutPills) {
+      pill.root.dataset.kitStyle = style
+      pill.root.style.background = CALLOUT_BG[style] || CALLOUT_BG.forged
+      pill.root.style.backdropFilter = style === 'glass' ? 'blur(10px)' : ''
+    }
   }
 
   getView(): AcademyMapView {
@@ -572,7 +733,12 @@ export class AcademyMapEngine {
       // Arrive from a little further out.
       this.view = { ...opening, span: opening.span * 1.25 }
       this.goal = opening
+      this.fitSpan = opening.span
+      this.moved = false
+      this.tapped = null
       this.flashes.clear()
+      this.crowdedAt = 0
+      this.namesPxAt = 0
     } else {
       const before = this.specs
       this.specs = specs
@@ -609,6 +775,11 @@ export class AcademyMapEngine {
     this.atlas?.texture.dispose()
     this.atlas = null
     this.printed = []
+    this.nameFontUnits = []
+    this.nameVisible = []
+    for (const pill of this.calloutPills) pill.root.style.display = 'none'
+    if (this.focusRing) this.focusRing.style.display = 'none'
+    if (this.focusSvg) this.focusSvg.style.display = 'none'
   }
 
   private specOf(id: string): MapNodeSpec | undefined {
@@ -690,6 +861,7 @@ export class AcademyMapEngine {
     const rect = new THREE.InstancedBufferAttribute(new Float32Array(tiles * 4), 4)
     const scale = new THREE.InstancedBufferAttribute(new Float32Array(tiles), 1)
     const bright = new THREE.InstancedBufferAttribute(new Float32Array(tiles), 1)
+    const names = new THREE.InstancedBufferAttribute(new Float32Array(tiles).fill(1), 1)
     for (let index = 0; index < tiles; index += 1) {
       const tx = (index % cols) * tileW + 2
       const ty = Math.floor(index / cols) * tileH + 2
@@ -706,9 +878,10 @@ export class AcademyMapEngine {
     tileGeometry.setAttribute('aRect', rect)
     tileGeometry.setAttribute('aScale', scale)
     tileGeometry.setAttribute('aBright', bright)
+    tileGeometry.setAttribute('aName', names)
     this.tiles = new THREE.Mesh(tileGeometry, new THREE.ShaderMaterial({
       vertexShader: TILE_VERTEX, fragmentShader: TILE_FRAGMENT, transparent: true, depthTest: false, depthWrite: false,
-      uniforms: { ...this.uniforms, uMap: { value: texture }, uTile: { value: new THREE.Vector2(TILE.width, TILE.height) }, uOffsetY: { value: TILE_OFFSET_Y } },
+      uniforms: { ...this.uniforms, uMap: { value: texture }, uTile: { value: new THREE.Vector2(TILE.width, TILE.height) }, uOffsetY: { value: TILE_OFFSET_Y }, uLabelShare: { value: LABEL_SHARE } },
     }))
     this.tiles.renderOrder = 4
     this.scales = new Float32Array(count).fill(1)
@@ -772,9 +945,11 @@ export class AcademyMapEngine {
       const spec = this.specOf(node.id)
       if (!spec || (!all && this.printed[index] === tileSignature(spec))) return
       const { x, y } = place(index)
-      drawNodeTile(ctx, spec, x, y, atlas.u)
+      this.nameFontUnits[index] = drawNodeTile(ctx, spec, x, y, atlas.u)
       this.printed[index] = tileSignature(spec)
     })
+    this.crowdedAt = 0
+    this.namesPxAt = 0
     if (all) layout.lanes.forEach((lane, index) => {
       const { x, y } = place(layout.nodes.length + index)
       const color = this.specs.find(spec => layout.nodes.find(node => node.id === spec.id)?.lane === lane.id)?.color || '#94a3b8'
@@ -800,7 +975,7 @@ export class AcademyMapEngine {
       // What is done stands a little nearer: it slides more when the view tilts; a faint one sinks back.
       const z = dim ? -0.3 : look === 'verified' ? 0.45 : look === 'claimed' ? 0.25 : 0
       pos.setXYZ(index, node.x, node.y, z)
-      bright.setX(index, LOOK_BRIGHT[look] * (dim ? 0.22 : 1))
+      bright.setX(index, LOOK_BRIGHT[look] * (dim ? DIM_NODE_BRIGHT : 1))
       glowPos.setXYZ(index, node.x, node.y, z - 0.05)
       // The glow shader writes its colour as it is (no conversion): hand it the colour as the screen means it.
       color.set(spec?.color || '#94a3b8').convertLinearToSRGB()
@@ -824,10 +999,10 @@ export class AcademyMapEngine {
       const to = this.specOf(edge.to)
       const touched = this.hovered !== null && (edge.from === this.hovered || edge.to === this.hovered)
       if (from?.dim || to?.dim) {
-        // Off the picked agent's path: a thread, barely there.
-        color.set('#56627a')
-        colors.setXYZW(index, color.r, color.g, color.b, 0.06)
-        widths.setX(index, 0.05)
+        // Off the picked agent's path: dimmer than the active path, yet still clearly visible.
+        color.set('#64748b')
+        colors.setXYZW(index, color.r, color.g, color.b, 0.18)
+        widths.setX(index, 0.07)
         return
       }
       const done = from?.look === 'verified' ? 1 : from?.look === 'claimed' ? 0.62 : 0
@@ -853,7 +1028,288 @@ export class AcademyMapEngine {
       const rest = look === 'locked' ? LOCKED_SCALE : 1
       this.scaleGoals[index] = node.id === this.hovered || node.id === this.selected ? rest * HOVER_SCALE : rest
     })
+    this.crowdedAt = 0
+    this.namesPxAt = 0
     this.wake()
+  }
+
+  /** Which names stand: inline plates only draw when rendered letters are >= 11 px high (and uncrowded). */
+  private applyNames(size: number, pxPerUnit: number): void {
+    const layout = this.layout
+    if (!layout || !this.tiles) return
+    if (Math.abs(size - this.crowdedAt) < 0.01 && Math.abs(pxPerUnit - this.namesPxAt) < 0.25) return
+    this.crowdedAt = size
+    this.namesPxAt = pxPerUnit
+    const names = this.tiles.geometry.getAttribute('aName') as THREE.InstancedBufferAttribute
+    const hidden = this.declutter
+      ? crowdedMapLabels(layout.nodes.map(node => {
+        const spec = this.specOf(node.id)
+        const raised = node.id === this.hovered || node.id === this.selected || node.id === this.focusId
+        return { x: node.x, y: node.y, dim: spec?.dim === true && !raised, rank: raised ? 3 : spec?.dim ? 0 : spec?.look === 'locked' ? 1 : 2 }
+      }), size, LABEL_BOX)
+      : null
+    layout.nodes.forEach((node, index) => {
+      const spec = this.specOf(node.id)
+      const rest = (spec?.look || 'locked') === 'locked' ? LOCKED_SCALE : 1
+      const fontUnits = this.nameFontUnits[index] || ACADEMY_MAP_LABEL_FONT_UNITS
+      const fontPx = mapLabelFontPx(pxPerUnit, size, rest, fontUnits)
+      const raised = node.id === this.hovered || node.id === this.selected || node.id === this.focusId
+      const visible = fontPx >= ACADEMY_MAP_MIN_NAME_PX && (!hidden?.has(index) || raised)
+      this.nameVisible[index] = visible
+      names.setX(index, visible ? 1 : 0)
+    })
+    names.needsUpdate = true
+  }
+
+  /** Ensure the lightweight DOM layer exists for zoomed-out readable callout pills, next-skill ring, and leader line. */
+  private ensureCalloutLayer(): void {
+    if (this.calloutHost) return
+    const parent = this.canvas.parentElement
+    if (!parent || typeof document === 'undefined') return
+    const host = document.createElement('div')
+    host.className = 'pointer-events-none absolute inset-0 overflow-hidden'
+    host.style.zIndex = '5'
+    parent.appendChild(host)
+    this.calloutHost = host
+
+    // Thin SVG leader line linking the NEXT skill ring to its side-margin card (desktop when room is free).
+    const svgNS = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(svgNS, 'svg')
+    svg.setAttribute('class', 'pointer-events-none absolute inset-0 h-full w-full')
+    svg.style.display = 'none'
+    const line = document.createElementNS(svgNS, 'line')
+    line.setAttribute('stroke-width', '1.5')
+    line.setAttribute('stroke-opacity', '0.72')
+    line.setAttribute('stroke-dasharray', '4 3')
+    const dot = document.createElementNS(svgNS, 'circle')
+    dot.setAttribute('r', '3')
+    svg.appendChild(line)
+    svg.appendChild(dot)
+    host.appendChild(svg)
+    this.focusSvg = svg
+    this.focusLine = line
+    this.focusDot = dot
+
+    // Glowing ring at the chosen agent's NEXT skill (stays visible at every zoom; stays clear of key dots & plate).
+    const ring = document.createElement('div')
+    ring.className = 'pointer-events-none absolute left-0 top-0 rounded-full'
+    ring.dataset.academyNextRing = ''
+    ring.style.display = 'none'
+    ring.style.boxSizing = 'border-box'
+    ring.style.willChange = 'transform'
+    ring.style.borderWidth = '2.5px'
+    ring.style.borderStyle = 'solid'
+    host.appendChild(ring)
+    this.focusRing = ring
+
+    for (let i = 0; i < 2; i += 1) {
+      const root = document.createElement('div')
+      root.className = 'kit-card pointer-events-none absolute left-0 top-0 max-w-[220px] !px-2.5 !py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.55)]'
+      root.dataset.kitStyle = this.kitStyle
+      root.style.display = 'none'
+      root.style.willChange = 'transform'
+      root.style.color = 'var(--kit-fg, #eef1f5)'
+      root.style.background = CALLOUT_BG[this.kitStyle] || CALLOUT_BG.forged
+      root.style.borderLeftWidth = '3px'
+      if (this.kitStyle === 'glass') root.style.backdropFilter = 'blur(10px)'
+
+      const row = document.createElement('div')
+      row.className = 'flex items-baseline gap-1.5'
+      const tag = document.createElement('span')
+      tag.className = 'shrink-0 text-[10px] font-extrabold uppercase tracking-[0.12em]'
+      const title = document.createElement('div')
+      title.className = 'truncate text-[13px] font-bold leading-tight'
+      title.style.fontFamily = FONT
+      row.appendChild(tag)
+      row.appendChild(title)
+
+      const meta = document.createElement('div')
+      meta.className = 'mt-0.5 truncate text-[11px] font-semibold leading-tight opacity-80'
+      root.appendChild(row)
+      root.appendChild(meta)
+      host.appendChild(root)
+      this.calloutPills.push({ root, tag, title, meta, key: '' })
+    }
+  }
+
+  /** Projected screen bounding box of all nodes and lane headings (used to place the persistent NEXT card strictly outside the wheel). */
+  private wheelScreenBounds(pxPerUnit: number, zoomGrow: number): { minX: number; maxX: number; minY: number; maxY: number } | null {
+    const layout = this.layout
+    if (!layout || !layout.nodes.length) return null
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+    const padNode = FACE * 0.65 * zoomGrow * pxPerUnit
+    const v = new THREE.Vector3()
+    for (const node of layout.nodes) {
+      v.set(node.x, node.y, 0).project(this.camera)
+      const sx = ((v.x + 1) / 2) * this.size.width
+      const sy = ((1 - v.y) / 2) * this.size.height
+      if (sx - padNode < minX) minX = sx - padNode
+      if (sx + padNode > maxX) maxX = sx + padNode
+      if (sy - padNode < minY) minY = sy - padNode
+      if (sy + padNode > maxY) maxY = sy + padNode
+    }
+    const padLaneX = 2.6 * pxPerUnit
+    const padLaneY = 1.0 * pxPerUnit
+    for (const lane of layout.lanes) {
+      v.set(lane.x, lane.y, 0).project(this.camera)
+      const sx = ((v.x + 1) / 2) * this.size.width
+      const sy = ((1 - v.y) / 2) * this.size.height
+      if (sx - padLaneX < minX) minX = sx - padLaneX
+      if (sx + padLaneX > maxX) maxX = sx + padLaneX
+      if (sy - padLaneY < minY) minY = sy - padLaneY
+      if (sy + padLaneY > maxY) maxY = sy + padLaneY
+    }
+    return { minX, maxX, minY, maxY }
+  }
+
+  private fillCalloutPill(
+    pill: { root: HTMLDivElement; tag: HTMLSpanElement; title: HTMLDivElement; meta: HTMLDivElement; key: string },
+    spec: MapNodeSpec,
+    kind: 'hover' | 'selected' | 'tapped' | 'next',
+  ): void {
+    const nextKey = `${spec.id}|${kind}|${spec.name}|${spec.look}|${spec.stateWord || ''}|${spec.xp}|${spec.color}`
+    if (pill.key === nextKey) return
+    pill.key = nextKey
+    pill.root.dataset.academyMapCallout = spec.id
+    pill.root.dataset.calloutKind = kind
+    pill.root.style.borderLeftColor = spec.color
+    const num = spec.order > 0 ? `#${spec.order}` : ''
+    const tagText = kind === 'next' ? (num ? `NEXT · ${num}` : 'NEXT') : num
+    pill.tag.textContent = tagText
+    pill.tag.style.display = tagText ? '' : 'none'
+    pill.tag.style.color = spec.color
+    pill.title.textContent = spec.name
+    const stateWord = spec.stateWord || STATE_WORD[spec.look]
+    const xp = spec.xp ? ` · ${spec.look === 'available' ? '+' : ''}${spec.xp} XP` : ''
+    pill.meta.textContent = `${stateWord}${spec.look === 'verified' ? ' ✓' : ''}${xp}`
+  }
+
+  /**
+   * Position the transient hover/tap callout pill (may float beside the node) and the persistent NEXT skill
+   * indicator: always a glowing ring around the skill itself, plus on desktop a non-overlapping side card
+   * in the empty margin beside the wheel connected by a thin leader line (ring alone on phones).
+   */
+  private syncCallouts(pxPerUnit: number, zoomGrow: number): void {
+    const layout = this.layout
+    if (!layout || this.size.width <= 1 || this.size.height <= 1) return
+    this.ensureCalloutLayer()
+    if (!this.calloutPills.length) return
+
+    const bounds = {
+      left: this.insets.left,
+      top: this.insets.top,
+      right: Math.max(this.insets.left + 80, this.size.width - this.insets.right),
+      bottom: Math.max(this.insets.top + 60, this.size.height - this.insets.bottom),
+    }
+    const hidePill = (pill: typeof this.calloutPills[number]) => {
+      pill.root.style.display = 'none'
+      delete pill.root.dataset.academyMapCallout
+      delete pill.root.dataset.calloutKind
+    }
+
+    // Slot 0: transient hovered / selected / tapped skill (only while its inline plate is hidden).
+    const primaryId = this.hovered || this.selected || this.tapped
+    const primaryKind = this.hovered ? 'hover' : this.selected ? 'selected' : 'tapped'
+    const hoverPill = this.calloutPills[0]
+    let placedHover: MapCalloutRect | null = null
+    if (primaryId) {
+      const index = this.indexOf.get(primaryId)
+      const spec = index !== undefined && !this.nameVisible[index] ? this.specOf(primaryId) : undefined
+      const pt = spec ? this.screenOf(primaryId) : null
+      if (spec && pt && pt.x >= -20 && pt.x <= this.size.width + 20 && pt.y >= -20 && pt.y <= this.size.height + 20) {
+        this.fillCalloutPill(hoverPill, spec, primaryKind)
+        hoverPill.root.style.display = 'block'
+        const width = hoverPill.root.offsetWidth || 150
+        const height = hoverPill.root.offsetHeight || 42
+        const rest = spec.look === 'locked' ? LOCKED_SCALE : 1
+        const faceRadiusPx = (FACE * 0.48) * zoomGrow * rest * pxPerUnit
+        const rect = placeMapCallout({ x: pt.x, y: pt.y, faceRadiusPx }, { width, height }, bounds)
+        hoverPill.root.style.transform = `translate3d(${Math.round(rect.x)}px, ${Math.round(rect.y)}px, 0)`
+        placedHover = rect
+      } else {
+        hidePill(hoverPill)
+      }
+    } else {
+      hidePill(hoverPill)
+    }
+
+    // Slot 1 + glowing ring + leader line: persistent NEXT skill indicator (never covers any skill).
+    const nextPill = this.calloutPills[1]
+    const focusIndex = this.focusId ? this.indexOf.get(this.focusId) : undefined
+    const focusSpec = focusIndex !== undefined && this.focusId ? this.specOf(this.focusId) : undefined
+    const focusPt = focusSpec && this.focusId ? this.screenOf(this.focusId) : null
+    const focusOnScreen = Boolean(
+      focusSpec && focusPt
+      && focusPt.x >= -30 && focusPt.x <= this.size.width + 30
+      && focusPt.y >= -30 && focusPt.y <= this.size.height + 30,
+    )
+    const plateVisible = focusIndex !== undefined && Boolean(this.nameVisible[focusIndex])
+
+    if (focusOnScreen && focusSpec && focusPt && this.focusRing) {
+      const rest = focusSpec.look === 'locked' ? LOCKED_SCALE : 1
+      const unitPx = zoomGrow * rest * pxPerUnit
+      const pulse = 0.5 + 0.5 * Math.sin(this.uniforms.uTime.value * 3.4)
+      const ringRadius = nextSkillRingRadiusPx(unitPx, plateVisible, pulse)
+      const diameter = ringRadius * 2
+      this.focusRing.style.display = 'block'
+      this.focusRing.dataset.academyNextRing = focusSpec.id
+      this.focusRing.style.width = `${diameter}px`
+      this.focusRing.style.height = `${diameter}px`
+      this.focusRing.style.borderColor = focusSpec.color
+      this.focusRing.style.boxShadow = plateVisible
+        ? `0 0 ${Math.round(6 + pulse * 4)}px ${focusSpec.color}88, inset 0 0 6px ${focusSpec.color}55`
+        : `0 0 ${Math.round(10 + pulse * 8)}px ${focusSpec.color}aa, inset 0 0 6px ${focusSpec.color}55`
+      this.focusRing.style.transform = `translate3d(${Math.round(focusPt.x - ringRadius)}px, ${Math.round(focusPt.y - ringRadius)}px, 0)`
+
+      // Side card + leader line only when zoomed out (plate hidden) and desktop side room is free; ring alone on phones & when zoomed in.
+      const compact = this.size.width < 640
+      const wheelBounds = !plateVisible && !compact && this.focusId !== primaryId ? this.wheelScreenBounds(pxPerUnit, zoomGrow) : null
+      if (wheelBounds && nextPill) {
+        this.fillCalloutPill(nextPill, focusSpec, 'next')
+        nextPill.root.style.display = 'block'
+        const width = nextPill.root.offsetWidth || 150
+        const height = nextPill.root.offsetHeight || 46
+        const sideRect = placeSideCallout(focusPt, wheelBounds, { width, height }, bounds)
+        const hitsHover = Boolean(
+          sideRect && placedHover
+          && sideRect.x < placedHover.x + placedHover.width + 4
+          && sideRect.x + sideRect.width + 4 > placedHover.x
+          && sideRect.y < placedHover.y + placedHover.height + 4
+          && sideRect.y + sideRect.height + 4 > placedHover.y,
+        )
+        if (sideRect && !hitsHover) {
+          nextPill.root.style.transform = `translate3d(${Math.round(sideRect.x)}px, ${Math.round(sideRect.y)}px, 0)`
+          if (this.focusSvg && this.focusLine && this.focusDot) {
+            const cardEdgeX = sideRect.side === 'right' ? sideRect.x : sideRect.x + sideRect.width
+            const cardEdgeY = sideRect.y + sideRect.height / 2
+            const dx = cardEdgeX - focusPt.x
+            const dy = cardEdgeY - focusPt.y
+            const dist = Math.max(1, Math.hypot(dx, dy))
+            const startX = focusPt.x + (dx / dist) * (ringRadius + 2)
+            const startY = focusPt.y + (dy / dist) * (ringRadius + 2)
+            this.focusSvg.style.display = 'block'
+            this.focusLine.setAttribute('x1', String(Math.round(startX)))
+            this.focusLine.setAttribute('y1', String(Math.round(startY)))
+            this.focusLine.setAttribute('x2', String(Math.round(cardEdgeX)))
+            this.focusLine.setAttribute('y2', String(Math.round(cardEdgeY)))
+            this.focusLine.setAttribute('stroke', focusSpec.color)
+            this.focusDot.setAttribute('cx', String(Math.round(startX)))
+            this.focusDot.setAttribute('cy', String(Math.round(startY)))
+            this.focusDot.setAttribute('fill', focusSpec.color)
+          }
+        } else {
+          hidePill(nextPill)
+          if (this.focusSvg) this.focusSvg.style.display = 'none'
+        }
+      } else {
+        if (nextPill) hidePill(nextPill)
+        if (this.focusSvg) this.focusSvg.style.display = 'none'
+      }
+    } else {
+      if (this.focusRing) this.focusRing.style.display = 'none'
+      if (this.focusSvg) this.focusSvg.style.display = 'none'
+      if (nextPill) hidePill(nextPill)
+    }
   }
 
   // ── pointer ──
@@ -883,9 +1339,33 @@ export class AcademyMapEngine {
     this.handlers.onHover(id)
   }
 
+  /** The two fingers' midpoint and gap, as shares of the canvas's height from its middle. */
+  private pinchNow(): AcademyMapPinch | null {
+    if (this.pointers.size !== 2) return null
+    const [a, b] = [...this.pointers.values()]
+    const bounds = this.canvas.getBoundingClientRect()
+    const height = Math.max(1, bounds.height)
+    return {
+      x: ((a.x + b.x) / 2 - bounds.left - bounds.width / 2) / height,
+      y: -((a.y + b.y) / 2 - bounds.top - bounds.height / 2) / height,
+      gap: Math.hypot(a.x - b.x, a.y - b.y) / height,
+    }
+  }
+
   private onPointerDown = (event: PointerEvent): void => {
-    // One pointer drags; a second finger does not take the board from the first.
-    if (event.button !== 0 || this.drag) return
+    if (event.button !== 0 || (this.drag && event.pointerType !== 'touch') || this.pointers.size >= 2) return
+    this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    if (this.pointers.size === 2) {
+      // The second finger: from here on the two pinch and move the board together, and neither picks a skill.
+      try { this.canvas.setPointerCapture(event.pointerId) } catch { /* a synthetic pointer */ }
+      this.drag = null
+      this.velocity = { x: 0, y: 0 }
+      this.goal = { ...this.view }
+      this.pinch = this.pinchNow()
+      this.setHover(null)
+      this.wake()
+      return
+    }
     this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, at: performance.now() }
     this.velocity = { x: 0, y: 0 }
     try { this.canvas.setPointerCapture(event.pointerId) } catch { /* a synthetic pointer */ }
@@ -893,6 +1373,22 @@ export class AcademyMapEngine {
   }
 
   private onPointerMove = (event: PointerEvent): void => {
+    const held = this.pointers.get(event.pointerId)
+    if (held) {
+      held.x = event.clientX
+      held.y = event.clientY
+    }
+    if (this.pinch) {
+      const to = this.pinchNow()
+      if (held && to && this.layout) {
+        this.goal = pinchMapView(this.goal, this.pinch, to, this.layout.radius, this.maxSpan())
+        this.view = { ...this.goal }
+        this.pinch = to
+        this.took(true)
+        this.wake()
+      }
+      return
+    }
     const at = this.boardAt(event.clientX, event.clientY)
     this.parallax.goalX = at.nx
     this.parallax.goalY = at.ny
@@ -908,8 +1404,9 @@ export class AcademyMapEngine {
       const moveX = -dx * perPixel
       const moveY = dy * perPixel
       this.velocity = { x: (moveX / dt) * 16, y: (moveY / dt) * 16 }
-      const next = clampMapView({ ...this.goal, x: this.goal.x + moveX, y: this.goal.y + moveY }, this.layout?.radius || 1)
+      const next = clampMapView({ ...this.goal, x: this.goal.x + moveX, y: this.goal.y + moveY }, this.layout?.radius || 1, this.maxSpan())
       this.goal = next
+      this.took(false)
       this.view = { ...this.view, x: next.x, y: next.y }
       this.drag = { ...drag, x: event.clientX, y: event.clientY, moved: true, at: now }
       this.canvas.style.cursor = 'grabbing'
@@ -921,6 +1418,18 @@ export class AcademyMapEngine {
   }
 
   private onPointerUp = (event: PointerEvent): void => {
+    // A third finger or a palm that comes and goes is none of the two that pinch: it ends nothing.
+    const held = this.pointers.delete(event.pointerId)
+    if (this.pinch && !held) return
+    if (this.pinch) {
+      // One finger lifted: the other goes on dragging, and lifting it picks nothing.
+      this.pinch = null
+      try { this.canvas.releasePointerCapture(event.pointerId) } catch { /* not captured */ }
+      const [rest] = [...this.pointers]
+      if (rest) this.drag = { id: rest[0], x: rest[1].x, y: rest[1].y, moved: true, at: performance.now() }
+      this.wake()
+      return
+    }
     const drag = this.drag
     if (!drag || drag.id !== event.pointerId) return
     this.drag = null
@@ -928,6 +1437,7 @@ export class AcademyMapEngine {
     if (!drag.moved && event.type === 'pointerup') {
       const at = this.boardAt(event.clientX, event.clientY)
       const id = this.layout ? pickMapNode(this.layout.nodes, at.x, at.y) : null
+      this.tapped = id
       if (id) this.handlers.onPick(id)
     } else if (performance.now() - drag.at > 80) {
       this.velocity = { x: 0, y: 0 } // held still before letting go: no throw
@@ -950,7 +1460,8 @@ export class AcademyMapEngine {
     const px = (event.clientX - bounds.left - bounds.width / 2) / Math.max(1, bounds.height)
     const py = -(event.clientY - bounds.top - bounds.height / 2) / Math.max(1, bounds.height)
     const delta = event.deltaMode === 1 ? event.deltaY * 32 : event.deltaY
-    this.goal = zoomMapView(this.goal, Math.max(-600, Math.min(600, delta)), px, py, this.layout.radius)
+    this.goal = zoomMapView(this.goal, Math.max(-600, Math.min(600, delta)), px, py, this.layout.radius, this.maxSpan())
+    this.took(true)
     this.wake()
   }
 
@@ -966,7 +1477,7 @@ export class AcademyMapEngine {
     this.raf = requestAnimationFrame(this.tick)
     this.frame += 1
     // At rest only the slow pulses move: every second frame is plenty for them.
-    const busy = now < this.busyUntil || this.flashes.size > 0 || this.drag !== null
+    const busy = now < this.busyUntil || this.flashes.size > 0 || this.drag !== null || this.pinch !== null
     if (!busy && this.frame % 2 === 1) return
     if (!this.layout || !this.tiles || !this.glows) return
     const started = performance.now()
@@ -976,7 +1487,7 @@ export class AcademyMapEngine {
 
     // A thrown board glides on.
     if (!this.drag && (Math.abs(this.velocity.x) > 0.0005 || Math.abs(this.velocity.y) > 0.0005)) {
-      this.goal = clampMapView({ ...this.goal, x: this.goal.x + this.velocity.x * dt * 60, y: this.goal.y + this.velocity.y * dt * 60 }, this.layout.radius)
+      this.goal = clampMapView({ ...this.goal, x: this.goal.x + this.velocity.x * dt * 60, y: this.goal.y + this.velocity.y * dt * 60 }, this.layout.radius, this.maxSpan())
       const drag = Math.exp(-dt * 5.5)
       this.velocity.x *= drag
       this.velocity.y *= drag
@@ -1023,8 +1534,11 @@ export class AcademyMapEngine {
       }
       glow.needsUpdate = true
     }
-    // Far out, nodes hold their size on screen (they overlap their labels a little: those are unreadable there anyway).
-    this.uniforms.uZoom.value = Math.min(MAX_ZOOM_GROW, Math.max(1, MIN_NODE_PX / (this.size.height / this.view.span)))
+    // Far out, nodes hold their size on screen; inline name plates only appear once letters reach >= 11 px.
+    const pxPerUnit = this.size.height / Math.max(0.001, this.view.span)
+    this.uniforms.uZoom.value = Math.min(MAX_ZOOM_GROW, Math.max(1, MIN_NODE_PX / pxPerUnit))
+    this.applyNames(this.uniforms.uZoom.value, pxPerUnit)
+    this.syncCallouts(pxPerUnit, this.uniforms.uZoom.value)
     this.uniforms.uTime.value = (now - this.startedAt) / 1000
     this.uniforms.uFade.value = Math.min(1, (now - this.startedAt) / 320)
     this.renderer.render(this.scene, this.camera)

@@ -19,8 +19,9 @@ Every agent in the village is a real Claude Code session (or a Hermes agent) on 
 
 ## Talk
 
-- Walk up to an agent: the keys show above it. **E** its panel, **F** its full screen, **T** talk by voice. **N** jumps to the next agent that needs you.
+- Walk up to an agent: the keys show above it. **E** its panel, **F** its full screen, **V** talk by voice. **N** jumps to the next agent that needs you.
 - An agent that needs a decision shows an exclamation mark and a card in its panel: allow, deny, or answer. Nothing is approved for you.
+- It can use web pages too, in a Chrome window of its own, once you have set one up: [A browser for your agents](./browser.md).
 - Each reply ends with one spoken line. It is said in your browser's own voice, or with ElevenLabs if you add a key.
 
 ## Look after them

@@ -10,6 +10,7 @@
 import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
 import { useMicTake } from '@/lib/media/use-mic-take'
 import { uploadMediaFile } from '@/lib/media/visitor-upload'
+import { deleteFromLibrary, uploadToLibrary } from '@/lib/media/library-files'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useOasisStore } from '../../../../store/oasisStore'
@@ -131,12 +132,8 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
         else place({ key: up.url, name: file.name, url: up.url, subtitle: '', createdAt: Date.now(), uploaded: true })
         return
       }
-      for (const file of Array.from(files)) {
-        const form = new FormData()
-        form.append('file', file)
-        const res = await fetch(`${OASIS_BASE}/api/media/upload`, { method: 'POST', body: form })
-        if (!res.ok) setError(`${file.name}: ${(await res.json().catch(() => ({}))).error || `upload failed (${res.status})`}`)
-      }
+      const refused = await uploadToLibrary(Array.from(files), useOasisStore.getState().activeWorldId)
+      if (refused.length) setError(refused.join(' '))
     } finally {
       setBusy(false)
       if (fileInput.current) fileInput.current.value = ''
@@ -167,7 +164,8 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
           createdAt: Date.parse(item.createdAt) || 0,
           uploaded: true,
           remove: async () => {
-            await fetch(`${OASIS_BASE}/api/media/delete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: item.url }) })
+            const failed = await deleteFromLibrary(item.url, item.name)
+            setError(failed[0] ?? null)
             await refresh()
           },
         })
@@ -210,7 +208,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
     if (ok) await entry.remove()
   }
 
-  const useAsTile = (entry: LibraryEntry) => {
+  const layAsTile = (entry: LibraryEntry) => {
     const presetId = `custom_media_${entry.url.replace(/[^a-zA-Z0-9]/g, '_').slice(-30)}`
     if (!customGroundPresets.some(preset => preset.id === presetId)) {
       addCustomGroundPreset({ id: presetId, name: entry.name.slice(0, 20), icon: '🎨', color: '#888888', assetName: '', tileRepeat: 8, customTextureUrl: entry.url })
@@ -280,7 +278,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
                 onDelete={entry.remove ? () => void remove(entry) : undefined}
                 deleteTitle={`Delete ${entry.name}`}
                 onViewFullscreen={kind === 'image' ? () => setLightbox(entry.url) : undefined}
-                onUseAsTile={kind === 'image' ? () => useAsTile(entry) : undefined}
+                onUseAsTile={kind === 'image' ? () => layAsTile(entry) : undefined}
                 onPlaceWithFrame={kind === 'image' && !entry.uploaded && !isHostedBuild() ? () => {
                   enterPlacementMode(buildImagePlacementPending({ name: entry.name.slice(0, 40), imageUrl: entry.url, frameStyle: 'gilded' }))
                   window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))

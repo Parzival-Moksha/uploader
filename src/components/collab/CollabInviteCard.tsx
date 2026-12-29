@@ -12,6 +12,9 @@ import { useEffect, useState } from 'react'
 import { goThroughDoor, readVisitWorlds, typedDoor, type VisitWorld, type VisitWorlds } from '@/lib/collab/start-page'
 import { cleanText } from '../online/online-forms'
 
+/** The one door that is always open: the deployed Oasis's first world. For whoever came without a code (Onlin0r, 26 Dec, played as a stranger). */
+const OPEN_DOOR = 'https://demo.04515.xyz/'
+
 const NO_STORAGE = 'This browser keeps nothing for this page, so it cannot take you there. Allow site data, or open the link you were sent.'
 
 export function StartPage({ list, more, go }: {
@@ -26,6 +29,7 @@ export function StartPage({ list, more, go }: {
   return (
     <div className="mx-auto w-full max-w-xl" data-collab-start-page="">
       <h1 className="text-center text-[24px] font-bold leading-snug">Which world are you going to?</h1>
+      <p className="mt-2 text-center text-[15px] leading-relaxed text-white/80">3D worlds that people open to each other. You walk in with this browser and can talk to whoever is there. Nothing to install.</p>
       <form className="mt-6" autoComplete="off" onSubmit={event => {
         event.preventDefault()
         const door = typedDoor(text)
@@ -50,12 +54,22 @@ export function StartPage({ list, more, go }: {
               <button type="button" data-visit-world={w.id} onClick={() => enter({ world: w.id })}
                 className="flex w-full items-center gap-3 rounded-lg border border-white/20 bg-white/[0.05] px-4 py-3 text-left hover:border-emerald-200/50">
                 <span aria-hidden="true" className="text-[22px]">{cleanText(w.icon || '🌍', 8)}</span>
-                <span className="min-w-0 flex-1 truncate text-[17px] font-bold">{cleanText(w.name, 64)}</span>
-                <span className="shrink-0 text-[13px] text-white/70">{[w.hasPassword && 'Password', w.live > 0 && `${w.live} here`].filter(Boolean).join(' · ')}</span>
+                <span className="min-w-0 flex-1">
+                <span className="block break-words text-[17px] font-bold" data-visit-world-name="">{cleanText(w.name, 64)}</span>
+                <span className="block text-[13px] text-white/70">{[w.hasPassword && 'Password', w.live > 0 ? `${w.live} here` : 'Nobody there now'].filter(Boolean).join(' · ')}</span>
+                </span>
               </button>
             </li>
           ))}</ul>}
       {list?.next != null && <button type="button" onClick={more} className="mt-3 text-[14px] font-bold text-emerald-200 underline">More worlds</button>}
+      <h2 className="mt-6 text-[15px] font-bold">No code?</h2>
+      <a href={OPEN_DOOR} data-open-door="" className="mt-2 flex w-full items-center gap-3 rounded-lg border border-[#e0b45c]/50 bg-[#3a2508]/60 px-4 py-3 hover:border-[#f5d68a]">
+        <span aria-hidden="true" className="text-[22px]">🌅</span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[17px] font-bold">The Sun&rsquo;s Keyhole</span>
+          <span className="block text-[14px] text-white/75">Always open: walk, build and cast spells.</span>
+        </span>
+      </a>
     </div>
   )
 }
@@ -78,7 +92,8 @@ export function CollabInviteCard() {
   if (list === undefined) return <div className="h-full w-full bg-[#05060a]" data-collab-invite-card="loading" />
   if (list !== 'off') {
     return (
-      <div className="h-full w-full overflow-y-auto bg-[#05060a] px-5 font-sans py-[max(24px,8vh)] text-white" data-collab-invite-card="start">
+      <div className="h-full w-full overflow-y-auto bg-[#05060a] bg-cover bg-center px-5 font-sans py-[max(24px,8vh)] text-white" data-collab-invite-card="start"
+        style={{ backgroundImage: 'linear-gradient(rgba(5,6,10,0.72), rgba(5,6,10,0.86)), url(/ui/menu/tiles/continue.webp)' }}>
         <div className="mb-4 text-center text-[11px] font-black uppercase tracking-[0.24em] text-emerald-200/80">Oasis</div>
         <StartPage list={list} more={more} go={goThroughDoor} />
       </div>

@@ -6,12 +6,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { prisma } from '@/lib/db'
+import { worldQrImage } from '@/lib/collab/qr'
 import { callTool } from '@/lib/mcp/oasis-tools'
 import { clientKeyFromRequest, consumeRateLimit } from '@/lib/relay/rate-limit'
 import { getOasisMode, readBrowserSession } from '@/lib/session'
 import { isSlideLayoutKind, isSlideStyle, type SlideLayoutKind } from '@/lib/slide-gallery'
 import { slideOwner } from '@/lib/slide-owner'
-import { SLIDE_WEB_MAX, deckResult, isDeckId, markDeckUsed, maybeSweepSlides, readDeck } from '@/lib/slide-upload'
+import { SLIDE_WEB_MAX, deckResult, isDeckId, markDeckUsed, maybeSweepSlides, readDeck, type DeckResult } from '@/lib/slide-upload'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -54,7 +55,7 @@ export async function POST(request: NextRequest) {
   const owner = slideOwner(request)
   // A retry for a deck that already became a world (the first answer was lost) gets the same link, not a second world.
   const earlier = await deckResult(body.deck as string, owner)
-  if (earlier) return NextResponse.json({ ok: true, ...earlier })
+  if (earlier) return respond(galleryResult(earlier))
 
   // One build per deck at a time: a retry that arrives while the first Create is still building (the page gave up on it)
   // waits for that build and gets its answer, instead of building a second world.
@@ -72,6 +73,11 @@ export async function POST(request: NextRequest) {
 
 type Outcome = { status: number; body: Record<string, unknown> }
 const building = new Map<string, Promise<Outcome>>()
+
+// A retry can find the deck at either lookup. Never forward a QR address from an old record.
+function galleryResult({ worldUrl, worldName, slideCount }: DeckResult): Outcome {
+  return { status: 200, body: { ok: true, worldUrl, worldName, slideCount, qrUrl: worldQrImage(worldUrl) } }
+}
 
 function respond(outcome: Outcome) {
   return NextResponse.json(outcome.body, { status: outcome.status })
@@ -92,7 +98,7 @@ async function buildWorld(input: {
   try {
     // The first Create may have finished while this one waited its turn at the door.
     const finished = await deckResult(deck, owner)
-    if (finished) return { status: 200, body: { ok: true, ...finished } }
+    if (finished) return galleryResult(finished)
     await maybeSweepSlides()
 
     if (mode === 'hosted' && session) {
@@ -115,14 +121,14 @@ async function buildWorld(input: {
       userId: session?.browserSessionId || 'local-user',
       requireExplicitWorld: false,
     })
-    const data = (result.data || {}) as { worldUrl?: string; qrUrl?: string; worldName?: string; slideCount?: number }
+    const data = (result.data || {}) as Partial<DeckResult>
     if (!result.ok || !data.worldUrl) {
       // The builder failed; the pictures are fine, so the page keeps the deck and retries Create only.
       return { status: 502, body: { ok: false, code: 'build', message: result.message || 'Could not build the gallery. Try again.' } }
     }
-    const made = { worldUrl: data.worldUrl, qrUrl: data.qrUrl, worldName: data.worldName || name, slideCount: data.slideCount ?? slides.length }
+    const made = { worldUrl: data.worldUrl, worldName: data.worldName || name, slideCount: data.slideCount ?? slides.length }
     await markDeckUsed(deck, made)
-    return { status: 200, body: { ok: true, ...made } }
+    return galleryResult(made)
   } catch (error) {
     console.error('[slides/create] crashed', error)
     return { status: 500, body: { ok: false, message: 'Could not build the gallery. Try again.' } }

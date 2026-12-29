@@ -15,13 +15,14 @@ import { LOST_EMOJI_HINT, looksLikeLostEmoji } from '@/lib/text-encoding'
 import { getOasisUserId, getRequiredOasisUserId } from '@/lib/session'
 import {
   loadWorld, saveWorld, deleteWorld, getRegistry, updateWorldMetadata,
-  latestWorldCommandRevision,
+  latestWorldCommandRevision, worldStands,
   saveWorldCheckpointWithCommandEvents,
   type WorldState,
 } from '@/lib/forge/world-server'
 import { WorldAccessError } from '@/lib/forge/world-access'
 import { withWorldMutationLock } from '@/lib/world-mutation-lock'
 import { getRoomSigningKey } from '@/lib/room-join-claim'
+import { tellRoomWorldDeleted } from '@/lib/room-world-deleted'
 import { FORMS_LOBBY_ID } from '@/lib/forms-front-door'
 import { ensureFormsLobby } from '@/lib/forms-lobby-server'
 
@@ -66,6 +67,11 @@ export async function GET(request: Request, context: RouteContext) {
     const userId = internalActorId || await getOasisUserId(request)
 
     const { id } = await context.params
+    // The room server asks whether this world still stands at all. The plain read below answers 404 for a private world
+    // too, and carries no code for that reason: a room must never take 'made private' for 'deleted'.
+    if (internalActorId && request.headers.get('x-oasis-room-asks') === 'stands') {
+      return await worldStands(id) ? NextResponse.json({ stands: true }) : NextResponse.json({ error: 'World not found', code: 'world_not_found' }, { status: 404 })
+    }
     // The Forms front door's lobby is made on its first visit (it is not in any seed; the nightly reset leaves it alone).
     if (id === FORMS_LOBBY_ID) await ensureFormsLobby().catch(err => console.error('[Worlds] forms lobby:', err instanceof Error ? err.message : err))
     // Every reader gets the revision it loaded: the page passes it to the room when it joins, and the room then sends
@@ -193,13 +199,15 @@ export async function DELETE(request: Request, context: RouteContext) {
 
     const { id } = await context.params
 
-    // Don't let user delete their last world
+    // Don't let user delete their last world. One already gone is not it: that answers 'not found' below.
     const registry = await getRegistry(userId)
-    if (registry.length <= 1) {
+    if (registry.length === 1 && registry[0].id === id) {
       return NextResponse.json({ error: 'Cannot delete your only world' }, { status: 400 })
     }
 
-    await deleteWorld(id, userId)
+    // After a save of this world that is under way, never in the middle of it.
+    await withWorldMutationLock(id, () => deleteWorld(id, userId))
+    await tellRoomWorldDeleted(id)
 
     return NextResponse.json({ ok: true, deleted: id })
   } catch (err) {

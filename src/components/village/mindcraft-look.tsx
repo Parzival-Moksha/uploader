@@ -163,6 +163,37 @@ textarea.mc-input::placeholder { color: rgba(247,247,249,0.62); }
 .mc-timer { display: flex; align-items: center; gap: 16px; padding: 10px 14px; border-radius: 8px; background: linear-gradient(180deg, rgba(42,32,18,0.72), rgba(12,10,8,0.82)); box-shadow: inset 0 0 0 1px rgba(227,194,122,0.45), 0 8px 18px rgba(0,0,0,0.35); }
 .mc-valor { display: flex; align-items: center; gap: 12px; }
 
+/* The window's header folds by its own width, not the screen's (Citizens, 25 Dec: with Stats open beside it the clock ran
+   under the Carbon tab). Wide: one row. Narrower: the tabs get a row of their own, and who is working stands under them, so
+   the tabs keep their place when he switches or an agent starts. A phone: the title and the valor box get a row too. */
+.mc-scope .mc-head { container-type: inline-size; }
+@container (max-width: 1099px) {
+  .mc-scope .mc-head-grid { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-areas: "time title valor" "vow vow vow" "tabs tabs tabs" "working working working"; row-gap: 0; }
+  .mc-scope .mc-head-middle, .mc-scope .mc-head-grid > [data-mindcraft="today-box"] { display: contents; }
+  .mc-scope .mc-head-time { grid-area: time; padding-left: 4px; }
+  .mc-scope .mc-head-label { letter-spacing: 0.06em; }
+  .mc-scope .mc-head-middle > .mc-title { grid-area: title; }
+  .mc-scope .mc-head-valor { grid-area: valor; }
+  .mc-scope .mc-head-vow { grid-area: vow; margin-top: 6px; }
+  .mc-scope .mc-head-tabs { grid-area: tabs; margin-top: 8px; }
+  .mc-scope .mc-head-working { grid-area: working; margin-top: 8px; padding-left: 4px; }
+}
+@container (max-width: 759px) {
+  .mc-scope .mc-head-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "title title" "vow vow" "time valor" "tabs tabs" "working working"; }
+  .mc-scope .mc-head-time, .mc-scope .mc-head-valor { margin-top: 8px; }
+  .mc-scope .mc-head-tabs .mc-tab { min-width: 0 !important; padding-inline: 16px; }
+}
+@container (max-width: 479px) {
+  .mc-scope .mc-head-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "vow" "time" "valor" "tabs" "working"; }
+  .mc-scope .mc-head-middle > .mc-title { font-size: min(38px, 12cqw); }
+  /* Only the title's row stands beside the X; the rows below it may use the full width. */
+  .mc-scope .mc-head-valor, .mc-scope .mc-head-tabs, .mc-scope .mc-head-working { margin-right: -48px; }
+  .mc-scope .mc-head-valor { justify-self: start; }
+  .mc-scope .mc-head-tabs { gap: 6px; }
+  .mc-scope .mc-head-tabs .mc-tab { padding-inline: 9px; }
+  .mc-scope .mc-head-tabs .mc-tab > :first-child { font-size: 13px; }
+}
+
 /* In a narrow box (an agent's panel, the divider pulled in) the rows and the open mission are the same, folded: the
    title gets its own line with the numbers under their headings, the timer and Close shrink, the message box takes a row. */
 .mc-scope [data-mindcraft="mission-list"], .mc-scope [data-mindcraft="carbon-mission"], .mc-scope [data-mindcraft="silicon-detail"], .mc-scope [data-mindcraft="gallery-sheet"] { container-type: inline-size; }

@@ -5,6 +5,9 @@ export const DEFAULT_PI_CONTEXT_WINDOW = 128000;
 export const DEFAULT_PI_MAX_TOKENS = 16384;
 // Single-slot cap as a share of a shared -kvu pool: 176,128 * 0.83 = 146,186 (matches soak-proven 146k single-slot borrow).
 export const SINGLE_SLOT_POOL_RATIO = 0.83;
+// Several agents on one pool share it evenly, but none is cut below this: a small pool for many stays usable, and the
+// pool coordinator (pi-pool.js) keeps their sum inside it.
+export const MIN_SHARED_WINDOW = 65536;
 
 const MIN_CONTEXT_TOKENS = 1024;
 const MAX_CONTEXT_TOKENS = 4_000_000;
@@ -54,11 +57,20 @@ export function piCompactionContextTokens(e) {
   return Math.round(after);
 }
 
+/** One agent's window on a shared pool: 83 % of it alone, else an even part among the agents that use the address. */
+export function poolWindow(poolTokens, agentsOnPool = 1) {
+  const alone = Math.floor(poolTokens * SINGLE_SLOT_POOL_RATIO);
+  const n = Number.isInteger(agentsOnPool) && agentsOnPool > 1 ? agentsOnPool : 1;
+  return Math.max(MIN_CONTEXT_TOKENS, n === 1 ? alone : Math.min(alone, Math.max(MIN_SHARED_WINDOW, Math.floor(poolTokens / n))));
+}
+
 /**
  * Resolve effective { contextWindow, maxTokens, sharedPoolTokens, source } for a Pi agent.
  * Priority: explicit endpoint settings > env pool override > probed llama-server /props+/slots > 128k fallback.
+ * agentsOnPool: the village's Pi agents on this address, this one included. Never the server's slots: llama.cpp opens
+ * several by itself, also for one agent alone.
  */
-export function resolvePiContextConfig({ endpoint = null, probed = null, envPoolTokens = null } = {}) {
+export function resolvePiContextConfig({ endpoint = null, probed = null, envPoolTokens = null, agentsOnPool = 1 } = {}) {
   const explicitWindow = parseContextInt(endpoint?.contextWindow);
   const explicitPool = parseContextInt(endpoint?.sharedPoolTokens) ?? parseContextInt(envPoolTokens);
   const probedPool = probed && probed.unified && probed.totalSlots >= 2 ? parseContextInt(probed.nCtx) : null;
@@ -70,7 +82,7 @@ export function resolvePiContextConfig({ endpoint = null, probed = null, envPool
     contextWindow = explicitWindow;
     source = 'endpoint';
   } else if (sharedPoolTokens) {
-    contextWindow = Math.max(MIN_CONTEXT_TOKENS, Math.floor(sharedPoolTokens * SINGLE_SLOT_POOL_RATIO));
+    contextWindow = poolWindow(sharedPoolTokens, agentsOnPool);
     source = explicitPool ? 'pool-config' : 'probe-unified';
   } else if (probed && parseContextInt(probed.slotCtx || probed.nCtx)) {
     contextWindow = parseContextInt(probed.slotCtx || probed.nCtx);

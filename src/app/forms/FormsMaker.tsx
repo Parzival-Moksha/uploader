@@ -93,7 +93,7 @@ export function FormsMaker() {
         </p>
         <p style={{ color: '#6f6d8c', fontSize: 13, marginTop: 8 }}>
           Privacy: we keep only your form&apos;s questions and choices (as an unlisted world) so your link keeps working; there is no expiry yet.
-          Answers go straight to your Google Form and we keep no copy. No accounts, no student sign-ins. The QR picture is drawn by api.qrserver.com, which sees your world link.
+          Answers go straight to your Google Form and we keep no copy. No accounts, no student sign-ins. The Oasis draws the QR code without sharing your link with a QR service.
         </p>
       </div>
     </main>

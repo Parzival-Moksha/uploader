@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
-import { EMPTY_HOMES, cleanHome, isHomeKey, parseHomesFile, withAnswer, withCall, withHome, withRequest, withRing, withStay, withVillageWorld, type HomeRequest, type HomesFile } from '@/lib/village/village-homes'
+import { EMPTY_HOMES, HOME, cleanHome, isHomeKey, parseHomesFile, withAnswer, withCall, withHome, withRequest, withRing, withStay, withVillageWorld, type HomeRequest, type HomesFile } from '@/lib/village/village-homes'
 
 export function homesFilePath(env: NodeJS.ProcessEnv = process.env): string {
   return env.OASIS_VILLAGE_HOMES_FILE || path.join(process.cwd(), 'data', 'village-homes.local.json')
@@ -42,6 +42,12 @@ export class HomesError extends Error {
 /** What a client may ask (POST /api/village/homes). */
 export async function applyHomesAction(body: Record<string, unknown>, file = homesFilePath()): Promise<{ file: HomesFile; request?: HomeRequest }> {
   const action = String(body.action || '')
+  if (action === 'set' || action === 'answer') {
+    const greeting = (body.home as { greeting?: unknown } | null)?.greeting
+    if (greeting !== undefined && (typeof greeting !== 'string' || greeting.length > HOME.maxGreeting)) {
+      throw new HomesError(`home greeting must be text of at most ${HOME.maxGreeting} characters`)
+    }
+  }
   if (action === 'set' || action === 'clear') {
     const world = body.world
     const agent = body.agent

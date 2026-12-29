@@ -124,8 +124,18 @@ function adapterVersion() {
   try { return JSON.parse(fs.readFileSync(path.join(CODEX_ACP_DIR, 'node_modules', '@agentclientprotocol', 'codex-acp', 'package.json'), 'utf8')).version || null; } catch { return null; }
 }
 
+/**
+ * Where OpenAI's own installer puts `codex` (chatgpt.com/codex/install.ps1 and install.sh, read 25 Dec), looked at
+ * besides PATH: an engine started before the install keeps its old PATH, and the page would go on saying "not
+ * installed" to somebody who has just installed it. The same reason as signin.js claudeKnownDirs.
+ */
+export function codexKnownDirs(env = process.env, home = HOME, win = WIN) {
+  const local = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  return [env.CODEX_INSTALL_DIR, win ? path.join(local, 'Programs', 'OpenAI', 'Codex', 'bin') : path.join(home, '.local', 'bin')].filter(Boolean);
+}
+
 async function codex() {
-  const bin = onPath('codex');
+  const bin = onPath('codex', null, process.env, codexKnownDirs());
   const out = bin ? await run(bin, ['--version']) : null;
   const adapter = { found: Boolean(process.env.OASIS_CODEX_BIN) || whole(SETUPS.codex()), version: adapterVersion(), installing: Boolean(setups.get('codex')) };
   let loggedIn = false;
@@ -221,10 +231,12 @@ export function parseGrokModels(text) {
     .map((m) => ({ id: m[1], default: Boolean(m[2]) }));
   return { loggedIn: /not authenticated/i.test(t) ? false : t.trim() ? true : null, models };
 }
-// xAI's own install lines (docs.grok.com/build/overview, read by Summoner 1 Dec; both scripts answer). The same line
-// updates an old Grok. The newest stable version is the text at x.ai/cli/stable ("1.0.97" on 1 Dec): read in the
-// background at most every 6 hours (5 s limit, a plain GET, nothing sent); until then latest is null.
-const GROK_INSTALL = WIN ? 'irm https://x.ai/cli/install.ps1 | iex' : 'curl -fsSL https://x.ai/cli/install.sh | bash';
+// xAI's own install lines, as its page shows them (the unified build, Grok 2.x; 25 Dec): tried with this engine on a guest
+// account, Ask first above all, and installed on clean Windows, Mac and Linux by Hustler. The page's own lines are in
+// src/lib/village/install-guides.ts. The same line updates an old Grok. The newest stable version is the text at
+// x.ai/cli/stable (still 1.0.x, so a 2.x is never called old): read in the background at most every 6 hours (5 s limit, a
+// plain GET, nothing sent); until then latest is null.
+const GROK_INSTALL = WIN ? 'irm https://x.ai/cli/unified/install.ps1 | iex' : 'curl -fsSL https://x.ai/cli/unified/install.sh | bash';
 let grokLatest = { at: 0, version: null, reading: false };
 function grokLatestVersion() {
   if (!grokLatest.reading && Date.now() - grokLatest.at > 6 * 3600 * 1000 && !process.env.OASIS_NO_UPDATE_CHECK) {
@@ -255,22 +267,59 @@ async function gemini() {
   return { ...r, loggedIn: null, login: "run agy once in a terminal, choose 'Google OAuth' and sign in on the page it opens" };
 }
 
+/**
+ * `grok models` is quick, but not at Grok's first start: it unpacks itself (about 9 s) and asks Windows for the serial
+ * numbers of the PC, which takes about 21 s where the account may not read them (seen with 2.0.25 on a guest account,
+ * 25 Dec: with 15 s it never answered). It gets LIMIT, and nobody waits for that: after SOON the report goes out without
+ * it, saying that it is still checking, or with its last answer. The next report has the new one.
+ */
+const GROK_SOON_MS = 2500;
+const GROK_LIMIT_MS = 45_000;
+export function grokAsker({ ask = (bin) => run(bin, ['models'], GROK_LIMIT_MS), soon = GROK_SOON_MS, onLate = () => {} } = {}) {
+  let of = null; // the program it asks
+  let running = null;
+  let last; // undefined: never answered (null: it was asked and said nothing)
+  let unread = false; // it came after its report had gone out
+  const answer = async (bin) => {
+    if (bin !== of) { of = bin; running = null; last = undefined; unread = false; }
+    if (unread) { unread = false; return { text: last }; }
+    let late = false;
+    if (!running) {
+      const mine = Promise.resolve().then(() => ask(bin)).catch(() => null).then((text) => {
+        if (running !== mine) return; // another program meanwhile
+        running = null;
+        last = text ?? null;
+        if (late) { unread = true; onLate(); }
+      });
+      running = mine;
+    }
+    let timer;
+    const inTime = await Promise.race([running.then(() => true), new Promise((r) => { timer = setTimeout(() => r(false), soon); })]);
+    clearTimeout(timer);
+    late = !inTime;
+    return last === undefined ? { text: null, checking: true } : { text: last };
+  };
+  answer.unread = () => unread;
+  return answer;
+}
+const askGrok = grokAsker({ onLate: () => { cachedAt = 0; } });
+
 async function grok() {
   const base = await preset('grok', [path.join(HOME, '.grok', 'bin', WIN ? 'grok.exe' : 'grok')], GROK_INSTALL);
   const { bin, ...rest } = base;
   const latest = grokLatestVersion();
   const outdated = Boolean(base.found && base.version && latest && compareVersions(base.version, latest) < 0);
   if (!base.found) return { ...rest, loggedIn: false, login: 'grok login', models: [], latest, outdated: false };
-  const g = parseGrokModels(await run(bin, ['models'], 15000));
+  const { text, checking } = await askGrok(bin);
+  const g = parseGrokModels(text);
   // `grok models` lists only the default when signed in (1.0.97); a session offers them all (grok-4.7, -build-fast,
   // 4.6, 4.5: Summoner's handshake). Once a Grok villager has started in this engine, that list is the one shown.
   const seen = seenModels.get('grok');
   const models = seen?.list?.length ? seen.list.map((m) => ({ id: m.id, name: m.name, default: m.id === seen.current })) : g.models;
   return {
-    ...rest, loggedIn: g.loggedIn, login: 'grok login', models, latest, outdated, ...(outdated ? { update: GROK_INSTALL } : {}),
+    ...rest, loggedIn: g.loggedIn, ...(checking ? { checking: true } : {}), login: 'grok login', models, latest, outdated, ...(outdated ? { update: GROK_INSTALL } : {}),
     modes: [
       { id: 'default', name: 'Ask first' },
-      { id: 'accept_edits', name: 'Accept edits' },
       { id: 'auto', name: 'Auto' },
       { id: 'dont_ask', name: "Don't ask" },
     ],
@@ -347,7 +396,7 @@ function read() {
     guard(gemini(), unknown), guard(opencode(), unknown),
   ]).then(([c, x, h, g, p, gm, oc]) => {
     cache = { claude: c, codex: x, hermes: h, grok: g, pi: p, gemini: gm, opencode: oc, at: new Date().toISOString() };
-    cachedAt = Date.now();
+    cachedAt = askGrok.unread() ? 0 : Date.now(); // Grok answered while another app was still being asked
     return cache;
   }).finally(() => { pending = null; });
   return pending;

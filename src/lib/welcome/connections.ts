@@ -88,7 +88,7 @@ export function connectionTiles(kinds: Partial<Record<HarnessId, KindLike>>, nob
     return {
       ...choice,
       presence,
-      step: presence === 'checking' ? (nobodyAnswers ? LOOK_THERE : 'Looking for it on this computer…')
+      step: presence === 'checking' ? (nobodyAnswers ? (choice.id === 'pi' ? 'Nothing to install. Pick it on the computer the Oasis runs on.' : LOOK_THERE) : 'Looking for it on this computer…')
         : presence !== 'installed' ? (kind?.missing || '')
           : choice.id === 'pi' ? 'Nothing to install. Pick it when you summon your first agent.'
             : choice.id === 'claude' ? 'Installed. A test asks it for one word.'

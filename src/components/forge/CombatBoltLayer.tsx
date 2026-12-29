@@ -19,6 +19,7 @@
 
 'use client'
 
+import { DRAWN_AT_ONCE } from '@/lib/forge/scene-warmup-parts'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
@@ -37,6 +38,7 @@ import { castGestureFor } from './combat-stance'
 import { useOasisStore } from '@/store/oasisStore'
 import { getPvpEnabled, onHitAward, onRemoteBolt, sendPvpCast, sendPvpReportHit, type PvpHitAwardEvent, type PvpRemoteBolt } from '@/lib/pvp-bridge'
 import { VILLAGE_TARGET_PREFIX, damageVillageAgent } from '@/lib/village/village-combat'
+import { noteIceHit } from '@/lib/forge/ice-chill'
 import { hitFirstMinuteDummy, isFirstMinuteTarget } from '@/lib/first-minute'
 import type { OasisSettings } from '@/components/scene-lib/types'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
@@ -303,21 +305,29 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
     fx.markers = [...fx.markers.slice(-6), { id: randomId(), position, label, age: 0, ttl }]
   }, [])
 
-  const reportHit = useCallback((boltId: string, targetId: string, position: Vec3, local: boolean) => {
-    if (isFirstMinuteTarget(targetId)) { if (local) hitFirstMinuteDummy(); return }
+  const reportHit = useCallback((boltId: string, targetId: string, position: Vec3, local: boolean, spell?: CombatSpellId) => {
+    const ice = local && spell === 'ice-bolt'
+    if (isFirstMinuteTarget(targetId)) {
+      if (local) hitFirstMinuteDummy()
+      if (ice) noteIceHit(targetId, Date.now(), true)
+      return
+    }
     if (targetId.startsWith(VILLAGE_TARGET_PREFIX)) {
       // A village agent: cosmetic HP only, nothing reaches its Claude Code process.
-      damageVillageAgent(targetId.slice(VILLAGE_TARGET_PREFIX.length), undefined, undefined, position)
+      const hit = damageVillageAgent(targetId.slice(VILLAGE_TARGET_PREFIX.length), undefined, undefined, position)
+      if (ice) noteIceHit(targetId.slice(VILLAGE_TARGET_PREFIX.length), Date.now(), hit.landed)
       return
     }
     if (targetId.startsWith('pvp:')) {
       // The wound point goes along: under party rules the room shows the gore there on every screen.
+      // The room decides the hit. This page does not chill anyone from its own claim.
       if (local && localBoltIdsRef.current.has(boltId)) sendPvpReportHit({ boltId, victimSessionId: targetId.slice(4), x: position[0], y: position[1], z: position[2] })
       return
     }
     if (!local) return
     if (isQuestFireboltTarget(targetId)) addMarker(position, labelForFireboltTarget(targetId), 1.15)
     recordQuestTargetHit(targetId, position, reportedQuestTargetHitsRef.current)
+    if (ice) noteIceHit(targetId, Date.now(), true)
   }, [addMarker])
 
   const awardPvpDamageXp = useCallback((event: PvpHitAwardEvent) => {
@@ -752,7 +762,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
             fx.impacts = [...fx.impacts.slice(-IMPACT_CAP), look.impact(p, bolt)]
           }
           playImpactSound(p, bolt.spell)
-          if (step.impact.targetId) reportHit(bolt.id, step.impact.targetId, p, bolt.local)
+          if (step.impact.targetId) reportHit(bolt.id, step.impact.targetId, p, bolt.local, bolt.spell)
           const entry = bolt.local ? debugLog()?.find(e => e.id === bolt.id) : undefined
           if (entry && !entry.impact) { entry.impact = p; entry.impactTarget = step.impact.targetId }
         }
@@ -806,7 +816,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
 
   const fx = fxRef.current
   return (
-    <group name="combat-bolt-layer">
+    <group name="combat-bolt-layer" userData={DRAWN_AT_ONCE}>
       {warmGroups.map(group => <BoltWarmup key={group} group={group} onDone={handleWarmGroupDone} />)}
       <BoltSmoke enabled={settings.boltSmoke !== false} />
       {fx.trails.map(t => <TrailView key={t.id} fx={t} />)}

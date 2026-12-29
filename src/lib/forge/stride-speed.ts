@@ -199,8 +199,14 @@ let lastMeasureAt = -Infinity
 export function strideSpeedThisFrame(vrm: VRM, clip: THREE.AnimationClip): number | null | undefined {
   const known = cache.get(clip)
   if (known) return known.speed
-  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-  if (now - lastMeasureAt < 12) return undefined
-  lastMeasureAt = now
+  if (!mayMeasureNow()) return undefined
   return measureStrideSpeed(vrm, clip)
+}
+
+/** Takes this frame's one measure, if it is still free (gait-blend.ts shares it). */
+export function mayMeasureNow(): boolean {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  if (now - lastMeasureAt < 12) return false
+  lastMeasureAt = now
+  return true
 }

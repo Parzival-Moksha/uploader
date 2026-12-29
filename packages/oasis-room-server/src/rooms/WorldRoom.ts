@@ -18,6 +18,7 @@ import {
 import { applyRoomWorldCommand } from '../world-reducer.js'
 import { joinerNeedsSnapshot } from '../join-snapshot.js'
 import { HeldSeats } from '../held-seats.js'
+import { WORLD_DELETED, WORLD_DELETED_CODE, markWorldDeleted, worldWasDeleted } from '../deleted-worlds.js'
 import { freeRoomNumber, takeRoomNumber } from '../room-numbers.js'
 import { COPY_FULL, COPY_FULL_CODE, claimCopyRoom, copyNumberOf, maxClientsForWorld, readCommonsCopies, readCommonsMaxClients, releaseCopyRoom } from '../commons-copies.js'
 import { freeSeatNumber } from '../seat-number.js'
@@ -279,7 +280,7 @@ function resolveInternalOasisBaseUrl(): string {
   return (process.env.OASIS_WEB_INTERNAL_URL || process.env.OASIS_INTERNAL_URL || 'http://127.0.0.1:4516').replace(/\/+$/, '')
 }
 
-function resolveInternalCommandSecret(): string {
+export function resolveInternalCommandSecret(): string {
   const secret = process.env.OASIS_ROOM_INTERNAL_SECRET || process.env.OASIS_ROOM_SIGNING_KEY || process.env.RELAY_SIGNING_KEY
   if (secret) return secret
   if (isHostedRoomServer()) throw new Error('OASIS_ROOM_INTERNAL_SECRET or RELAY_SIGNING_KEY is required in hosted mode')
@@ -628,6 +629,8 @@ export class WorldRoom extends Room<WorldRoomState> {
   private checkpointBaseSavedAt: string | null = null
   private commandQueue: Promise<void> = Promise.resolve()
   private worldRevision = 0
+  /** The world of this room was deleted: nothing is taken in or saved any more, everybody is on the way out. */
+  private worldDeleted = false
   /** Tracks which (boltId, victimSessionId) pairs have already been
    *  consumed so a hostile client can't repeatedly report the same hit. */
   private readonly consumedHits = new Set<string>()
@@ -730,7 +733,40 @@ export class WorldRoom extends Room<WorldRoomState> {
     })
   }
 
+  /**
+   * The world is gone for good: its maker deleted it. Told by the page server (server.ts /world-deleted), or found out
+   * by a save or by the question at the start; only ever on the code 'world_not_found', because a world made private
+   * answers 'not found' to a reader too. Never from a visitor's message.
+   */
+  endDeleted(): void {
+    if (this.worldDeleted) return
+    this.worldDeleted = true
+    markWorldDeleted(this.state.worldId)
+    if (this.checkpointTimer) clearTimeout(this.checkpointTimer)
+    this.checkpointTimer = null
+    this.checkpointDirtyEvents = []
+    this.worldSnapshot = null
+    console.log(`[room ${this.roomId}] its world was deleted: ${this.state.players.size} people sent on, nothing saved`)
+    this.broadcast(WORLD_DELETED, { worldId: this.state.worldId })
+    // Held seats of dropped connections go with it. A room already closing by itself ignores this.
+    void this.disconnect(WORLD_DELETED_CODE)
+  }
+
+  /** A pass is only given for a world that stands, so a new room without one was opened with an old pass. */
+  private async endIfWorldIsGone(): Promise<void> {
+    if (!isHostedRoomServer()) return
+    try {
+      const response = await fetch(`${resolveInternalOasisBaseUrl()}/api/worlds/${encodeURIComponent(this.state.worldId)}`, {
+        headers: { 'x-oasis-room-secret': resolveInternalCommandSecret(), 'x-oasis-room-asks': 'stands' },
+        signal: AbortSignal.timeout(INTERNAL_CHECKPOINT_TIMEOUT_MS),
+      })
+      const body = await response.json().catch(() => null) as { code?: unknown } | null
+      if (response.status === 404 && body?.code === 'world_not_found') this.endDeleted()
+    } catch { /* not answered: the next save finds it out */ }
+  }
+
   private scheduleCheckpoint(actorUserId: string, event: WorldEventMessage): void {
+    if (this.worldDeleted) return
     this.checkpointActorUserId = actorUserId || this.checkpointActorUserId
     this.checkpointDirtyEvents.push(event)
     if (this.checkpointDirtyEvents.length >= CHECKPOINT_EVENT_THRESHOLD) {
@@ -762,7 +798,7 @@ export class WorldRoom extends Room<WorldRoomState> {
 
   private async doFlushCheckpoint(reason: 'timer' | 'threshold' | 'dispose'): Promise<void> {
     const snapshot = this.worldSnapshot
-    if (!snapshot || this.checkpointDirtyEvents.length === 0) return
+    if (this.worldDeleted || !snapshot || this.checkpointDirtyEvents.length === 0) return
     if (this.checkpointTimer) {
       clearTimeout(this.checkpointTimer)
       this.checkpointTimer = null
@@ -797,7 +833,10 @@ export class WorldRoom extends Room<WorldRoomState> {
         eventsSaved?: number
         eventsSkipped?: number
         error?: string
+        code?: string
       } | null
+      if (response.status === 404 && body?.code === 'world_not_found') this.endDeleted()
+      if (this.worldDeleted) return
       if (!response.ok || body?.ok === false) {
         this.checkpointDirtyEvents.unshift(...events)
         if (body?.conflict) {
@@ -813,6 +852,7 @@ export class WorldRoom extends Room<WorldRoomState> {
       }
       console.log(`[room ${this.roomId}] checkpoint ok reason=${reason} events=${events.length} saved=${body?.eventsSaved ?? '?'} skipped=${body?.eventsSkipped ?? '?'} rev=${this.worldRevision}`)
     } catch (error) {
+      if (this.worldDeleted) return
       this.checkpointDirtyEvents.unshift(...events)
       console.warn(`[room ${this.roomId}] checkpoint failed:`, error instanceof Error ? error.message : String(error))
     } finally {
@@ -860,10 +900,12 @@ export class WorldRoom extends Room<WorldRoomState> {
     actorUserId: string,
   ): Promise<WorldEventMessage> {
     return this.enqueueDurableCommandApply(async () => {
+      if (this.worldDeleted) throw new Error('this world was deleted')
       const duplicate = this.commandEvents.get(commandId)
       if (duplicate) return duplicate
 
       const snapshot = await this.ensureWorldSnapshot(actorUserId, 'refresh')
+      if (this.worldDeleted) throw new Error('this world was deleted')
       if (!snapshot) {
         throw new Error('world snapshot unavailable')
       }
@@ -1004,6 +1046,10 @@ export class WorldRoom extends Room<WorldRoomState> {
     if (!worldId) {
       throw new Error('worldId is required to create a WorldRoom')
     }
+    if (worldWasDeleted(worldId)) {
+      PENDING_SEATS.release(options.pendingSeat)
+      throw new ServerError(WORLD_DELETED_CODE, WORLD_DELETED)
+    }
     this.maxClients = maxClientsForWorld(worldId, resolveMaxClients(), COMMONS_COPIES, COMMONS_MAX_CLIENTS)
     // A commons copy holds one room (commons-copies.ts): its room is full, so this join goes to another copy.
     if (!claimCopyRoom(worldId, COMMONS_COPIES)) {
@@ -1024,6 +1070,7 @@ export class WorldRoom extends Room<WorldRoomState> {
     // a server-issued token so clients can't lie.
     state.pvpEnabled = PARTY_COMBAT || firstJoinAccess.pvpEnabled
     this.setState(state)
+    void this.endIfWorldIsGone()
 
     // A slow patch while one person is alone here (refreshPatchRate on join and leave): nobody else to tell, but the
     // server's own changes to them (a respawn, standing up) must still reach their screen (Merge Goat, 28 Nov).
@@ -1472,6 +1519,7 @@ export class WorldRoom extends Room<WorldRoomState> {
 
   /** Every matchmake (join or create, never a reconnect): a visitor or address holding too many untaken seats waits. */
   static override async onAuth(_token: string, options: JoinOptions, context: AuthContext): Promise<{ pendingSeat: string }> {
+    if (worldWasDeleted(sanitizeWorldId(options?.worldId))) throw new ServerError(WORLD_DELETED_CODE, WORLD_DELETED)
     let visitor: string
     try {
       visitor = matchmakingVisitor(options)
@@ -1493,6 +1541,9 @@ export class WorldRoom extends Room<WorldRoomState> {
 
   override onJoin(client: Client, options: JoinOptions): void {
     PENDING_SEATS.release((client.auth as { pendingSeat?: unknown } | undefined)?.pendingSeat)
+    // The seat was given before the delete, the connection comes after everybody was sent on (Hacker, 28 Dec): nobody
+    // says goodbye a second time, so they must not get in.
+    if (this.worldDeleted) throw new ServerError(WORLD_DELETED_CODE, WORLD_DELETED)
     this.knownRevisions.set(client.sessionId, options?.knownRevision)
     let access: RoomAccess
     try {
@@ -1548,7 +1599,7 @@ export class WorldRoom extends Room<WorldRoomState> {
     // A connection that drops (not a goodbye): the seat and the avatar are held for a moment, and the page rejoins this
     // same room with its reconnection token, so friends in one world stay together (codex1 / the Innkeeper, 28 Nov: a
     // rejoin after the room filled landed in another room, and a friend vanished).
-    if (!consented) {
+    if (!consented && !this.worldDeleted) {
       // One held seat per person (Merge Goat, 28 Nov: joining and dropping again and again could fill a room with frozen
       // ghosts): a newer drop by the same user releases their older held seat.
       const userId = this.state.players.get(client.sessionId)?.userId || ''

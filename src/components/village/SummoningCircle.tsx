@@ -122,10 +122,12 @@ const NOT_SOLID = { notSolid: true }
 
 const additive = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false } as const
 
-export function SummoningCircle({ radius = CIRCLE_RADIUS_M, castAt, floor = true, objectId }: {
+export function SummoningCircle({ radius = CIRCLE_RADIUS_M, castAt, held, floor = true, objectId }: {
   radius?: number
   /** performance.now() when a summon sequence began on this circle; omit for the idle circle. */
   castAt?: number
+  /** ms the sequence has waited for its body by now: it stays open that much longer. */
+  held?: (now: number) => number
   /** The dark disc under the light (off for a circle on a floor that is dark already). */
   floor?: boolean
   /** Only a placed object can be selected or open the picker. Ghosts and arrival effects omit this. */
@@ -152,7 +154,8 @@ export function SummoningCircle({ radius = CIRCLE_RADIUS_M, castAt, floor = true
 
   useFrame(({ clock }, delta) => {
     const t = clock.elapsedTime
-    const look: CircleLook | null = castAt === undefined ? idleLook(t) : castLook((performance.now() - castAt) / 1000)
+    const now = performance.now()
+    const look: CircleLook | null = castAt === undefined ? idleLook(t) : castLook((now - castAt) / 1000, (held?.(now) ?? 0) / 1000)
     if (root.current) root.current.visible = Boolean(look)
     if (!look || !root.current) return
     turn.current += look.spin * Math.min(delta, 0.05)
@@ -210,7 +213,7 @@ export function SummoningCircle({ radius = CIRCLE_RADIUS_M, castAt, floor = true
         <planeGeometry args={[radius * 2, radius * 2]} />
         <meshBasicMaterial map={textures.star} color={GOLD} opacity={0.75} {...additive} />
       </mesh>
-      <mesh ref={beam} position={[0, 1.7, 0]} visible={false} raycast={() => {}} userData={NOT_SOLID}>
+      <mesh ref={beam} position={[0, 1.7, 0]} visible={false} renderOrder={40} raycast={() => {}} userData={NOT_SOLID}>
         <cylinderGeometry args={[radius * 0.55, radius * 0.8, 3.4, 48, 1, true]} />
         <meshBasicMaterial map={textures.beam} color={TEAL} side={THREE.DoubleSide} opacity={0} {...additive} />
       </mesh>

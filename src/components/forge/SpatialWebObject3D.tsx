@@ -19,7 +19,9 @@ import {
 } from '@/lib/spatial-web'
 import { SettingsContext } from '@/components/scene-lib'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { CLICK_FIRST } from '@/lib/click-first'
 import { beginSliderDrag, endSliderDragFor, isSliderDragOwner, sliderProgressFromRay, sliderSnap } from '@/lib/spatial-slider'
+import { LettersNet, PlainLetters } from './LettersNet'
 import { SpatialDial3D } from './SpatialDial3D'
 import { FormsFrontDoorAltar3D } from './FormsFrontDoorAltar3D'
 import { SpatialFormField3D, isFormFieldPanel } from './SpatialFormField3D'
@@ -217,6 +219,7 @@ function EmbossedText({
     <group position={position}>
       {lines.map((line, index) => (
         <group key={`${line}-${index}`} position={[0, top - index * lineHeight, 0]}>
+          <LettersNet font={TEXT3D_FONT} plain={<PlainLetters text={line} size={fontSize} color={color} />}>
           <Center>
             <Text3D
               font={TEXT3D_FONT}
@@ -236,6 +239,7 @@ function EmbossedText({
               />
             </Text3D>
           </Center>
+          </LettersNet>
         </group>
       ))}
     </group>
@@ -657,7 +661,9 @@ export function SpatialWebObject3D({
   const spatialWebObjects = useOasisStore(s => s.spatialWebObjects)
   // In a Google Form world every click answers the form, so a click works with no free-mouse mode needed.
   const inFormWorld = isGoogleFormWorldObjects(spatialWebObjects)
-  const canClickInteract = effectiveRp1Mode || isReadOnly || inFormWorld
+  // A gift is taken by a plain click too, where E takes it; from farther off a click selects it, so it can be edited.
+  const giftInReach = object.type === 'button' && object.action?.type === 'gift' && nearestHere
+  const canClickInteract = effectiveRp1Mode || isReadOnly || inFormWorld || giftInReach
   const canRunDirectMeshInteraction = canClickInteract
   // A phone has no E or F key: its Interact button is the prompt, so the key plates stay off there.
   const showKeyPlate = interactionHint && !isProbablyMobileDevice()
@@ -883,6 +889,7 @@ export function SpatialWebObject3D({
     return (
       <group
         ref={groupRef}
+        userData={{ [CLICK_FIRST]: giftInReach }}
         onClick={(event) => {
           // Sent is sent: a click on a sent gate does nothing (no second send, no prompt).
           if (!canRunDirectMeshInteraction || isSubmittedButton) return
@@ -941,6 +948,7 @@ export function SpatialWebObject3D({
   return (
     <group
       ref={groupRef}
+      userData={{ [CLICK_FIRST]: giftInReach }}
       onClick={(event) => {
         if (object.type === 'slider') {
           event.stopPropagation()

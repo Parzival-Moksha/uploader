@@ -82,6 +82,8 @@ export interface PlacementPending {
   mediaOpacity?: number
   imageFrameStyle?: string
   imageFrameThickness?: number
+  /** A copied picture that shines by itself keeps doing so (CatalogPlacement.imageSelfLit). */
+  imageSelfLit?: boolean
   agentType?: AgentWindowType
   npcId?: string
   agentSessionId?: string

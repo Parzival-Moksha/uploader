@@ -36,6 +36,7 @@ import { VoiceMessageButton } from './VoiceMessage'
 import { ConversationButton, inStudioWorld, useConversation } from './ConversationButton'
 import { preview, setAttachment } from '../../lib/voice/conversation'
 import { KitToggle } from '@/components/ui-kit'
+import { HeldWaitingBar } from './HeldWaitingBar'
 import { getVoiceTypingEngine } from '../../lib/voice/voice-typing-engine'
 import { PictureChips, useComposerPictures } from './ComposerPictures'
 import { subscribeVillageSend, subscribeVillageVoiceStop, subscribeVillageVoiceToggle, takeVillageVoiceRequest } from './village-actions'
@@ -122,6 +123,16 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   }))
   // Only while a turn runs (village-interrupt.ts): not for a finished agent with a leftover status.
   const interruptible = useOasisStore(s => canInterrupt(s.agentEngine.agents[agentId]))
+  // Messages kept after Stop while an app was opening: owner can drop them instead of sending them with the next word.
+  const heldWaiting = useOasisStore(s => s.agentEngine.agents[agentId]?.heldWaiting || 0)
+  const [dropping, setDropping] = useState(false)
+  const dropWaiting = useCallback(() => {
+    if (dropping) return
+    setDropping(true)
+    getAgentEngineClient().interrupt(agentId, true)
+      .catch(error => showNotice(`Drop failed: ${describeError(error)}`, 'error'))
+      .finally(() => setDropping(false))
+  }, [agentId, dropping])
   const dictation = useVillageDictation(agentId)
   const text = dictation.text
   const setText = useCallback((next: string) => setDraftText(agentId, next), [agentId])
@@ -366,6 +377,8 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
       )}
       {/* Voice typing's local helper setting itself up: one plain line (VoiceSetupLine.tsx). */}
       <VoiceSetupLine />
+      {/* Messages kept after Stop while the app was opening: one click drops them instead of carrying them along. */}
+      {owned && heldWaiting > 0 && <HeldWaitingBar count={heldWaiting} dropping={dropping} onDrop={dropWaiting} />}
       {/* What waits for the agent, his words first; a line of its own so the buttons keep their places. */}
       {(inbox.his || inbox.others) && (
         <div className="flex flex-wrap items-baseline gap-x-2 leading-snug">

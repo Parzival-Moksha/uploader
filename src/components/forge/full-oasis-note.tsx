@@ -7,8 +7,9 @@
 
 import { kitAlert, kitConfirm } from '@/components/ui-kit'
 import { copyText } from '@/lib/copy-text'
+import { FULL_OASIS_AGENT_SENTENCE, OWN_OASIS_TEXT } from '@/lib/game-menu/invite-text'
 
-export const FULL_OASIS_AGENT_SENTENCE = 'install the Oasis from github.com/Parzival-Moksha/uploader'
+export { FULL_OASIS_AGENT_SENTENCE }
 
 export async function showFullOasisNote(what?: string): Promise<void> {
   const copy = await kitConfirm({
@@ -22,7 +23,26 @@ export async function showFullOasisNote(what?: string): Promise<void> {
     confirm: 'Copy the sentence',
     cancel: 'Close',
   })
-  if (!copy) return
+  if (copy) await copySentence()
+}
+
+/** The main menu's "Your own Oasis" on the deployed Oasis: what it is, what it takes, and the one sentence that gets it. */
+export async function showOwnOasisNote(): Promise<void> {
+  const copy = await kitConfirm({
+    title: 'Your own Oasis',
+    body: (
+      <span className="block text-[16px] leading-relaxed" data-own-oasis-note>
+        {OWN_OASIS_TEXT}
+        <b className="mt-2 block select-all break-words">{FULL_OASIS_AGENT_SENTENCE}</b>
+      </span>
+    ),
+    confirm: 'Copy the sentence',
+    cancel: 'Close',
+  })
+  if (copy) await copySentence()
+}
+
+async function copySentence(): Promise<void> {
   const ok = await copyText(FULL_OASIS_AGENT_SENTENCE)
   await kitAlert({
     title: ok ? 'Copied' : 'Copy it by hand',

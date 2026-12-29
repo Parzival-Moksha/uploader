@@ -103,7 +103,7 @@ function buildSnowflake(variant: number): THREE.BufferGeometry {
 }
 
 const snowflakeCache: Map<number, THREE.BufferGeometry> = new Map()
-function getSnowflakeGeom(variant: number): THREE.BufferGeometry {
+export function getSnowflakeGeom(variant: number): THREE.BufferGeometry {
   if (!snowflakeCache.has(variant)) snowflakeCache.set(variant, buildSnowflake(variant))
   return snowflakeCache.get(variant)!
 }

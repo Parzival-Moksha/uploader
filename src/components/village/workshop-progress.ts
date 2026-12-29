@@ -43,3 +43,5 @@ export function browserChecklist(storageKey: string) {
 
 export const workshopKeys = browserChecklist('oasis:workshop:keys:v1')
 export const workshopSkills = browserChecklist('oasis:workshop:skills:v1')
+/** Browser-only completion flags for local AcademyPlay lessons; never written to real agents. */
+export const localAcademyPlaySkills = browserChecklist('oasis:local:academy-play:v1')

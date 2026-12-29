@@ -6,11 +6,12 @@ import * as THREE from 'three'
 import { useOasisStore } from '@/store/oasisStore'
 import { useInputManager } from '@/lib/input-manager'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, setPlayerAnimationState, setPlayerAvatarPose, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
-import { rigForward, setTrackedOwnerStand } from '@/lib/village/owner-stand'
+import { FOLLOW } from '@/lib/village/village-follow'
+import { rigForward, setOwnerWalks, setTrackedOwnerStand } from '@/lib/village/owner-stand'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
 import { geometryVersion } from '@/lib/forge/ground-guard'
 import { solidsOn, WalkArrival } from '@/lib/forge/solids'
-import { worldSolidIndex } from '@/lib/forge/world-solids'
+import { CraftWalk } from '@/lib/forge/craft-walk'
 import { effectiveWorldSceneKey, useCollabSession } from '@/lib/collab/collab-session'
 import { bodySolids, withBodySolids } from '@/lib/forge/body-solids'
 import { setCameraSnapshot } from '@/lib/camera-bridge'
@@ -28,12 +29,15 @@ import {
 import { moveThreadDrag, startThreadDrag, type ThreadBounds, type ThreadDrag } from '@/lib/vr/vr-thread-drag'
 import { bodyStep } from '@/lib/forge/jump'
 import { loadPlayerSpeedStat, playerSprintSpeed } from '@/lib/forge/player-speed'
+import { locomotionSpeed } from '@/lib/forge/move-speeds'
+import { endIceChill, fellOutOfChill, iceChillActive } from '@/lib/forge/ice-chill'
+import { getLocalSessionId } from '@/lib/pvp-bridge'
 import { getVillageAnchors, getVillageStation, leaveVillageFocus } from '../village/village-actions'
 import { getOlderHistoryState, loadOlderHistory, retryOlderHistory } from '../village/village-history'
 import { selectAttentionQueue, selectHistoryCursor, selectNextAgentForN } from '@/store/slices/agentEngineSlice'
 import { beginTake, discardTake, keepTake, sendTake, takeState, voiceMessageList, type PendingTake, type TakeHandle } from '../village/VoiceMessage'
 import { openMicrophone } from '@/lib/voice/mic-device'
-import { createVrGpuTimer, profileVrShadowPass, vrDrawBreakdownOf, vrFramebufferScale, vrNextPicture, vrFpsColor, VrFrameMeter, VrFrameTiming, VrHookTimer, vrBodyDrawn } from '@/lib/vr-perf'
+import { createVrGpuTimer, profileVrShadowPass, vrDrawBreakdownOf, vrFramebufferScale, vrNextPicture, vrFpsColor, VrFrameMeter, VrFrameTiming, VrHookTimer, vrBodies, vrBodyDrawn } from '@/lib/vr-perf'
 import { getGraphicsPrefs, setGraphicsPref } from '@/lib/graphics-prefs'
 import { capGraphicsPrefs, capsForLevel, getFlopLevel } from '@/lib/flop-saver'
 import { useSavedGraphicsPrefs } from '@/lib/use-graphics-prefs'
@@ -42,7 +46,8 @@ import { vrLog, vrLogEnd, vrLogFlush, vrLogFrame, vrLogNow, vrLogOnce, vrLogStar
 import { getAwayState } from '@/lib/away-mode'
 import { installVrFrameBridge } from '@/lib/vr-frame-bridge'
 import { withVrBaseLayer } from '@/lib/vr-base-layer'
-import { VrInputSession, vrCurrentSource, vrPanelCanInteract } from '@/lib/vr-input-session'
+import { precompileForHeadset } from '@/lib/forge/scene-warmup'
+import { VrInputSession, vrAnnounceInputSources, vrCurrentSource, vrPanelCanInteract } from '@/lib/vr-input-session'
 import { vrDraftBar, vrTakeEndsOn, vrVoiceView } from '@/lib/vr/vr-voice-view'
 import { getTalkMode } from '@/lib/village/village-talk-setting'
 import { drawVrAgentSettings, type VrAgentSettingsHitId } from '@/lib/vr/vr-agent-settings-draw'
@@ -61,7 +66,7 @@ import { vrAgentPanelSpot } from '@/lib/vr/vr-agent-panel-place'
 import { cwdLabel, modelLabel, statusColor, statusLabel } from '../village/village-status'
 import { drawVrMenu, loadVrMenuLook, type VrMenuHitId, type VrMenuView } from '@/lib/vr/vr-menu-draw'
 import { vrMenuAction, vrMenuShortcut } from '@/lib/vr-menu-state'
-import { INVITE_TEXT } from '@/lib/game-menu/invite-text'
+import { FULL_OASIS_AGENT_SENTENCE, INVITE_TEXT } from '@/lib/game-menu/invite-text'
 import { drawVrRail, drawVrRailPage, loadVrRailLook, vrRailItems, VR_RAIL_SIZE, type VrRailId, type VrRailPageId } from '@/lib/vr/vr-rail-draw'
 import { drawVrWorldPage, loadVrWorldPageLook, vrWorldLists, type VrWorldHitId } from '@/lib/vr/vr-world-page-draw'
 import { drawVrAgentsPage, loadVrAgentsPageLook, vrAgentRows, vrAgentsScroll, type VrAgentsHitId } from '@/lib/vr/vr-agents-page-draw'
@@ -209,7 +214,7 @@ export function OasisVR() {
       timing: new VrFrameTiming(), renderTiming: new VrFrameTiming(), gpuTimer: null as ReturnType<typeof createVrGpuTimer>,
       panelNormal: new THREE.Vector3(), panelOffset: new THREE.Vector3(),
       fpsCanvas, fpsTexture, fpsPlate, meter: new VrFrameMeter(), fpsText: '' as string,
-      bodies: [] as THREE.Object3D[], bodiesScannedAt: -Infinity, bodiesCheckedAt: -Infinity, bodyPosition: new THREE.Vector3(),
+      gazeRay: new THREE.Ray(), gazeSphere: new THREE.Sphere(new THREE.Vector3(), 0.55),
       raycaster: new THREE.Raycaster(), origin: new THREE.Vector3(), direction: new THREE.Vector3(),
       head: new THREE.Vector3(), forward: new THREE.Vector3(), quat: new THREE.Quaternion(),
       headQuaternion: new THREE.Quaternion(), snapshotCamera: new THREE.PerspectiveCamera(),
@@ -239,7 +244,7 @@ export function OasisVR() {
       spellsOffset: 0, grab: makeVrObjectGrab(), wand: makeVrWand(), wandEquipped: false, wandPage: false, wandClear: false,
       lastDraw: 0, lastScroll: 0, shownAgent: '',
       notice: '',
-      feetY: 0, verticalSpeed: 0, arrival: new WalkArrival(),
+      feetY: 0, verticalSpeed: 0, jumping: false, arrival: new WalkArrival(), craftWalk: new CraftWalk(),
     }
   }, [gl])
   const actions = useRef<{ draw: () => void; openPanel: () => void; reopen: () => void; toggleMenu: () => void; back: () => void;
@@ -256,7 +261,7 @@ export function OasisVR() {
     runtime.forward.set(0, 0, -1).applyQuaternion(runtime.headQuaternion).setY(0).normalize()
   }, [gl, camera, runtime])
 
-  const publishTrackedPose = useCallback(() => {
+  const publishTrackedPose = useCallback((gaze: string | null = null, pointed: string | null = null) => {
     const { head } = runtime
     if (runtime.worldId !== currentWorldId()) return
     // Where he stands is the tracked head. Where followers treat him as facing is the rig, the way he walks,
@@ -269,7 +274,7 @@ export function OasisVR() {
       forward: [facing.x, 0, facing.z],
     }
     setPlayerAvatarPose(runtime.lastPose)
-    setTrackedOwnerStand({ x: head.x, z: head.z, forwardX: facing.x, forwardZ: facing.z })
+    setTrackedOwnerStand({ x: head.x, z: head.z, forwardX: facing.x, forwardZ: facing.z, gaze, pointed })
   }, [runtime])
 
   // The desktop walk's solids (PlayerAvatar): crafted pieces, placed models, and the same body cylinders.
@@ -277,8 +282,9 @@ export function OasisVR() {
     if (!solidsOn()) return null
     const store = useOasisStore.getState()
     const world = effectiveWorldSceneKey(store.activeWorldId, useCollabSession.getState())
+    runtime.craftWalk.update(world, store.craftedScenes, store.transforms, runtime.head.x, runtime.feetY, runtime.head.z)
     return withBodySolids(
-      worldSolidIndex({
+      runtime.craftWalk.index({
         world, scene, groundPresetId: store.groundPresetId,
         craftedScenes: store.craftedScenes,
         placedCatalogAssets: store.placedCatalogAssets,
@@ -555,15 +561,19 @@ export function OasisVR() {
         setGraphicsPref('vrSharpness', next)
         vrLog('quality-selected', { sharpness: next, activeScale: r.scale, nextScale: vrFramebufferScale(getGraphicsPrefs()), applies: 'next-entry' })
       }
-      if (action.kind === 'copy-invite') {
+      if (action.kind === 'copy-invite' || action.kind === 'copy-own') {
+        const own = action.kind === 'copy-own'
+        const copyView = own ? 'own' : 'invite'
         const copyEpoch = r.surfaceEpoch
-        r.notice = 'Copying the invitation to the desktop clipboard…'
+        r.notice = own ? 'Copying the install sentence…' : 'Copying the invitation to the desktop clipboard…'
         const copied = (ok: boolean) => {
-          if (disposed || !gl.xr.isPresenting || r.surface !== 'menu' || r.menuView !== 'invite' || copyEpoch !== r.surfaceEpoch) return
-          r.notice = ok ? 'Invitation copied. Nothing was sent.' : 'Clipboard unavailable here. Exit VR to copy the invitation on the desktop.'
+          if (disposed || !gl.xr.isPresenting || r.surface !== 'menu' || r.menuView !== copyView || copyEpoch !== r.surfaceEpoch) return
+          r.notice = own
+            ? (ok ? 'Copied. Paste it into Claude Code or Codex.' : 'Exit VR and choose Your own Oasis on the desktop to copy the sentence.')
+            : (ok ? 'Invitation copied. Nothing was sent.' : 'Clipboard unavailable here. Exit VR to copy the invitation on the desktop.')
           draw()
         }
-        if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(INVITE_TEXT).then(() => copied(true), () => copied(false))
+        if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(own ? FULL_OASIS_AGENT_SENTENCE : INVITE_TEXT).then(() => copied(true), () => copied(false))
         else copied(false)
       }
       draw()
@@ -816,6 +826,8 @@ export function OasisVR() {
         if (r.recording || voiceMessageList().some(t => t.phase === 'recording')) return
         if (!id) { r.notice = 'Select an agent with right trigger before recording.'; openPanel(); return }
         setSelected(id)
+        // The engine refuses every message to an agent it could not build: say so before a take is spoken for nothing.
+        if (useOasisStore.getState().agentEngine.agents[id]?.unbuilt) { r.notice = 'This agent could not start, so it takes no message.'; openPanel(); return }
         r.notice = ''
         // Claim the microphone before awaiting permission. Another trigger cannot replace this take.
         r.recording = id
@@ -1313,10 +1325,13 @@ export function OasisVR() {
       r.raycaster.set(r.origin, r.direction); r.raycaster.far = 12
     }
     const aimedAgentHit = () => {
+      // A trigger can arrive between frames. Test the current head, not last frame's body visibility.
+      headPose()
       let nearest = 12
       let id: string | null = null
       for (const [candidate, anchor] of Object.entries(getVillageAnchors())) {
         const live = getVillageStation(candidate)?.anchor || anchor
+        if (!vrBodyDrawn(r.head.x, r.head.z, live[0], live[2], r.head.y - live[1])) continue
         r.sphere.center.set(live[0], live[1] + 1.2, live[2])
         if (!r.raycaster.ray.intersectSphere(r.sphere, r.hit)) continue
         const distance = r.origin.distanceTo(r.hit)
@@ -1680,7 +1695,6 @@ export function OasisVR() {
       scene.add(r.hud, r.domTest.mesh); r.hudState = null
       r.fpsPlate.visible = false; r.fpsText = ''; r.meter.reset()
       r.recPill.visible = false; r.recSig = ''; r.recButtons = []
-      r.bodies = []; r.bodiesScannedAt = -Infinity; r.bodiesCheckedAt = -Infinity
       camera.near = 0.05; camera.updateProjectionMatrix()
       r.rig.updateMatrixWorld(true)
       for (const controller of r.controllers) delete controller.userData.xrUiHeld
@@ -1750,9 +1764,8 @@ export function OasisVR() {
       r.domTest.hide(); scene.remove(r.hud, r.domTest.mesh); r.hudState = null
       r.fpsPlate.visible = false
       r.recPill.visible = false; r.recSig = ''; r.recButtons = []
-      // Far bodies hidden in VR come back for the desktop view.
-      for (const body of r.bodies) body.visible = true
-      r.bodies = []
+      // Hidden bodies come back for the desktop view.
+      for (const body of vrBodies(scene)) body.visible = true
       // Effect cleanup also runs on ordinary desktop mounts (React StrictMode / hot reload).
       if (!saved) return
       setPlayerAnimationState('idle')
@@ -1766,6 +1779,7 @@ export function OasisVR() {
       // The desktop avatar keeps its own position and only takes a new one through the teleport event.
       // Followers go back to that avatar; the headset stand must not keep winning after the session.
       setTrackedOwnerStand(null)
+      setOwnerWalks(false)
       if (r.lastPose && r.worldId === currentWorldId()) {
         requestPlayerAvatarTeleport(r.lastPose)
       }
@@ -1807,6 +1821,7 @@ export function OasisVR() {
           vrLog('session-visibility', { visibility: session?.visibilityState || 'ended' })
           if (r.input.setVisibility(session?.visibilityState || 'hidden')) {
             if (session?.visibilityState !== 'visible') {
+              setOwnerWalks(false)
               setPlayerAnimationState('idle')
               for (const controller of r.controllers) {
                 delete controller.userData.xrUiHeld
@@ -1834,6 +1849,24 @@ export function OasisVR() {
           r.input.reset('input-sources-change')
           if (Array.from(event.removed).some(source => source.handedness === 'left')) keepVoice('input-source-removed')
         })
+        // The headset shows its own waiting room until the first frame. Ready the shaders now, with this page still
+        // running: made inside the first frame they froze page and headset together (Oasis Dusk, 27 Dec).
+        let ended = false
+        session.addEventListener('end', () => { ended = true })
+        useOasisVR.setState({ message: 'Getting this world ready for the headset…' })
+        vrLogNow('shaders-begin')
+        // The effects' buffer holds tone mapping off while it is up; leaving it for the headset brings the Canvas's back.
+        const tone = gl.toneMapping === THREE.NoToneMapping ? THREE.ACESFilmicToneMapping : gl.toneMapping
+        const readied = await precompileForHeadset(tone, () => ended || disposed)
+        vrLogNow('shaders-ready', { objects: readied, ended })
+        if (disposed || ended) {
+          activeSession = null
+          tracing = false
+          if (!hosted) vrLogEnd('ended-before-start')
+          if (!ended) await session.end()
+          if (!disposed) useOasisVR.setState({ message: 'VR ended. You can enter again.' })
+          return
+        }
         gl.xr.setReferenceSpaceType('local-floor')
         gl.xr.enabled = true
         gl.xr.setFramebufferScaleFactor(r.scale)
@@ -1857,7 +1890,11 @@ export function OasisVR() {
           }
           const baseLayer = /Windows/i.test(navigator.userAgent)
           vrLogNow('layer-compatibility', { baseLayer, scope: 'Windows desktop', reason: 'native XR frames absent with projection layer' })
-          await withVrBaseLayer(session, baseLayer, () => gl.xr.setSession(session))
+          await withVrBaseLayer(session, baseLayer, () => {
+            const started = gl.xr.setSession(session)
+            vrAnnounceInputSources(session!)
+            return started
+          })
           const reference = gl.xr.getReferenceSpace()
           reference?.addEventListener('reset', () => {
             if (disposed || session !== activeSession) return
@@ -1979,13 +2016,14 @@ export function OasisVR() {
       }
       actions.current?.draw()
     }
-    if (!tracked) { setPlayerAnimationState('idle'); return }
+    if (!tracked) { setOwnerWalks(false); setPlayerAnimationState('idle'); return }
     vrLogOnce('first-tracked-frame')
     vrLogOnce('head-pose-begin')
     headPose()
     vrLogOnce('head-pose-end', { x: r.head.x, y: r.head.y, z: r.head.z })
     if (r.wormhole) {
       if (r.wormhole.frame(delta)) {
+        setOwnerWalks(false)
         setPlayerAnimationState('idle')
         followHud(delta)
         for (const [index, controller] of r.controllers.entries()) {
@@ -1999,6 +2037,7 @@ export function OasisVR() {
     }
     const yaw = Math.atan2(-r.forward.x, -r.forward.z)
     r.pointed = null
+    let pointingAtUi = false
     if (r.panel.visible) {
       r.panel.getWorldDirection(r.panelNormal)
       if (!vrPanelCanInteract(r.panelOffset.copy(r.head).sub(r.panel.position).dot(r.panelNormal))) {
@@ -2077,10 +2116,11 @@ export function OasisVR() {
         let nearest = 12
         for (const [id, anchor] of Object.entries(getVillageAnchors())) {
           const live = getVillageStation(id)?.anchor || anchor
+          if (!vrBodyDrawn(r.head.x, r.head.z, live[0], live[2], r.head.y - live[1])) continue
           r.sphere.center.set(live[0], live[1] + 1.2, live[2])
           if (r.raycaster.ray.intersectSphere(r.sphere, r.hit)) {
             const distance = r.origin.distanceTo(r.hit)
-            if (distance < nearest) { nearest = distance; r.pointed = id }
+            if (controller.visible && distance < nearest) { nearest = distance; r.pointed = id }
           }
         }
         if (controller.userData.xrGunFiring && (r.panel.visible || (r.recording && r.pointed) ||
@@ -2108,11 +2148,14 @@ export function OasisVR() {
         running = r.input.runStep(rising.includes(VR_STICK_CLICK), x !== 0 || y !== 0,
           Boolean(source.gamepad.buttons[VR_GRIP]?.pressed))
         hasLeft = true
-        ;[dx, dz] = vrWalkStep(x, y, yaw, delta, running ? playerSprintSpeed() : VR_WALK_SPEED)
+        const me = getLocalSessionId()
+        const metres = locomotionSpeed(running ? playerSprintSpeed() : VR_WALK_SPEED, false, Boolean(me) && iceChillActive(me))
+        ;[dx, dz] = vrWalkStep(x, y, yaw, delta, metres)
       }
       if (r.panel.visible || r.recPill.visible) {
         const hit = actions.current?.panelHit(controller)
         const dragging = r.threadCapture?.controller === controller
+        if (source.handedness === 'right') pointingAtUi = Boolean(hit || dragging)
         if (dragging) actions.current?.dragThread(controller, hit ?? null)
         const button = dragging ? undefined : hit?.button
         if (button?.pill) {
@@ -2143,6 +2186,9 @@ export function OasisVR() {
       const floor = r.arrival.floor(solids, step.x, step.z, step.sweepY, groundAt(step.x, step.z), r.verticalSpeed)
       const jump = wantsJump && !r.controllers.some(c => c.userData.xrUiHeld)
       const { body, tookOff } = bodyStep({ y: r.feetY, vy: r.verticalSpeed }, floor, delta, jump)
+      r.jumping = body.vy !== 0 && (tookOff || r.jumping)
+      const me = getLocalSessionId()
+      if (me && fellOutOfChill(body.vy !== 0 || body.y > floor + 1e-4, r.jumping, body.vy)) endIceChill(me)
       const rigY = placeHeadAt(body.y)
       r.feetY = body.y
       r.verticalSpeed = body.vy
@@ -2155,6 +2201,7 @@ export function OasisVR() {
     }
     // PlayerAvatar yields to XR. Publish the stick's actual walk or sprint, including a momentary grip.
     setPlayerAnimationState(walked ? (running ? 'sprint' : 'walk') : 'idle')
+    setOwnerWalks(dx !== 0 || dz !== 0)
     if (r.panel.visible && (menuHover !== r.hover || railHover !== r.railHover)) {
       r.hover = menuHover; r.railHover = railHover; actions.current?.draw()
     }
@@ -2187,23 +2234,29 @@ export function OasisVR() {
       }
       r.fpsPlate.visible = Boolean(fpsLine)
     }
-    // Village bodies further than VR_BODY_DRAW_M from the head are not drawn (found every 2 s, checked 5 times a second).
-    const t = state.clock.elapsedTime
-    if (t - r.bodiesScannedAt > 2) {
-      r.bodiesScannedAt = t
-      const found: THREE.Object3D[] = []
-      scene.traverse(object => { if (object.userData.oasisVillageBody) found.push(object) })
-      for (const body of r.bodies) if (!found.includes(body)) body.visible = true
-      r.bodies = found
+    // Head gaze and the gold selection ray stop their own targets. Neither steers the formation.
+    const attending = r.input.canInteract
+    const gaze = r.gazeRay
+    gaze.origin.copy(r.head)
+    gaze.direction.set(0, 0, -1).applyQuaternion(r.headQuaternion)
+    let looking: string | null = null
+    let nearest = Infinity
+    if (r.panel.visible) {
+      r.raycaster.set(gaze.origin, gaze.direction)
+      nearest = (r.raycaster.intersectObject(r.panel, false)[0]?.distance ?? Infinity) ** 2
     }
-    if (t - r.bodiesCheckedAt > 0.2) {
-      r.bodiesCheckedAt = t
-      for (const body of r.bodies) {
-        body.getWorldPosition(r.bodyPosition)
-        body.visible = vrBodyDrawn(r.head.x, r.head.z, r.bodyPosition.x, r.bodyPosition.z)
-      }
+    for (const body of vrBodies(scene)) {
+      const id = body.userData.oasisVillageAgentId
+      const feet = getVillageStation(id)?.anchor
+      if (!feet) { body.visible = true; continue }
+      body.visible = vrBodyDrawn(r.head.x, r.head.z, feet[0], feet[2], r.head.y - feet[1])
+      if (!attending || !body.visible || Math.hypot(feet[0] - r.head.x, feet[2] - r.head.z) > FOLLOW.lookReach) continue
+      r.gazeSphere.center.set(feet[0], feet[1] + 1.35, feet[2])
+      if (!gaze.intersectSphere(r.gazeSphere, r.hit)) continue
+      const d = r.head.distanceToSquared(r.hit)
+      if (d < nearest) { nearest = d; looking = id }
     }
-    publishTrackedPose()
+    publishTrackedPose(looking, attending && !pointingAtUi ? r.pointed : null)
     r.snapshotCamera.position.copy(r.head); r.snapshotCamera.quaternion.copy(r.headQuaternion)
     setCameraSnapshot(r.snapshotCamera)
     vrLogOnce('vr-callback-end')

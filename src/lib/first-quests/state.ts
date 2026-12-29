@@ -365,6 +365,17 @@ export function closeFirstQuests(): void {
   emit()
 }
 
+/**
+ * The next day the plaza is swept: "You did it!" does not come back over the empty spot (Anorakdev, 27 Dec). Only for
+ * somebody back from an earlier visit, whose chain is done and had them build; `standing`: a thing of theirs still is.
+ */
+export function closeFinishedOverNothing(standing: boolean): void {
+  load()
+  if (standing || !hostedPage || !isReturningVisitor() || !stored.active || stored.closed || stored.replay || !stored.choice || !stored.done.includes('place-thing')) return
+  const settled = new Set<QuestId>([...stored.done, ...stored.skipped])
+  if (pathFor(stored.choice, true, true).every(id => settled.has(id))) closeFirstQuests()
+}
+
 // ── inputs ──
 
 export function setQuestProgress(n: number, of: number): void {

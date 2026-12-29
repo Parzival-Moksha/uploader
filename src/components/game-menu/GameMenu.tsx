@@ -33,7 +33,8 @@ import {
   type TileInput,
   type TileMotion,
 } from '@/lib/game-menu/menu-feel'
-import { GameMenuTileArt, HOSTED_MENU_TILES, MENU_TILES, type MenuTileId } from './GameMenuTileArt'
+import { GameMenuTileArt, HOSTED_MENU_TILES, MENU_TILES, menuTilePainting as tilePainting, type MenuTileId } from './GameMenuTileArt'
+import { showOwnOasisNote } from '@/components/forge/full-oasis-note'
 import { matchesControl } from '@/lib/controls/keybindings'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
@@ -41,8 +42,6 @@ import { PooledImage, keepImagesAfterWalkable } from '@/lib/ui-kit/image-pool'
 
 /** The slabs' depth, a share of their width (the owner, 24 Nov: "like 20% as deep as they are large"). */
 const TILE_DEPTH = 0.2
-/** Each tile's painting (public/ui/menu/tiles, generated in the spell book's style). */
-const tilePainting = (id: MenuTileId) => `/ui/menu/tiles/${id}.webp`
 import { ServicesLights } from '@/components/village/ServicesLights'
 import { requestConfigTab } from '@/components/forge/config/config-tab-request'
 import { useLayer } from '@/lib/ui-kit/layers'
@@ -263,13 +262,17 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
   const online = useOnlineUI()
   // Scene omits the World Menu entirely on a slide deck.
   const slideDeck = useOasisStore(s => worldSettled(s) && isSlideDeckWorld(s.placedCatalogAssets))
-  const layout = useMemo(() => menuLayout(size.w, size.h, tiles.length), [size.w, size.h, tiles.length])
   const [view, setView] = useState<'tiles' | 'invite' | 'feedback'>('tiles')
   // Which line of the invite was copied last ('agent' or 'link'), for the one-tap Copy buttons.
   const [copied, setCopied] = useState<'agent' | 'link' | null>(null)
   // A phone: narrow, or short on a touch screen. Its Feedback and Invite sheets are 80% wide, hang from the top and stay above the keyboard (sheet-frame.ts).
   const [touch, setTouch] = useState(false)
   useEffect(() => { setTouch(window.matchMedia('(pointer: coarse)').matches) }, [])
+  // A phone held upright: Multiplayer goes under the cards, clear of the logo and the X (Anorakdev, 28 Dec).
+  const upright = touch && size.w <= 700 && size.h > size.w
+  const multiplayer = !hosted && !slideDeck && online
+  const below = upright && multiplayer ? 44 : 0
+  const layout = useMemo(() => menuLayout(size.w, size.h, tiles.length, below), [size.w, size.h, tiles.length, below])
   const short = touch && size.h <= 480
   const compact = size.w <= 700 || short
   const keyboard = useKeyboardInset(compact && view !== 'tiles')
@@ -368,6 +371,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
     // The player menu: Character, Skills (K) and Keys (CharacterMenu.tsx).
     if (id === 'character') openCharacter()
     if (id === 'config') window.dispatchEvent(new CustomEvent(OPEN_CONFIG_EVENT))
+    if (id === 'own') void showOwnOasisNote()
     if (id === 'help') window.dispatchEvent(new CustomEvent(OPEN_HELP_EVENT))
   }, [])
 
@@ -467,6 +471,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
       className="ogm-root"
       data-closing={closing ? '1' : '0'}
       data-game-menu="open"
+      data-upright={upright ? '' : undefined}
       onPointerMove={onStageMove}
       onKeyDown={onKeyDown}
       onContextMenu={event => event.preventDefault()}
@@ -480,8 +485,10 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
           style={{ position: 'absolute', left: 16, top: 16, zIndex: 5, pointerEvents: 'auto' }}
           onOpen={() => { useGameMenu.getState().closeMenu(); requestConfigTab('misc'); window.dispatchEvent(new CustomEvent(OPEN_CONFIG_EVENT)) }}
         />
-        {view === 'tiles' && !hosted && !slideDeck && online && (
-          <KitButton className="pointer-events-auto absolute right-4 top-4 z-[5] max-[700px]:right-2 max-[700px]:top-2"
+        {view === 'tiles' && multiplayer && (
+          <KitButton // A touch screen has the X in that corner: beside it (Citizens, 28 Dec). Upright, under the cards instead.
+            className={`pointer-events-auto absolute z-[5] ${layout.under ? '' : `top-4 max-[700px]:right-2 ${touch ? 'right-[68px] max-[700px]:top-[66px]' : 'right-4 max-[700px]:top-2'}`}`}
+            style={layout.under ? { left: layout.under.x, top: layout.under.y, width: layout.under.w, height: layout.under.h } : undefined}
             data-menu-action="multiplayer" disabled={closing} title="Open Online Worlds"
             onClick={() => {
               if (clickTimer.current) window.clearTimeout(clickTimer.current)
@@ -745,6 +752,8 @@ const MENU_CSS = `
   background: linear-gradient(180deg, #555b69, #333743); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
 .ogm-side-t { left: 0; top: 0; width: 100%; height: var(--ogm-depth); transform-origin: 50% 0; transform: rotateX(-90deg);
   background: linear-gradient(180deg, #8a90a0, #555a68); border-top: 1px solid color-mix(in srgb, var(--ogm-accent) 55%, transparent); }
+/* Upright on a phone the lower row is seen well from above, and its pale top face read as a strip over the card. */
+.ogm-root[data-upright] .ogm-side-t { background: linear-gradient(180deg, #333743, #23262f); }
 .ogm-side-b { left: 0; bottom: 0; width: 100%; height: var(--ogm-depth); transform-origin: 50% 100%; transform: rotateX(90deg);
   background: linear-gradient(0deg, #2a2d36, #1a1c22); border-bottom: 1px solid color-mix(in srgb, var(--ogm-accent) 35%, transparent); }
 .ogm-side-l { left: 0; top: 0; width: var(--ogm-depth); height: 100%; transform-origin: 0 50%; transform: rotateY(90deg);

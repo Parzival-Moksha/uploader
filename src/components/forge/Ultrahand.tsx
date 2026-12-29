@@ -14,7 +14,7 @@ import { ndcFromEvent } from '../../lib/cursor-aim'
 import { objectRecord } from '../../lib/forge/object-record'
 import { precompileObject } from '../../lib/forge/scene-warmup'
 import { countGrab, createUltrahand, HINT_GRABS } from '../../lib/forge/ultrahand'
-import { setUltrahandToggle } from '../../lib/forge/ultrahand-bridge'
+import { setBeamHolding, setUltrahandToggle } from '../../lib/forge/ultrahand-bridge'
 import { beamMaterial, beamShapeOnce, hint, medals, sheet } from '../../lib/forge/ultrahand-look'
 import { useInputManager } from '../../lib/input-manager'
 import { getPlayerAvatarPose, LOCAL_PLAYER_OBJECT_NAME } from '../../lib/player-avatar-runtime'
@@ -152,6 +152,10 @@ export function Ultrahand() {
   }, [scene, gl, hand, aimRay])
 
   useEffect(() => prepareLooks(style), [style])
+  useEffect(() => {
+    setBeamHolding(held !== null)
+    return () => setBeamHolding(false)
+  }, [held])
 
   return held ? <Held hand={hand} style={style} hints={held.hints} aimRay={aimRay} endRef={endRef} /> : null
 }
@@ -175,12 +179,26 @@ function prepareLooks(style: MenuStyleId): () => void {
 /** How far in front of the eye the medallions hang: they are drawn over everything, so only their size on screen matters. */
 const HANG = 2
 const clamp = THREE.MathUtils.clamp
+const PLATE_HIGH = 0.1
+
+/** Where the menu buttons on the left end, from -1 (left edge of the picture) to 1; -1 without them. The signs are
+ *  drawn in the picture, under the page's buttons, so they stay clear of that strip (Citizens, 25 Dec 2026). */
+function railEdge(canvas: HTMLCanvasElement): number {
+  const rail = document.querySelector('[aria-label="Spells menu"]')?.getBoundingClientRect()
+  const view = canvas.getBoundingClientRect()
+  if (!rail?.width || !view.width) return -1
+  const edge = ((rail.right + 8 - view.left) / view.width) * 2 - 1
+  return edge < 0 ? Math.max(-1, edge) : -1
+}
 
 function Held({ hand, style, hints, aimRay, endRef }: { hand: Hand; style: MenuStyleId; hints: boolean; aimRay: () => THREE.Ray; endRef: { current: (keep: boolean, leaving?: boolean) => void } }) {
   const board = useRef<THREE.Group>(null)
   const left = useRef<THREE.Group>(null)
   const right = useRef<THREE.Group>(null)
   const plateRefs = useRef<Array<THREE.Mesh | null>>([])
+  const canvas = useThree(s => s.gl.domElement)
+  const size = useThree(s => s.size)
+  const edge = useMemo(() => railEdge(canvas), [canvas, size]) // eslint-disable-line react-hooks/exhaustive-deps
   const age = useRef(0)
   const lit = useRef([0, 0])
   const { Q, E } = medals(style)
@@ -228,32 +246,37 @@ function Held({ hand, style, hints, aimRay, endRef }: { hand: Hand; style: MenuS
     const far = Math.max(0.3, -view.z)
     const { wide, high } = hand.extent
     const [x, y] = [clamp(view.x / far / broad, -0.7, 0.7), clamp(view.y / far / tall, -0.45, 0.5)]
-    const size = 0.088
-    const aside = wide / far / broad + (size * 2.3) / lens.aspect
+    const medal = 0.088
+    const aside = wide / far / broad + (medal * 2.3) / lens.aspect
     const place = (at: THREE.Object3D | null, px: number, py: number) => at?.position.set(px * broad * HANG, py * tall * HANG, -HANG)
-    place(left.current, clamp(x - aside, -0.88, 0.5), y)
-    place(right.current, clamp(x + aside, -0.5, 0.88), y)
+    const rise = high / far / tall
+    const above = clamp(y + rise + 0.2, 0, 0.62)
+    const under = clamp(y - rise - 0.24, -0.52, -0.1)
+    // Between the plates also where the menu pushes sign and plates over each other.
+    const beside = clamp(y, under + 0.16, above - 0.16)
+    place(left.current, clamp(x - aside, Math.max(-0.88, edge + (medal * 2.2) / lens.aspect), 0.5), beside)
+    place(right.current, clamp(x + aside, -0.5, 0.88), beside)
     ;[[left.current, Q, -1], [right.current, E, 1]].forEach((row, i) => {
-      const [at, medal, way] = row as [THREE.Group | null, typeof Q, number]
+      const [at, sign, way] = row as [THREE.Group | null, typeof Q, number]
       if (!at) return
       const pressed = hand.turning === way
       const glow = lit.current[i] = THREE.MathUtils.damp(lit.current[i], pressed ? 1 : 0, 14, dt)
       const pop = 1 - Math.pow(1 - Math.min(1, age.current / 0.22), 3)
-      at.scale.setScalar(size * tall * HANG * pop * (1 + 0.14 * glow))
+      at.scale.setScalar(medal * tall * HANG * pop * (1 + 0.14 * glow))
       at.visible = hand.turns
-      medal.metal.color.setScalar(0.62 + 0.3 * glow)
-      medal.arrowMetal.color.setScalar(0.62 + 0.75 * glow)
+      sign.metal.color.setScalar(0.62 + 0.3 * glow)
+      sign.arrowMetal.color.setScalar(0.62 + 0.75 * glow)
       const arrow = at.children[at.children.length - 1].children[0]
       if (pressed) arrow.rotation.y += way * dt * (1 + 5 * glow)
       else arrow.rotation.y = THREE.MathUtils.damp(Math.atan2(Math.sin(arrow.rotation.y), Math.cos(arrow.rotation.y)), Math.sin(age.current * 2) * 0.1, 10, dt)
     })
-    const rise = high / far / tall
-    const above = clamp(y + rise + 0.2, 0, 0.62)
-    const under = clamp(y - rise - 0.24, -0.52, -0.1)
-    ;[above + 0.115, above, under, under - 0.115].forEach((py, i) => place(plateRefs.current[i], clamp(x, -0.55, 0.55), py))
+    ;[above + 0.115, above, under, under - 0.115].forEach((py, i) => {
+      if (!plates[i]) return
+      const half = (plates[i].aspect * PLATE_HIGH) / 2 / broad / HANG
+      place(plateRefs.current[i], clamp(x, Math.min(0.55, Math.max(-0.55, edge + half)), 0.55), py)
+    })
   })
 
-  const plateHigh = 0.1
   return (
     <>
       <mesh geometry={beamShapeOnce()} material={beam} frustumCulled={false} raycast={noRays} userData={unseen} renderOrder={5} dispose={null} />
@@ -270,7 +293,7 @@ function Held({ hand, style, hints, aimRay, endRef }: { hand: Hand; style: MenuS
           </group>
         ))}
         {plates.map((plate, i) => (
-          <mesh key={i} ref={mesh => { plateRefs.current[i] = mesh }} geometry={sheet()} material={plate.material} scale={[plateHigh * plate.aspect * 1.5, plateHigh * 1.5, 1]} position={[0, 0, -HANG]} frustumCulled={false} raycast={noRays} renderOrder={1e6 + 3} dispose={null} />
+          <mesh key={i} ref={mesh => { plateRefs.current[i] = mesh }} geometry={sheet()} material={plate.material} scale={[PLATE_HIGH * plate.aspect * 1.5, PLATE_HIGH * 1.5, 1]} position={[0, 0, -HANG]} frustumCulled={false} raycast={noRays} renderOrder={1e6 + 3} dispose={null} />
         ))}
       </group>
     </>

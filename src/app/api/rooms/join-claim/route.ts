@@ -32,7 +32,9 @@ export async function GET(request: Request) {
     where: { id: worldId },
     select: { id: true, userId: true, visibility: true, pvpEnabled: true },
   })
-  if (!world) return NextResponse.json({ error: 'World not found' }, { status: 404 })
+  // The code only where there is no such world at all: a page still standing in it is told and sent on. A world made
+  // private answers 404 below without it.
+  if (!world) return NextResponse.json({ error: 'World not found', code: 'world_not_found' }, { status: 404 })
 
   const admin = isOasisAdmin(request)
   const ctx: WorldAccessContext = {

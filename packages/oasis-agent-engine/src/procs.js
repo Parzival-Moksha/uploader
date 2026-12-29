@@ -25,6 +25,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { UTF8_OUT, askPowerShell } from './powershell.js';
 
 export const GIT_HELPER = /\\Git\\(usr\\)?bin\\/i;
 const KEEP_ROOTS = /^(claude\.exe|WindowsTerminal\.exe|explorer\.exe|Code\.exe|Cursor\.exe|OpenConsole\.exe)$/i;
@@ -264,7 +265,8 @@ export function runawaysFrom(history, { now, windowMs = RUNAWAY_WINDOW_MS, cores
   return out;
 }
 
-const PS_LIST = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,@{n='Created';e={$_.CreationDate.ToUniversalTime().ToString('o')}},@{n='Cpu';e={[int64](($_.KernelModeTime+$_.UserModeTime)/10000)}},@{n='Cmd';e={ if ($_.CommandLine) { $_.CommandLine.Substring(0,[Math]::Min(160,$_.CommandLine.Length)) } }} | ConvertTo-Json -Compress";
+// -ErrorAction Stop: a list that breaks off halfway is no list. A parent missing from it would read as gone.
+export const PS_LIST = "Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,@{n='Created';e={$_.CreationDate.ToUniversalTime().ToString('o')}},@{n='Cpu';e={[int64](($_.KernelModeTime+$_.UserModeTime)/10000)}},@{n='Cmd';e={ if ($_.CommandLine) { $_.CommandLine.Substring(0,[Math]::Min(160,$_.CommandLine.Length)) } }} | ConvertTo-Json -Compress";
 
 /**
  * The note an agent gets about a process under it that held a core too long (index.js onRunaway). The taskkill line only
@@ -277,16 +279,10 @@ export function processNote({ name, pid, cmd = '', pct, span, canStop = true }) 
 }
 
 /** One list now (a short-lived PowerShell): for the checks right before stopping anything. */
-export function listOnce() {
-  return new Promise((resolve) => {
-    if (process.platform !== 'win32') return resolve(null);
-    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PS_LIST], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    let out = '';
-    ps.stdout.on('data', (d) => { out += d; });
-    const timer = setTimeout(() => { try { ps.kill(); } catch { /* gone */ } }, 30_000);
-    ps.on('close', () => { clearTimeout(timer); resolve(parseList(out)); });
-    ps.on('error', () => { clearTimeout(timer); resolve(null); });
-  });
+export async function listOnce(ask = askPowerShell) {
+  if (process.platform !== 'win32') return null;
+  const { code, out } = await ask(PS_LIST);
+  return code === 0 ? parseList(out) : null;
 }
 
 /** Stop these processes, each only if a fresh list still shows it with the same pid and start time. -> the stopped. */
@@ -416,9 +412,10 @@ export class ProcWatch {
 
   start() {
     if (process.platform !== 'win32' || this.ps || this.stopped) return;
-    const loop = `while ($true) { $j = ${PS_LIST}; [Console]::Out.WriteLine($j); [Console]::Out.Flush(); Start-Sleep -Milliseconds ${SAMPLE_EVERY_MS} }`;
+    const loop = `${UTF8_OUT}while ($true) { $j = ${PS_LIST}; [Console]::Out.WriteLine($j); [Console]::Out.Flush(); Start-Sleep -Milliseconds ${SAMPLE_EVERY_MS} }`;
     const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', loop], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     this.ps = ps;
+    ps.stdout.setEncoding('utf8'); // keeps a sign that lies across two pieces whole
     ps.stdout.on('data', (d) => {
       this.buf += d;
       let i;

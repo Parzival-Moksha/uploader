@@ -284,7 +284,7 @@ export const OASIS_MCP_TOOL_SPECS = [
   },
   {
     name: 'create_spatial_web_object',
-    description: 'Create a 3D website primitive in the world: button, toggle, slider, select, multiselect, text panel, or output panel. Use this for voice-built forms, menus, order kiosks, RSVP flows, and "website but not a website" interfaces.',
+    description: 'Create a 3D website primitive in the world: button, toggle, slider, select, multiselect, text panel, or output panel. Use this for voice-built forms, menus, order kiosks, RSVP flows, and "website but not a website" interfaces. A gift or souvenir: type button, actionType gift, targetObjectId = the id of a small crafted scene in this world (at most 200 pieces and 3.2 m); whoever presses it gets a copy in their hands and the original stays.',
     inputSchema: z.object({
       worldId: z.string().optional(),
       id: z.string().optional().describe("Its id: an object of this world with the same id is replaced by this one (e.g. one 'Upload text' panel per job, id studio-result-text). Without it, a new id."),
@@ -356,6 +356,7 @@ export const OASIS_MCP_TOOL_SPECS = [
       frame: z.string().optional(),
       frameThickness: zNumberish.optional(),
       renderMode: z.enum(['hybrid-snapdom', 'hybrid-foreign-object', 'live-html']).optional(),
+      shinesByItself: z.boolean().optional().describe('A placed picture only: true keeps it bright in a dim world, false lets the world\'s light fall on it again.'),
     }).passthrough(),
     injectWorldId: true,
     injectActorAgentType: true,
@@ -490,6 +491,7 @@ export const OASIS_MCP_TOOL_SPECS = [
       color: z.string().optional(),
       intensity: zNumberish.optional(),
       visible: z.boolean().optional(),
+      label: z.string().optional(),
     }).passthrough(),
     injectWorldId: true,
     injectActorAgentType: true,
@@ -791,6 +793,7 @@ export const OASIS_MCP_TOOL_SPECS = [
       scale: zNumberish.optional(),
       frameStyle: z.string().optional(),
       frameThickness: zNumberish.optional(),
+      shinesByItself: z.boolean().optional().describe('Image only. The picture shines by itself and stays bright in a dim world (default false).'),
       audioVolume: zNumberish.optional(),
       audioMaxDistance: zNumberish.optional(),
       audioLoop: z.boolean().optional().describe('Audio only. Loop forever (default true).'),

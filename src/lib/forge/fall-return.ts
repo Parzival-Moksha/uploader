@@ -81,6 +81,8 @@ interface Step extends ReturnContext {
   ground: number
   terrainY: number
   waiting: boolean
+  /** The walker came on foot over the open base (ground-guard.ts): it holds them still. */
+  openFloor?: boolean
 }
 
 // In a world with no base, neither the flat default height map nor its buried
@@ -229,7 +231,9 @@ export class FallReturn {
 
     // Reuse WalkArrival's answer on model floors. Only its terrain fallback
     // can disguise a gap, including an actual platform level with y = 0.
-    const supported = ground !== s.terrainY || terrainHere(s, x, z, s.terrainY) ||
+    // Except for who walked over that fallback: off a doorstep back onto it is no fall.
+    const carried = s.openFloor === true && ground === s.terrainY && body.y > s.terrainY - STEP
+    const supported = carried || ground !== s.terrainY || terrainHere(s, x, z, s.terrainY) ||
       floorAt(s.solids, x, z, body.y) !== null
     if (supported && body.vy === 0 && Math.abs(body.y - ground) <= STEP) {
       this.remember(s)

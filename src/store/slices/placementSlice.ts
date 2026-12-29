@@ -25,6 +25,8 @@ export interface PlacementSlice {
     defaultScale: number,
     position: [number, number, number],
     audioUrl?: string,
+    /** Placed from outside the placement ghost (a sound dropped on the page): a pending placement is left as it is. */
+    keepPending?: boolean,
   ) => string
   placeImageAt: (
     name: string,
@@ -36,6 +38,8 @@ export interface PlacementSlice {
     imagePlacement?: PlacementPending['imagePlacement'],
     /** Placed from outside the placement ghost (VR shelf, page drop): a placement the visitor has pending is left as it is. */
     keepPending?: boolean,
+    /** The picture shines by itself (a pasted copy of one that does). */
+    selfLit?: boolean,
   ) => void
   placeVideoAt: (
     name: string,
@@ -162,7 +166,7 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
       try { require('../../lib/input-manager').useInputManager.getState().returnToPrevious() } catch {}
     },
 
-    placeCatalogAssetAt: (catalogId, name, path, defaultScale, position, audioUrl) => {
+    placeCatalogAssetAt: (catalogId, name, path, defaultScale, position, audioUrl, keepPending) => {
       let placedId = ''
       let placedPlacement: CatalogPlacement | null = null
       withUndo(`Place ${name}`, '\uD83D\uDCE6', () => {
@@ -179,7 +183,7 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
         placedPlacement = placement
         set(state => ({
           placedCatalogAssets: [...state.placedCatalogAssets, placement],
-          placementPending: null,
+          ...(keepPending ? {} : { placementPending: null }),
         } as Partial<TState>))
       })
       if (placedPlacement) {
@@ -187,14 +191,14 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
         // A sound placed on one of the five loudspeakers: the next sound gets the next one (a ghost alone never moves it).
         if (audioUrl) poolSpeakerPlaced(path)
       }
-      exitPlacementIfActive()
+      if (!keepPending) exitPlacementIfActive()
       get().spawnPlacementVfx(position)
       scheduleSave()
       awardXp('PLACE_CATALOG_OBJECT', get().activeWorldId)
       return placedId
     },
 
-    placeImageAt: (name, imageUrl, position, frameStyle, frameThickness, mediaOpacity, imagePlacement, keepPending) => {
+    placeImageAt: (name, imageUrl, position, frameStyle, frameThickness, mediaOpacity, imagePlacement, keepPending, selfLit) => {
       let placedPlacement: CatalogPlacement | null = null
       withUndo(`Place ${name}`, '\uD83D\uDDBC\uFE0F', () => {
         const id = `image-${now()}`
@@ -210,6 +214,7 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
           ...(frameStyle && { imageFrameStyle: frameStyle }),
           ...(frameThickness !== undefined && { imageFrameThickness: frameThickness }),
           ...(mediaOpacity !== undefined && { mediaOpacity }),
+          ...(selfLit && { imageSelfLit: true }),
         }
         placedPlacement = placement
         set(state => ({

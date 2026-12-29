@@ -11,6 +11,7 @@ import { useFrame, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { keyShort, controlCode } from '@/lib/controls/keybindings'
+import { LettersNet, PlainLetters } from './LettersNet'
 
 const FONT = '/fonts/helvetiker_regular.typeface.json'
 const GOLD = '#f2c35b'
@@ -20,6 +21,7 @@ const MIDNIGHT = '#070b1a'
 function Label({ children, position, size, color, bold = false }: { children: string; position: [number, number, number]; size: number; color: string; bold?: boolean }) {
   return (
     <group position={position}>
+      <LettersNet font={FONT} plain={<PlainLetters text={children} size={size} color={color} />}>
       <Center>
         <Text3D font={FONT} size={size} height={size * (bold ? 0.3 : 0.14)} bevelEnabled={false} curveSegments={2}>
           {children}
@@ -27,6 +29,7 @@ function Label({ children, position, size, color, bold = false }: { children: st
           <meshBasicMaterial attach="material-1" color={color} toneMapped={false} />
         </Text3D>
       </Center>
+      </LettersNet>
     </group>
   )
 }

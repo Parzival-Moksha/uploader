@@ -8,7 +8,8 @@
 // desktop, under the old quest button's place; top centre and slim on a phone. The chain is Battlemage's
 // (lib/first-quests/state.ts); this only draws it. The words: lib/first-quests/copy.ts.
 
-import { KitPanel, KitTileButton } from '@/components/ui-kit'
+import { KitChip, KitPanel, KitTileButton } from '@/components/ui-kit'
+import { keptWorld } from '@/lib/keep/keep-it'
 import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { SettingsContext } from '@/components/scene-lib'
 import { isFreeMouseMode } from '@/lib/camera-modes'
@@ -147,6 +148,7 @@ function StepChips({ done, popped, touch, freeMouse, paid, ctx }: { done: readon
         })}
       </div>
       <div className="relative mt-1 flex items-center gap-1.5">
+        <span className="shrink-0 text-[10px] font-bold">{TRACKER_WORDS.practice}</span>
         <div className="relative h-[5px] flex-1 overflow-hidden rounded-full bg-white/10">
           <div className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${(count / steps.length) * 100}%`, background: `linear-gradient(90deg, ${GOLD}, ${GREEN})`, boxShadow: `0 0 8px ${GREEN}88`, transition: 'width 400ms cubic-bezier(.2,.9,.3,1.2)' }} />
         </div>
@@ -290,12 +292,16 @@ export function QuestTracker() {
   // Quest 6 words what is on screen: the Agents list open (an empty village opens it by itself) or closed.
   const agentsList = useSyncExternalStore(subscribeAgentsListState, getAgentsListState, getAgentsListState)
   const touch = useIsMobileOasis()
+  // Leave the personal door visible for visitors who already kept a world.
+  const [folded, setFolded] = useState(() => Boolean(keptWorld()))
   // Jump and Dash as they work now: the keys that really do them (an extra key when the main was cleared, none at
   // all = null; `codes` above re-renders on a rebinding), and whether the walking body is what moves (Merge Kid, 14 Dec).
   const walking = useInputManager(s => s.inputState === 'third-person')
   const stepCtx: StepContext = { jumpKey: stepKeyName(controlCodes('jump'), keyShort), dashKey: stepKeyName(controlCodes('run'), keyShort), walking }
   // The free-mouse view (the default soon): the walking and casting quests say to hold the right button and point.
   const freeMouse = isFreeMouseMode(useContext(SettingsContext).settings.controlMode)
+  // What waits to be put down, by name: the placing quest then says only the last step.
+  const holding = useOasisStore(s => s.placementPending?.name ?? null)
   // The quest just finished: shown with its tick for a moment before the next.
   const [justDone, setJustDone] = useState<QuestId | null>(null)
   const lastCurrent = useRef<QuestId | null>(state.current)
@@ -446,6 +452,13 @@ export function QuestTracker() {
     // count (Merge Kid, 13 Dec).
     const stepsLeft = popped !== null || paidPop !== null || basicStepsFor(touch).some(step => !state.basics.includes(step))
     const closingSpotlit = stepsLeft ? spotlitStep(state.basics, touch, stepCtx) : null
+    if (touch && folded) {
+      return (
+        <div className={`${frame} !w-auto`} data-first-quests="closing" data-folded="">
+          <KitChip className="pointer-events-auto" style={{ minHeight: 34 }} onClick={() => setFolded(false)}>{CLOSING.title}</KitChip>
+        </div>
+      )
+    }
     return (
       <div className={`${frame} !w-[350px] max-[700px]:!w-auto`} data-first-quests="closing" role="status">
         <style>{KQ_CSS}</style>
@@ -473,13 +486,15 @@ export function QuestTracker() {
   }
 
   if (!state.active || !shown) return null
-  const copy = questCopy(shown, state.runtime, touch, install, agentsList, state.elsewhere ? (state.home?.name || 'the world you started in') : null, freeMouse)
+  const copy = questCopy(shown, state.runtime, touch, install, agentsList, state.elsewhere ? (state.home?.name || 'the world you started in') : null, freeMouse, holding)
   const index = state.path.indexOf(shown)
   const total = state.path.length
   const done = justDone !== null
   // The control chips: under walk-to-light, and under any later quest while one is still open (Merge Kid, 13 Dec: one
   // who reached the light first can still earn look and pinch), or while the last one's pop still plays.
-  const stepsOpen = shown === 'walk-to-light' || popped !== null || paidPop !== null || basicStepsFor(touch).some(step => !state.basics.includes(step))
+  // Keep the preview visible while aiming. The movement tips return on Cancel, with progress intact.
+  const aiming = touch && shown === 'place-thing' && Boolean(holding)
+  const stepsOpen = !aiming && (shown === 'walk-to-light' || popped !== null || paidPop !== null || basicStepsFor(touch).some(step => !state.basics.includes(step)))
   const spotlit = stepsOpen ? spotlitStep(state.basics, touch, stepCtx) : null
 
   return (
@@ -500,7 +515,9 @@ export function QuestTracker() {
         </div>
         <div className="mt-0.5 flex items-center gap-1.5 text-[13.5px] font-black leading-tight max-[700px]:text-[11.5px]">
           {done && <span aria-hidden className="relative text-[15px]" style={{ color: GREEN }}>✓<RayPop color={GREEN} size={96} /></span>}
-          <span style={done ? { color: GREEN } : undefined}>{done ? `${copy.title}: ${TRACKER_WORDS.done}` : copy.title}</span>
+          <span style={done ? { color: GREEN } : undefined}>
+            {done ? `${copy.title}: ${TRACKER_WORDS.done}` : TRACKER_WORDS.activeTitle(shown, copy.title, state)}
+          </span>
         </div>
         {!done && (
           <div className="mt-1 text-[11.5px] text-white/82 max-[700px]:text-[10px]">

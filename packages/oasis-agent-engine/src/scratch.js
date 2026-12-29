@@ -19,6 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { askPowerShell } from './powershell.js';
 
 export const SCRATCH_ROOT = process.env.OASIS_SCRATCH_ROOT || 'C:/oasis-scratch';
 export const SCRATCH_MAX_AGE_MS = Number(process.env.OASIS_SCRATCH_MAX_AGE_MS || 24 * 3_600_000);
@@ -149,24 +150,19 @@ export function sweepable(folders, procs, { now = Date.now(), maxAgeMs = SCRATCH
   });
 }
 
-/** The processes whose program or command line mentions the scratch root (Windows; elsewhere none can be known: []). */
-export function processesInScratch(root = SCRATCH_ROOT) {
-  return new Promise((resolve) => {
-    if (process.platform !== 'win32') return resolve(null);
-    const leaf = path.basename(norm(root)).replace(/'/g, "''");
-    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${leaf}*' -or $_.ExecutablePath -like '*${leaf}*' } | Select-Object @{n='path';e={$_.ExecutablePath}},@{n='cmd';e={$_.CommandLine}} | ConvertTo-Json -Compress`],
-    { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    let out = '';
-    ps.stdout.on('data', (d) => { out += d; });
-    const timer = setTimeout(() => { try { ps.kill(); } catch { /* gone */ } }, 30_000);
-    ps.on('close', (code) => {
-      clearTimeout(timer);
-      if (code !== 0) return resolve(null);
-      try { const j = out.trim() ? JSON.parse(out) : []; resolve((Array.isArray(j) ? j : [j]).map((p) => ({ path: p.path || '', cmd: p.cmd || '' }))); } catch { resolve(null); }
-    });
-    ps.on('error', () => resolve(null));
-  });
+/**
+ * The processes whose program or command line mentions the scratch root. null when it cannot say: not Windows, a failed
+ * list, or an empty answer (this question names the root itself, so a real list always holds at least the asker).
+ */
+export async function processesInScratch(root = SCRATCH_ROOT) {
+  if (process.platform !== 'win32') return null;
+  const leaf = path.basename(norm(root)).replace(/'/g, "''");
+  const { code, out } = await askPowerShell(`Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.CommandLine -like '*${leaf}*' -or $_.ExecutablePath -like '*${leaf}*' } | Select-Object @{n='path';e={$_.ExecutablePath}},@{n='cmd';e={$_.CommandLine}} | ConvertTo-Json -Compress`);
+  if (code !== 0) return null;
+  try {
+    const list = [JSON.parse(out)].flat();
+    return list.map((p) => ({ path: p.path || '', cmd: p.cmd || '' }));
+  } catch { return null; }
 }
 
 /** Free space where `dir` lives, in GB, or null. */
@@ -184,7 +180,7 @@ export function diskView(gb) {
 }
 
 export class ScratchKeeper {
-  /** @param {{ log?: Function, say?: (line: string) => void, notify?: (agentFolder: string, line: string) => void, root?: string, prune?: () => Promise<void> }} o */
+  /** @param {{ log?: Function, say?: (line: string) => void, notify?: (agentFolder: string, line: string) => void, root?: string, prune?: () => Promise<void>, guardHome?: boolean, processes?: (root: string) => Promise<Array<{ path: string, cmd: string }> | null> }} o */
   constructor(o = {}) {
     this.log = o.log || (() => {});
     this.say = o.say || (() => {});
@@ -193,6 +189,8 @@ export class ScratchKeeper {
     this.root = o.root || SCRATCH_ROOT;
     this.prune = o.prune || (() => runPnpmPrune(this.log));
     this.guardHome = o.guardHome !== false;
+    /** (root) => the processes that name it, or null when nobody can say. */
+    this.processes = o.processes || processesInScratch;
     /** Why the sweep is off (the root is not recognised), or null: known from the start, for /health. */
     this.off = rootProblem(this.root, { guardHome: this.guardHome });
     this.lastSweep = null;
@@ -213,7 +211,7 @@ export class ScratchKeeper {
     this.off = null;
     const folders = scratchFolders(this.root);
     if (!folders.length) { this.lastSweep = { at: now, removed: [] }; return []; }
-    const procs = await processesInScratch(this.root);
+    const procs = await this.processes(this.root);
     // Not knowing which processes run is not "none": nothing goes then.
     if (procs === null) { this.lastSweep = { at: now, removed: [], note: 'process list not available: nothing removed' }; return []; }
     // Moved aside, not deleted: <root>/.swept/<UTC day>/<agent>__<name> (a rename on the same disk: links and junctions

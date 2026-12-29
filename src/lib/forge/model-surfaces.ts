@@ -3,7 +3,7 @@ import type { MeshBVH } from 'three-mesh-bvh'
 import { STEP, HEAD, type ModelSurfaces } from './solids'
 
 const EPS = 1e-5
-type Instance = { tree: MeshBVH; world: THREE.Matrix4; inverse: THREE.Matrix4; bounds: THREE.Box3 }
+type Instance = { id?: string; tree: MeshBVH; world: THREE.Matrix4; inverse: THREE.Matrix4; bounds: THREE.Box3 }
 
 // Clip the triangle to the player's vertical span before measuring horizontal
 // clearance. This leaves an arch open, even under a pitched or scaled model.
@@ -42,12 +42,55 @@ const FLAT_TOP_MIN_NY = 0.97
 const STEEP_SIDE_MAX_NY = 0.12
 export class WalkSurfaces implements ModelSurfaces {
   private models: Instance[] = []
+  private cameraModels?: Instance[]
 
-  add(tree: MeshBVH, matrix: THREE.Matrix4) {
+  add(tree: MeshBVH, matrix: THREE.Matrix4, id?: string) {
     if (!matrix.determinant()) return
     const world = matrix.clone(), inverse = matrix.clone().invert()
     const bounds = tree.getBoundingBox(new THREE.Box3()).applyMatrix4(world)
-    this.models.push({ tree, world, inverse, bounds })
+    this.models.push({ tree, world, inverse, bounds, id })
+  }
+
+  /** Camera-only copy during a drag. Keep the walking snapshot and the tree intact. */
+  moveCameraModel(id: string, matrix: THREE.Matrix4) {
+    this.cameraModels ??= this.models.slice()
+    const models = this.cameraModels
+    const i = models.findIndex(m => m.id === id)
+    if (i < 0) return
+    const { tree } = models[i]
+    const bounds = tree.getBoundingBox(new THREE.Box3()).applyMatrix4(matrix)
+    models[i] = { id, tree, bounds, world: matrix.clone(), inverse: matrix.clone().invert() }
+  }
+
+  /** Reuse the walking tree, from the player out. Double-sided even inside a shell.
+   * Return the fraction in world space so non-uniformly scaled placements still agree. */
+  cameraContact(from: THREE.Vector3, to: THREE.Vector3, skip?: ReadonlySet<string>): number {
+    if (from.equals(to)) return Infinity
+    let best = Infinity
+    region.min.copy(from).min(to)
+    region.max.copy(from).max(to)
+    for (const { id, bounds, inverse, tree } of this.cameraModels ?? this.models) {
+      if (!region.intersectsBox(bounds)) continue
+      if (id && skip?.has(id)) continue
+      ray.origin.copy(from).applyMatrix4(inverse)
+      ray.direction.copy(to).applyMatrix4(inverse).sub(ray.origin)
+      const length = ray.direction.length()
+      if (!(length > 0)) continue
+      ray.direction.normalize()
+      const contact = tree.raycastFirst(ray, THREE.DoubleSide, 0, length)
+      if (!contact) continue
+      const walkOnly = tree.geometry.getAttribute('walkOnly')
+      if (!walkOnly || !contact.face || !walkOnly.getX(contact.face.a)) {
+        best = Math.min(best, contact.distance / length)
+      } else {
+        // A solid pane can share its tree with an opaque frame or a wall
+        // behind it. Only pay for the extra hits when the first is glass.
+        for (const h of tree.raycast(ray, THREE.DoubleSide, 0, length)) {
+          if (h.face && !walkOnly.getX(h.face.a)) best = Math.min(best, h.distance / length)
+        }
+      }
+    }
+    return best
   }
 
   floor(x: number, z: number, limit: number, above = false) {

@@ -4,9 +4,9 @@
 // Mounted inside the R3F <Canvas> when the village profile is on. Nothing here is saved to the
 // world: the roster comes from the agent engine, positions from village-layout.ts.
 
-import { Component, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { storedChoicesKey } from '../../lib/village/village-identity-client'
-import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
+import { useFrame, useThree, type RootState, type ThreeEvent } from '@react-three/fiber'
 import { Html } from '@react-three/drei'
 import { HtmlInScene } from '../forge/HtmlInScene'
 import * as THREE from 'three'
@@ -33,7 +33,7 @@ import {
   useVillageSolids,
   type OccupiedSpot,
 } from '../../lib/village/agent-solids'
-import { AGENT_AVATAR_CATALOG } from '../../lib/agent-avatar-catalog'
+import { MENU_RAIL_PX, lensMoved, talkView } from '../../lib/village/talk-view'
 import {
   STATION,
   assignVillageAvatars,
@@ -42,7 +42,7 @@ import {
   BOTTOM_LEFT_HUD_PX,
   DESK_WINDOW_TILT,
   DESK_WINDOW_WORLD,
-  computeFocusPose,
+  type FocusPose,
   faceScreenLayout,
   deskWindowDistanceFactor,
   screenScaleOf,
@@ -57,9 +57,15 @@ import {
 } from '../../lib/village/village-layout'
 import { getVillageMemory, getVillageMemoryVersion, saveVillageMemory, subscribeVillageMemory } from '../../lib/village/village-memory'
 import { VRMCatalogRenderer } from '../forge/WorldObjects'
+import { bodyTurns, type BodySpot } from '../../lib/village/body-turns'
+import { refreshVrmView, vrmViewOf } from '../../lib/forge/vrm-update-budget'
+import { BodyLoadBoundary } from './BodyLoadBoundary'
+import { VILLAGE_GROUP } from '../../lib/forge/opening-view'
+import { useWorldWalkable } from '../../lib/ui-kit/image-pool'
 import { useIsMobileOasis } from '../forge/MobileOasisControls'
 import { attentionRank, comesToOwner, effectiveStatus, finishedQuietly, hasOpenDecision } from '../../store/slices/agentEngineSlice'
 import { AgentSessionView, SessionWindowHeader } from './AgentSessionView'
+import { AgentUnbuiltNote } from './AgentUnbuiltNote'
 import { VillageComposer } from './VillageComposer'
 import { GAME_HUD_TEXT, GameKeycap } from '../forge/GameKeycap'
 import { VillageCorpseDrop, VillageHpBar, useVillageCombatPose } from './VillageCombatHud'
@@ -84,13 +90,15 @@ import {
   setVillageAvatars,
   type VillageStationPlacement,
 } from './village-actions'
-import { summonGuide } from './summon-guide'
+import { summonGuideOrShowHow } from './summon-guide'
 import { PlazaSign3D } from './PlazaSign3D'
+import { getFirstQuests } from '../../lib/first-quests/state'
+import { startFreePlay } from '../../lib/first-quests/free-play'
 import { STUDIO_IDS } from '../../lib/studio/studio-ids'
 import { GUIDE_INVITE_LINE } from '../../lib/village/guide'
 import { showNotice } from '../forge/GlobalNotice'
-import { START_PACKAGED } from '../../lib/connection-watch'
-import { VILLAGE_OBSERVED_COLOR, agentDisplayName, statusColor, villageAgentLook } from './village-status'
+import { openedOnAnotherDevice, OTHER_DEVICE_LINE, OTHER_DEVICE_TITLE, START_PACKAGED } from '../../lib/connection-watch'
+import { VILLAGE_OBSERVED_COLOR, agentDisplayName, canTalkTo, statusColor, villageAgentLook } from './village-status'
 import { VillageSubagentMinis } from './VillageSubagentMinis'
 import { VillageShow } from './VillageShow'
 import { VillageEyes } from './VillageEyes'
@@ -98,7 +106,11 @@ import { VillagePresence } from './VillagePresence'
 import { AcademyLevelTag, AcademyVillageBody, useAcademyStone, useAcademyTrainee } from './VillageAcademyTrainee'
 import { VillageVoice } from './VillageVoice'
 import { VillageTag, VillageTagDriver, deskScreenHeight, useVillageTagReach, villageTagReach } from './VillageTags'
+import { villageBodyPool } from './village-body-heights'
 import { VillageLeaveEffect } from './VillageLeaveEffect'
+import { ClearView, useInTheWay } from './ClearView'
+import { useVillageArriving } from './summon-cast'
+import { bodiesInTheWay, getInTheWay, OWN_BODY, setInTheWay } from '@/lib/village/clear-view'
 import { SummonCastCircles } from './SummonCastCircles'
 import { ThreadFontScale, useAgentPanelTab } from './AgentPanelTabs'
 import { AgentMissionsPage } from './AgentMissionsPage'
@@ -127,14 +139,20 @@ import { spotInFront } from '../../lib/village/summon-defaults'
 import { isFollowerArrived } from '../../lib/village/voice-autoplay'
 import { isVillageAgentHere, resolveOnlineAgentsForWorld, useVillageWorldsVersion } from './village-worlds'
 import { formatStayedHomeLine, onlineVillageWorldId } from '../../lib/village/online-agents'
-import { readableAccent, tagMarker } from '../../lib/village/village-tags'
+import { readableAccent, tagMarker, tagText } from '../../lib/village/village-tags'
+import { greetOnArrival } from '../../lib/village/home-greeting'
 import { getAgentAccent, getPanelLookVersion, subscribePanelLook } from '../../lib/village/panel-look'
 import { getVillageCombatVersion, getVillageVitals, subscribeVillageCombat } from '../../lib/village/village-combat'
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { getOnlineVisitArrivalPose, getPlayerAvatarPose, subscribeOnlineVisitArrival, subscribePlayerAvatarTeleport } from '../../lib/player-avatar-runtime'
-import { getTrackedOwnerStand, ownerStand } from '../../lib/village/owner-stand'
-import { BODY_GAP, chooseVisitPlace, crowdStep, deckNeighbors, deckVisitTarget, FollowFormation, holdLanding, sharesFloor, stepFormation } from '../../lib/village/follow-formation'
-import { FOLLOW, SPACE, createFollowState, pickVisitSpot, stepApart, stepFollow, stepStage, stepVisit, type FollowState, type FollowTarget, type VisitSpot } from '../../lib/village/village-follow'
+import { getTrackedOwnerStand, ownerStand, ownerWalks } from '../../lib/village/owner-stand'
+import { chooseLanding, createBlockedWalk, landingHints, noteBlocked, resetBlockedWalk, stepRound, unseen, walksTo } from '../../lib/village/follow-blocked'
+import { BODY_GAP, chooseVisitPlace, crowdStep, deckNeighbors, deckVisitTarget, FollowFormation, holdLanding, sharesFloor, SQUEEZE_GAP, stepFormation } from '../../lib/village/follow-formation'
+import { setAgentHeading } from '../../lib/village/agent-gaze'
+import { createStepWeight, resetStepWeight, stepWeight } from '../../lib/village/step-weight'
+import { FOLLOW, SPACE, createFollowState, landFollower, pickVisitSpot, resetFollower, stepApart, stepFollow, stepStage, stepVisit, type FollowState, type FollowTarget, type VisitSpot } from '../../lib/village/village-follow'
+import { ICE_CHILL_SPEED } from '../../lib/forge/move-speeds'
+import { endIceChill, iceChillActive } from '../../lib/forge/ice-chill'
 import { COUNCIL } from '../../lib/village/village-council'
 import { getCouncilGoal, getCouncilVersion, getStageCast, isCouncilMember, isCouncilOn, reportCouncilSettled, subscribeCouncil } from './village-council'
 import { clickVillageAgent, expireSentGoal, getSentGoal, getSentGoalSeq, noteSentArrived, subscribeAgentSelection } from '@/lib/village/agent-selection'
@@ -147,6 +165,7 @@ import {
   measureVillageFace,
   otherVillageAwaySpots,
   registerVillageHead,
+  isVillageArrived,
   setVillageArrived,
   setVillageAwaySpot,
   setVillageVisitLine,
@@ -173,6 +192,7 @@ import { useKitStyle } from '@/components/ui-kit'
 import { WORLD_Z_RANGE, layerZ, useLayer } from '@/lib/ui-kit/layers'
 import { isAcpRuntime, RUNTIME_LABEL } from '../../lib/agent-engine-types'
 import { useOasisVR } from '../../lib/vr-state'
+import { registerVrBody } from '../../lib/vr-perf'
 
 /** An agent's desk window and its F-view screen drawn in the scene (HtmlInScene) where the browser can; false keeps drei's overlay. */
 export const DESK_WINDOW_IN_SCENE = true
@@ -185,14 +205,6 @@ const OVERLAY_Z: [number, number] = WORLD_Z_RANGE
  * Phone desk windows and the plaza sign sit above the mobile controls and below the rail.
  */
 const OVERLAY_Z_MOBILE: [number, number] = [layerZ('hud', 16), layerZ('hud', 11)]
-
-/** Humanoid bodies that read well at a desk; the rest of the gallery is the fallback pool. */
-const PREFERRED_BODIES = [
-  'Orion', 'Anna', 'Bruno', 'David', 'Eugenia', 'Amazonas', 'CosmicBot', 'Cyberpal', 'EYECleric', 'GoodKnight',
-  'HodlerKing', 'MushroomFairy', 'PitcherDude', 'SportTV', 'UnicornPerson', 'CaptainLobster', 'DreamFighter',
-  'EYEWizard', 'Juanita', 'LadyFawn', 'Mr', 'StitchWitch', 'Witch', 'VIPE_Hero__2723', 'VIPE_Hero__2784',
-  'VIPE_Hero__2799', 'VIPE_Hero__2770', 'CoolAlien', 'CoolGuitar', 'EYE_Diviner', 'King_Mutatio',
-].map(name => `/avatars/gallery/${name}.vrm`)
 
 // The UAL packs' clips that the library doesn't name (ualpro-1-GroundSit_Enter...): listed once, so they load by id.
 freeUalClips()
@@ -249,18 +261,14 @@ function useBodySit(kind: 'ground' | 'chair' | null): { clip: string; once: bool
 }
 
 function useBodyPool(): string[] {
-  return useMemo(() => {
-    const catalog = AGENT_AVATAR_CATALOG.map(entry => entry.path)
-    const preferred = PREFERRED_BODIES.filter(path => catalog.includes(path))
-    return [...preferred, ...catalog.filter(path => !preferred.includes(path))]
-  }, [])
+  return useMemo(villageBodyPool, [])
 }
 
 // ─── station pieces ─────────────────────────────────────────────────────────
 
-function AvatarPlaceholder({ color }: { color: string }) {
+function AvatarPlaceholder({ color, failed = false }: { color: string; failed?: boolean }) {
   return (
-    <group>
+    <group userData={{ oasisBodyFailed: failed }}>
       <mesh position={[0, 0.85, 0]}>
         <capsuleGeometry args={[0.26, 0.9, 6, 14]} />
         <meshStandardMaterial color={color} transparent opacity={0.55} />
@@ -331,7 +339,7 @@ function useStationExtras(agentId: string): boolean {
 }
 
 /** Over the head, in the picture itself: the name in the agent's own colour, its status word, "!" or "?". */
-function StationTag({ agentId, colorKey, avatarKey, keys }: { agentId: string; colorKey: string; avatarKey: string; keys: boolean }) {
+function StationTag({ agentId, colorKey, avatarKey, keys, greeting }: { agentId: string; colorKey: string; avatarKey: string; keys: boolean; greeting?: string }) {
   const info = useLabelInfo(agentId)
   // Codex, Hermes and the other non-Claude runtimes say so on the tag: told apart at a glance whatever body they wear.
   const runtime = useOasisStore(s => s.agentEngine.agents[agentId]?.runtime)
@@ -348,6 +356,7 @@ function StationTag({ agentId, colorKey, avatarKey, keys }: { agentId: string; c
       statusColor={info.readOnly ? VILLAGE_OBSERVED_COLOR : statusColor(info.status)}
       marker={tagMarker(info.status, { decision: info.decision, missions: info.missions, finished: info.finished })}
       avatarKey={avatarKey}
+      greeting={greeting}
       x={STATION.avatar[0]}
       z={STATION.avatar[2]}
       keys={keys}
@@ -433,25 +442,36 @@ function DeskWindow({ agentId, nearby, mode, size: sizeFor }: { agentId: string;
           </ThreadFontScale>
         )}
       </div>
-      {screen && panelTab !== 'mindcraft' && agent.runtime !== 'mazed' && !(panelTab === 'build' && hasBuildView(agent)) && (agent.owned || agent.bridged
+      {screen && panelTab !== 'mindcraft' && agent.runtime !== 'mazed' && !(panelTab === 'build' && hasBuildView(agent)) && (agent.unbuilt
+        ? <AgentUnbuiltNote agent={agent} large />
+        : canTalkTo(agent)
         ? <VillageComposer key={agentId} agentId={agentId} large />
         : <div className="shrink-0 border-t border-white/10 pt-2 text-[12px] opacity-90">One of your Claude Code sessions, as it was last. Press F to go back, then &ldquo;Talk to it here&rdquo; to carry it on.</div>)}
     </div>
   )
 }
 
-/** One VRM that fails to load (404, bad file) shows a placeholder instead of taking the scene down. */
-class VillageBodyBoundary extends Component<{ color: string; children: ReactNode }, { failed: boolean }> {
-  state = { failed: false }
-  static getDerivedStateFromError() {
-    return { failed: true }
-  }
-  componentDidCatch(error: Error) {
-    console.warn(`[village] agent body failed to load: ${error.message}`)
-  }
-  render() {
-    return this.state.failed ? <AvatarPlaceholder color={this.props.color} /> : this.props.children
-  }
+/** Its body comes in when it is its turn (body-turns.ts); until then the Suspense around shows the stand-in. */
+function BodyInTurn({ turn, at, children }: { turn: string; at: React.RefObject<THREE.Object3D>; children: ReactNode }) {
+  const walkable = useWorldWalkable()
+  const getThree = useThree(s => s.get)
+  const wait = walkable ? bodyTurns.wait(turn, () => bodySpot(at.current, getThree())) : null
+  if (wait) throw wait
+  // Runs once the body beside it is there too: a Suspense shows its children together.
+  useEffect(() => { if (walkable) bodyTurns.arrived(turn) }, [turn, walkable])
+  return <>{children}</>
+}
+
+const bodyAt = new THREE.Vector3()
+/** How far from the player this body will stand, and whether the camera looks at that place right now. */
+function bodySpot(body: THREE.Object3D | null, { camera, clock }: Pick<RootState, 'camera' | 'clock'>): BodySpot {
+  const player = getPlayerAvatarPose()?.position
+  if (!body || !player) return { metres: Infinity, seen: false }
+  body.getWorldPosition(bodyAt)
+  const metres = Math.hypot(bodyAt.x - player[0], bodyAt.y - player[1], bodyAt.z - player[2])
+  refreshVrmView(camera, clock.elapsedTime)
+  bodyAt.y += 0.9
+  return { metres, seen: vrmViewOf(bodyAt, 1.2).inView }
 }
 
 const NO_RAYCAST = () => {}
@@ -481,19 +501,22 @@ function landingClearance(agentId: string, mode: FollowState['mode'], owner: Vis
 
 /** How every agent that is away from its desk moves right now (useVillageFollower keeps it). */
 const followStates = new Map<string, FollowState>()
+
 const followerFormation = new FollowFormation()
 
 /**
  * Who an agent that stands has to keep its distance from: everyone else who stands (at a desk or away), and the
  * owner. Not the ones walking: they pass, and whoever stands should not jump aside for a passer-by.
+ * `held`: with the followers that are on their way and only held up right now.
  */
-function standingAvatars(agentId: string, owner: VisitSpot | null, y: number): VisitSpot[] {
+function standingAvatars(agentId: string, owner: VisitSpot | null, y: number, held = true): VisitSpot[] {
   const out: VisitSpot[] = []
   const anchors = getVillageAnchors()
   for (const id in anchors) {
     if (id === agentId || !sharesFloor(y, anchors[id][1])) continue
     const moving = followStates.get(id)
     if (moving && moving.mode !== 'home' && moving.act !== 'stand') continue
+    if (!held && moving?.mode === 'follow' && moving.going) continue
     out.push({ x: anchors[id][0], z: anchors[id][2] })
   }
   if (owner) out.push({ x: owner.x, z: owner.z })
@@ -527,7 +550,7 @@ function homeWindowAt(size: number): [number, number, number] {
  * In a Council (`staged`, village-council.ts) it stands where the scene puts it: its place on the circle, or in front.
  * Cost: one small callback per frame while it is away from its desk, none while it is home.
  */
-function useVillageFollower(agentId: string, placement: VillageStationPlacement, wanted: boolean, visiting: boolean, frozen: boolean, hold: boolean, staged = false, behind = false) {
+function useVillageFollower(agentId: string, placement: VillageStationPlacement, wanted: boolean, visiting: boolean, frozen: boolean, hold: boolean, staged = false) {
   const mover = useRef<THREE.Group>(null)
   const home = useMemo(() => ({ x: placement.anchor[0], z: placement.anchor[2], yaw: placement.rotationY }), [placement])
   const state = useRef<FollowState | null>(null)
@@ -538,9 +561,6 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
   frozenRef.current = frozen
   const holdRef = useRef(hold)
   holdRef.current = hold
-  // Keeping behind him (a video to watch): never to his side or in front (stepFollow).
-  const behindRef = useRef(behind)
-  behindRef.current = behind
   /** Where it stands (following) or is headed (visiting), for the others' choice of spot. One object, changed in place. */
   const spot = useRef({ x: home.x, y: placement.anchor[1], z: home.z })
   const landedAt = useRef<(VisitSpot & { y: number }) | null>(null)
@@ -592,6 +612,12 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
   const stageSeq = useRef(-1)
   const stageSettled = useRef(false)
   const walkingRef = useRef(false)
+  /** How it sets off, turns and brakes (step-weight.ts). */
+  const weight = useRef(createStepWeight())
+  const bodyFrom = useRef({ x: 0, z: 0, yaw: 0 })
+  /** Something stands between it and him (follow-blocked.ts), and whether it is time to put it down beside him. */
+  const blockedWalk = useRef(createBlockedWalk())
+  const landBeside = useRef(false)
   const [away, setAway] = useState(false)
   const [walking, setWalking] = useState(false)
   const { solidsRef } = useVillageSolids()
@@ -648,7 +674,10 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
     if (want !== 'follow' || follow.mode !== 'follow') landedAt.current = null
     if (want && follow.mode !== want) {
       follow.mode = want
-      follow.act = 'stand'
+      resetFollower(follow)
+      resetStepWeight(weight.current)
+      resetBlockedWalk(blockedWalk.current)
+      landBeside.current = false
       follow.hasGoal = false
       follow.goalDistance = 0
       follow.goalArrived = false
@@ -659,6 +688,7 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       setVillageArrived(agentId, false)
     } else if (!want && (follow.mode === 'follow' || follow.mode === 'visit' || follow.mode === 'stage')) {
       follow.mode = 'return'
+      landBeside.current = false
       visitNoRoomRef.current = null
       fullTeleportRetryRef.current = null
       blockedForRef.current = 0
@@ -788,7 +818,10 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
     return () => { delete all[agentId] }
   }, [agentId])
 
-  useFrameWhen(away, ({ clock }, delta) => {
+  useFrameWhen(away, ({ clock, camera }, delta) => {
+    // An ice bolt that already landed: the same half speed as a player. A fall ends it.
+    if (vyRef.current < 0) endIceChill(agentId)
+    else if (iceChillActive(agentId)) delta *= ICE_CHILL_SPEED
     const follow = state.current as FollowState
     const solids = solidsRef.current
     const worldState = useOasisStore.getState()
@@ -820,7 +853,10 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
         landedAt.current = null
         if (!checkpoint) console.info(`[WorldTravel] ${agentId} comes out of the portal after him`)
         follow.yaw = exit.yaw
-        follow.act = 'stand'
+        resetFollower(follow)
+        resetStepWeight(weight.current)
+        resetBlockedWalk(blockedWalk.current)
+        landBeside.current = false
         const hintY = checkpoint?.y ?? (pose && Number.isFinite(pose.position[1])
           ? pose.position[1]
           : initialAgentHintY(worldState.worldSpawn, terrainYAt(exit.x, exit.z), worldState.groundPresetId))
@@ -852,6 +888,8 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       }
       const rolling = companionRollAt(agentId, now)
       if (rolling) {
+        resetBlockedWalk(blockedWalk.current)
+        landBeside.current = false
         const res = stepAgentWithSolids({
           solids,
           fromX: follow.x,
@@ -878,16 +916,23 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       }
     }
     // Headset: his feet and the rig's facing. Desktop: the avatar. A camera behind him is not a place to arrive.
-    const stand = ownerStand(getTrackedOwnerStand(), pose ? { x: pose.position[0], z: pose.position[2], forwardX: pose.forward[0], forwardZ: pose.forward[2] } : null)
+    const tracked = getTrackedOwnerStand()
+    const stand = ownerStand(tracked, pose ? { x: pose.position[0], z: pose.position[2], forwardX: pose.forward[0], forwardZ: pose.forward[2] } : null)
     const to = target.current
+    to.xrAttended = tracked ? tracked.gaze === agentId || tracked.pointed === agentId : undefined
     if (stand) {
       to.x = stand.x
       to.z = stand.z
       to.forwardX = stand.forwardX
       to.forwardZ = stand.forwardZ
+      to.walks = ownerWalks()
     }
     const prevX = follow.x
     const prevZ = follow.z
+    const from = bodyFrom.current
+    from.x = prevX
+    from.z = prevZ
+    from.yaw = follow.yaw
     const ownerY = pose?.position[1] ?? feetYRef.current
     const landing = landedAt.current && stand && !groundChanged && !justLoaded
       ? holdLanding(landedAt.current, stand, ownerY, follow) : null
@@ -928,7 +973,8 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
         && Math.hypot(stand.x - visitRetry.ox, stand.z - visitRetry.oz) < 1.0
         && performance.now() - visitRetry.at < 2000,
       )
-      if (stand && follow.hasGoal && Math.hypot(follow.goalX - to.x, follow.goalZ - to.z) < visitGap.current - 1e-5) {
+      // He walked onto the spot it is still heading for. One that is there already stays: he came to it.
+      if (stand && follow.hasGoal && !follow.goalArrived && Math.hypot(follow.goalX - to.x, follow.goalZ - to.z) < visitGap.current - 1e-5) {
         follow.act = 'stand'
         follow.hasGoal = follow.goalArrived = false
       }
@@ -950,6 +996,8 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
           spot.current.z = follow.goalZ
           spot.current.y = visitPickYRef.current ?? feetYRef.current
           blockedForRef.current = 0
+          // It stopped right where it stands: that floor is the one it reached.
+          if (follow.act === 'stand') visitPickYRef.current = spot.current.y = feetYRef.current
           // Setting off again (the owner walked on, or got busy): it is not in front of them any more.
           if (follow.act === 'walk') setVillageArrived(agentId, false)
         }
@@ -961,20 +1009,46 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       result = visit
     } else {
       result = formation && stand
-        ? stepFormation(follow, stand, formation, delta, followerFormation.singleFile, behindRef.current)
-        : stepFollow(follow, stand ? to : null, home, delta, frozenRef.current, behindRef.current)
+        ? stepFormation(follow, to, formation, delta, followerFormation.singleFile, followerFormation.delay(follow))
+        : stepFollow(follow, stand ? to : null, home, delta, frozenRef.current)
       if (follow.mode !== 'follow') {
         setVillageArrived(agentId, false)
       }
     }
+    // Beside him it was there first: it does not back away from him (pressedAgainst makes room when it must).
     // Personal space: standing, it never shares a spot with another avatar (an agent at its desk, one that
     // was sent or came here too, the owner). Looked at four times a second; every frame while it steps apart.
     let stepped = false
-    if (follow.act === 'stand' && follow.mode !== 'home' && follow.mode !== 'return' && !frozenRef.current && !getCouncilGoal(agentId)) {
+    // Not `stepped`: that one moves goalX / goalZ below, from which the rule reads how far it got (it would call it stuck).
+    let feetBusy = false
+    // The rule said where; this gives the step its weight. Not for a visit or a stage: those count their own arrival.
+    // It cannot get to him: a free place beside him, found by the same checked landing as after a teleport.
+    let hints: VisitSpot[] | null = null
+    // Asked again in the frame that lands: he may have opened its panel since the last one.
+    const mayHelp = follow.mode === 'follow' && !frozenRef.current && !justLoaded && !holdWhileLoading && !landing
+      && Boolean(solids && !solids.loading) && getVillageSpeech()?.agentId !== agentId
+    if (landBeside.current) {
+      landBeside.current = false
+      const far = stand ? Math.hypot(stand.x - prevX, stand.z - prevZ) : 0
+      if (mayHelp && follow.going && stand && far > FOLLOW.leashMax) {
+        const look = camera.matrixWorld.elements
+        hints = landingHints(stand, { x: look[12], z: look[14] }, -look[8], -look[10])
+        follow.x = stand.x - (stand.x - prevX) / far * FOLLOW.stopDistance
+        follow.z = stand.z - (stand.z - prevZ) / far * FOLLOW.stopDistance
+      }
+    } else if (mayHelp) stepRound(blockedWalk.current, follow, from)
+    if (follow.mode === 'follow' && !landing && !frozenRef.current && !justLoaded) {
+      const weighed = stepWeight(weight.current, follow, from, stand ? to : null, formation, delta)
+      result.moved = weighed.moved
+      result.turned = weighed.turned
+      feetBusy = weighed.stepping
+    } else resetStepWeight(weight.current)
+    setAgentHeading(agentId, weight.current.heading)
+    if (follow.act === 'stand' && follow.mode !== 'home' && follow.mode !== 'return' && !frozenRef.current && !to.xrAttended && !getCouncilGoal(agentId)) {
       spaceTick.current += delta
       if (apart.current || spaceTick.current >= 0.25) {
         spaceTick.current = 0
-        const awayDir = stepApart(follow, standingAvatars(agentId, stand ? to : null, feetYRef.current), apart.current, agentSeed(agentId))
+        const awayDir = stepApart(follow, standingAvatars(agentId, follow.mode === 'stage' && stand ? to : null, feetYRef.current), apart.current, agentSeed(agentId))
         apart.current = awayDir !== null
         if (awayDir) {
           const reach = SPACE.speed * Math.min(delta, 0.1)
@@ -985,22 +1059,29 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       }
     } else if (apart.current) apart.current = false
 
-    // A lone follower still uses stepFollow's own pause, aside and keep-behind distances.
+    // A lone follower still uses stepFollow's own distances.
     const inCrowd = formation || follow.mode === 'visit' || (follow.mode === 'follow' && followerFormation.hasVisitors)
     const ownerGap = follow.mode === 'visit' ? visitGap.current : landing?.ownerGap ?? FOLLOW.stopDistance
+    // He came closer than that: it goes no nearer, and it is not pushed out either (it ran from him, 26 Dec).
+    const keepGap = stand ? Math.min(ownerGap, Math.hypot(prevX - stand.x, prevZ - stand.z)) : ownerGap
     if (stand && inCrowd && !frozenRef.current && delta > 0
-      && (result.moved || stepped || Math.hypot(prevX - stand.x, prevZ - stand.z) < ownerGap)
+      && (result.moved || stepped)
       && Math.hypot(follow.x - prevX, follow.z - prevZ) <= 2) {
       const anchors = getVillageAnchors()
       const peers = Object.keys(anchors).filter(id => id !== agentId).map(id => anchors[id])
-      const adjusted = crowdStep({ x: prevX, z: prevZ }, follow, stand, peers, feetYRef.current, solids, terrainYAt, delta, formation, ownerGap)
+      const adjusted = crowdStep({ x: prevX, z: prevZ }, follow, stand, peers, feetYRef.current, solids, terrainYAt, delta,
+        follow.act === 'aside' ? null : formation, keepGap, follow.act === 'aside' ? SQUEEZE_GAP : BODY_GAP)
       const diverted = Math.hypot(follow.x - adjusted.x, follow.z - adjusted.z) > 1e-5
       follow.x = adjusted.x
       follow.z = adjusted.z
       if (diverted) {
         result.moved = Math.hypot(prevX - follow.x, prevZ - follow.z) > 1e-5
-        if (!result.moved) follow.act = 'stand'
-        else if (follow.act === 'stand') follow.act = 'walk'
+        if (!result.moved) {
+          // Somebody stands in its way: its feet stop too, and it gathers speed anew.
+          follow.act = 'stand'
+          weight.current.speed = 0
+          feetBusy = weight.current.turning
+        } else if (follow.act === 'stand') follow.act = 'walk'
         if (follow.mode === 'visit' && (visitReachedGoal || visitArrivedThisFrame)) {
           visitReachedGoal = visitArrivedThisFrame = false
           follow.hasGoal = follow.goalArrived = false
@@ -1063,13 +1144,21 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
           minGap: SPACE.clear + 0.1,
           angleBias: (agentSeed(agentId) % 16) * (Math.PI / 8),
         })
-        const free = follow.mode === 'follow' && ownerAnchor
-          ? chooseVisitPlace(searchLanding).place : searchLanding(ownerGap)
-        if (free.found) {
+        // One that could not get to him: first where he does not see it come, and never behind the next wall.
+        const free = hints && ownerAnchor
+          ? chooseLanding(hints, hint => findFreeStandingSpot({
+            solids, x: hint.x, z: hint.z, refY: seedFeetY, terrainYAt, maxRadius: 1.5,
+            occupied: landingClearance(agentId, follow.mode, stand, FOLLOW.stopDistance, seedFeetY),
+            minGap: SPACE.clear + 0.1,
+            angleBias: (agentSeed(agentId) % 16) * (Math.PI / 8),
+          }), () => chooseVisitPlace(searchLanding).place, place => walksTo(solids, place, ownerAnchor, terrainYAt), place => unseen(place, camera.matrixWorldInverse.elements, camera.projectionMatrix.elements))
+          : follow.mode === 'follow' && ownerAnchor ? chooseVisitPlace(searchLanding).place : searchLanding(ownerGap)
+        if (free?.found) {
           fullTeleportRetryRef.current = null
           if (follow.mode === 'follow') landedAt.current = ownerAnchor
           follow.x = free.x
           follow.z = free.z
+          if (hints && ownerAnchor) landFollower(follow, Math.hypot(free.x - ownerAnchor.x, free.z - ownerAnchor.z))
           verticalMoved = Math.abs(free.y - feetYRef.current) > 1e-5
           feetYRef.current = free.y
         } else if (ownerAnchor) {
@@ -1110,7 +1199,7 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
           }
           follow.act = 'stand'
           fullTeleportRetryRef.current = { solids, ox: ownerAnchor.x, oz: ownerAnchor.z, at: performance.now() }
-        } else {
+        } else if (free) {
           follow.x = free.x
           follow.z = free.z
           verticalMoved = Math.abs(free.y - feetYRef.current) > 1e-5
@@ -1160,6 +1249,7 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       }
       const horizMoved = Math.hypot(follow.x - prevX, follow.z - prevZ)
       pinned = wantStep && !teleported && solidStep.blocked && horizMoved < 1e-3
+      if (follow.going) follow.walled = pinned
       if (pinned) blockedForRef.current += delta
       else blockedForRef.current = 0
 
@@ -1206,9 +1296,9 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
           spot.current.x = follow.x
           spot.current.z = follow.z
           blockedForRef.current = 0
-        } else if (follow.mode === 'follow' && (follow.act === 'behind' || follow.act === 'aside')) {
+        } else if (follow.mode === 'follow' && follow.act === 'aside') {
           follow.act = 'stand'
-          follow.frontFor = 0
+          follow.pressed = 0
           spot.current.x = follow.x
           spot.current.z = follow.z
           blockedForRef.current = 0
@@ -1304,17 +1394,24 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       }
     }
 
+    if (follow.mode !== 'follow' || !stand || teleported) {
+      // Put down with no free place found: it is still on its way, and asks again a while later.
+      if (!hints) resetBlockedWalk(blockedWalk.current)
+    } else {
+      landBeside.current = noteBlocked(blockedWalk.current, follow, from, stand, feetYRef.current, solids, terrainYAt, delta, mayHelp,
+        blockedWalk.current.time > 0 ? standingAvatars(agentId, null, feetYRef.current, false) : [])
+    }
     if (follow.mode === 'follow') {
       if (result.moved || stepped) {
         spot.current.x = follow.x
         spot.current.z = follow.z
       }
       // Only arrived once settled standing beside the owner (never while still walking toward him).
-      setVillageArrived(agentId, isFollowerArrived(follow, stand ? to : null, holdRef.current))
+      setVillageArrived(agentId, isFollowerArrived(follow, stand ? to : null, holdRef.current, isVillageArrived(agentId)))
     }
 
     if (result.moved || result.turned || stepped || justLoaded || verticalMoved) writePose(follow, feetYRef.current)
-    const nowWalking = (follow.act !== 'stand' || stepped) && !pinned
+    const nowWalking = (follow.act !== 'stand' || stepped || feetBusy) && !pinned
     if (nowWalking !== walkingRef.current) {
       walkingRef.current = nowWalking
       setWalking(nowWalking)
@@ -1334,7 +1431,8 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
   return { mover, away, walking }
 }
 
-function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLabelsVisible, overlayZ, bare = false, homed = false }: {
+function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLabelsVisible, overlayZ, bare = false, homed = false, greeting }: {
+  greeting?: string
   /** On a stage (the Council's world): the agent alone, no desk, no screen, no helpers. */
   bare?: boolean
   /** At its own home (village-homes.ts): no desk; its screen floats where the desk's would be, its marker stays. */
@@ -1375,6 +1473,9 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   const extras = useStationExtras(agentId)
   // Dismissed: its body plays the leaving effect (VillageLeaveEffect), its name tag goes at once.
   const leavingNow = useVillageLeaving(agentId) !== null
+  const arrivingNow = useVillageArriving(agentId) !== null
+  // Between the talk camera and the agent he talks to: its body fades (ClearView) and its tag goes.
+  const inTheWay = useInTheWay(agentId)
   // The desk screen floats over the tag: its bottom edge stays above everything the tag can show (its keys,
   // status, name and marker), at the size chosen in Settings and for this body's height.
   const tagReach = useVillageTagReach(agentId)
@@ -1465,12 +1566,35 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
     const timer = window.setInterval(() => { expireSentGoal(agentId, true) }, 1000)
     return () => window.clearInterval(timer)
   }, [agentId, sent, followsHim, sentSeq])
-  const follower = useVillageFollower(agentId, placement, (followsHim || watching) && !stone, visiting, staged ? Boolean(combatPose) : focused || Boolean(combatPose) || castPhase !== null, ownerBusy, staged || sent, watching)
+  const follower = useVillageFollower(agentId, placement, (followsHim || watching) && !stone, visiting, staged ? Boolean(combatPose) : focused || Boolean(combatPose) || castPhase !== null, ownerBusy, staged || sent)
+  // Only one resident owns the talk prompt. A focus change (E), speech or a re-render isn't a new approach.
+  const welcome = nearby && homed && !bare && !follower.away && greeting ? followKey : null
+  const [welcoming, setWelcoming] = useState(false)
+  const cancelWelcome = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    setWelcoming(false)
+    if (!welcome) return
+    const cancel = greetOnArrival(welcome, setWelcoming)
+    cancelWelcome.current = cancel
+    return () => { cancel(); cancelWelcome.current = null }
+  }, [welcome])
   // Its voice (village-companion.ts): the clip plays from its head, and it gestures while it talks.
   const speaking = useSyncExternalStore(subscribeVillageSpeech, () => {
     const speech = getVillageSpeech()
     return speech?.agentId === agentId && speech.phase === 'speaking'
   }, () => false)
+  // Finishing a conversation must not bring the greeting back, even if it lasted under five seconds.
+  // A decision or an error owns the marker. Leave the welcome available for a fresh approach.
+  const decision = useOasisStore(s => {
+    const agent = welcome && s.agentEngine.agents[agentId]
+    return !!agent && hasOpenDecision(agent)
+  })
+  const interrupted = inTheWay || focused || speaking || !!combatPose || leavingNow || decision || status === 'error'
+  useEffect(() => {
+    if (!welcome || !interrupted) return
+    cancelWelcome.current?.()
+    setWelcoming(false)
+  }, [welcome, interrupted])
   // In the F view it stands still and looks at you while it talks (the gesturing clip turns the head away from the camera).
   const pose: AgentPose = focused && onScreen ? 'resting'
     : speaking ? 'talking'
@@ -1496,16 +1620,23 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   })
   const chairOn = chairOnForBody(activityId, [CHAIR_SIT.enter, CHAIR_SIT.loop, CHAIR_SIT.exit], walking)
   const avatarGroup = useRef<THREE.Group>(null)
+  const bodyTurn = `${agentId} ${avatarUrl}`
+  useEffect(() => () => bodyTurns.leave(bodyTurn), [bodyTurn])
+  // Whoever the player deals with never stands there as a stand-in, wherever it is: open or spoken to, speaking, on its
+  // way to him or with him, just summoned, casting, fighting, or on a stage.
+  const dealtWith = focused || nearby || speaking || visiting || followsHim || watching || arrivingNow || companionRolling || staged || castPhase !== null || Boolean(combatPose)
+  useEffect(() => { bodyTurns.want(bodyTurn, dealtWith) }, [bodyTurn, dealtWith])
   // In VR the helpers are not drawn, and OasisVR hides bodies far from the head (vr-perf.ts; Perf, 29 Nov).
   const vrActive = useOasisVR(s => s.active)
-  useEffect(() => {
-    // Marks this station's body group for OasisVR's far-body skip and VillageEyes' own-body exclusion
+  useLayoutEffect(() => {
+    // Marks this station's body group for OasisVR and VillageEyes' own-body exclusion
     // (flags on its own userData, not a shared object).
     if (avatarGroup.current) {
       avatarGroup.current.userData.oasisVillageBody = true
       avatarGroup.current.userData.oasisVillageAgentId = agentId
+      return registerVrBody(getThree().scene, avatarGroup.current)
     }
-  }, [agentId])
+  }, [agentId, getThree])
   // Typing (its working clip, standing at a keyboard): only while that clip is what its body actually plays
   // (never while GroundSit_Exit / Sitting_Exit is still standing the avatar up).
   const typing = typingOnForBody(activityId, walking)
@@ -1568,15 +1699,20 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
         <group ref={avatarGroup} position={STATION.avatar} rotation-y={focused && onScreen && screenLayout ? screenLayout.faceTurn : 0}>
           {/* Typing at work: a floating laptop under its hands (TypingHologram follows its hand bones). */}
           <TypingHologram key={avatarUrl} active={typing} color={color} bodyRoot={avatarGroup} />
-          {/* Chair sit: scaled to this avatar, while a chair-sit clip is requested and the body is not walking. */}
-          <SitChair key={avatarUrl} active={chairOn} bodyRoot={avatarGroup} />
           <VillageLeaveEffect agentId={agentId}>
+          {/* Chair sit: scaled to this avatar, while a chair-sit clip is requested and the body is not walking. In here
+              with the body: it comes with it out of the summon's circle and goes with it at a dismiss, never alone. */}
+          <SitChair key={avatarUrl} active={chairOn} bodyRoot={avatarGroup} />
+          <ClearView id={agentId} off={leavingNow || arrivingNow}>
           <VillageCorpseDrop agentId={agentId}>
-          <VillageBodyBoundary key={avatarUrl} color={color}>
+          {/* One that fails gives its turn away at once: the next body and the loading picture never wait for its new tries. */}
+          <BodyLoadBoundary key={avatarUrl} avatarUrl={avatarUrl} fallback={<AvatarPlaceholder color={color} failed />} onFailed={() => bodyTurns.arrived(bodyTurn)}>
             <Suspense fallback={<AvatarPlaceholder color={color} />}>
+              <BodyInTurn turn={bodyTurn} at={avatarGroup}>
               {/* Own cache entry (#village): a world NPC on the same VRM keeps its own scene and mixer. */}
               <AcademyVillageBody
               agentId={agentId}
+                lifeId={agentId}
                 path={`${avatarUrl}#village`}
                 scale={1}
                 displayName={name}
@@ -1590,9 +1726,11 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
                 speaking={speaking}
                 combatMood={combatPose ? (/death/i.test(combatPose.animationId) ? 'ko' : 'hit') : null}
               />
+              </BodyInTurn>
             </Suspense>
-          </VillageBodyBoundary>
+          </BodyLoadBoundary>
           </VillageCorpseDrop>
+          </ClearView>
           </VillageLeaveEffect>
           <group ref={head} position={[0, HEAD_HEIGHT, 0]} />
         </group>
@@ -1608,7 +1746,10 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
         {/* Not in the F view: there its face fills the left of the picture, and the sign would sit on it. */}
         {/* Its name, status and marker; and while the owner is near it (not in its panel), its T / E / F keys. Not on a
             stage (the Council): the circle is filmed, and the keys would float over whoever stands next to him. */}
-        {!(focused && onScreen) && !leavingNow && <StationTag agentId={agentId} colorKey={followKey} avatarKey={avatarUrl} keys={nearby && !focused && !bare} />}
+        {!(focused && onScreen) && !leavingNow && !inTheWay && (
+          <StationTag agentId={agentId} colorKey={followKey} avatarKey={avatarUrl} keys={nearby && !focused && !bare}
+            greeting={welcome && welcoming && !interrupted ? greeting : undefined} />
+        )}
         {!(focused && onScreen) && extras && !vrActive && (
           <Html position={extrasAt} center distanceFactor={9} zIndexRange={overlayZ} style={{ pointerEvents: 'none' }}>
             <StationExtras agentId={agentId} />
@@ -1732,6 +1873,7 @@ function useVillageOrigin(): VillageOrigin {
 }
 
 function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin }) {
+  const gl = useThree(s => s.gl)
   const connection = useOasisStore(s => s.agentEngine.connection.status)
   const terrainHeights = useOasisStore(s => s.terrainHeights)
   const worldSpawn = useOasisStore(s => s.worldSpawn)
@@ -1753,7 +1895,8 @@ function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin
   }, [center.x, center.z, y])
   return (
     <group position={[center.x, y, center.z]}>
-      {empty && !studioHere && (
+      {/* On this computer ConnectionWarning already reports an outage and offers Retry. */}
+      {empty && !studioHere && (connection === 'open' || openedOnAnotherDevice()) && (
         // A sign standing in the world, not a page element over it (the owner's install film, 4 Dec 08:11: "an ugly HTML
         // that draws over all the rest of the scene"; PlazaSign3D.tsx). Not in the Studio, where it means nothing. 3.4 m
         // up, above the newcomer's line of sight to the first quest's ring of light (Hustler's still, 3 Dec).
@@ -1761,7 +1904,7 @@ function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin
           <PlazaSign3D
             position={[0, 3.4, 0]}
             title="The village is empty"
-            button={{ label: 'Summon a guide', onPress: () => { void summonGuide().catch(error => showNotice(`The guide could not start: ${error instanceof Error ? error.message : String(error)}`, 'error')) } }}
+            button={{ label: 'Summon a guide', onPress: () => { void summonGuideOrShowHow(sentence => showNotice(sentence, 'error'), gl.xr.isPresenting).then(came => { if (came && getFirstQuests().welcoming) startFreePlay() }) } }}
             lines={[
               { text: GUIDE_INVITE_LINE, size: 0.095 },
               { text: 'Open Agents to bring in your own session.', size: 0.085, opacity: 0.6 },
@@ -1770,9 +1913,9 @@ function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin
         ) : (
           <PlazaSign3D
             position={[0, 3.4, 0]}
-            title="Agent engine offline"
+            title={OTHER_DEVICE_TITLE}
             titleColor="#fde68a"
-            lines={[{ text: process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim' ? START_PACKAGED : 'Start it next to the Oasis: pnpm dev:engine', size: 0.095 }]}
+            lines={[{ text: OTHER_DEVICE_LINE, size: 0.095 }]}
           />
         )
       )}
@@ -1787,6 +1930,8 @@ const FOCUS_GOAL_MAX_M = 60
 
 /** Frames the focused agent next to the 2D session panel while the village owns agent-focus. */
 function VillageCameraRig() {
+  const { solidsRef, version } = useVillageSolids()
+  const framing = useRef<{ key: string; room: number; pose: FocusPose } | null>(null)
   const camera = useThree(s => s.camera)
   const size = useThree(s => s.size)
   const flight = useRef<{ key: string; from: THREE.Vector3; fromQuat: THREE.Quaternion; elapsed: number } | null>(null)
@@ -1796,45 +1941,67 @@ function VillageCameraRig() {
     registerVillageCamera(camera)
     return () => registerVillageCamera(null)
   }, [camera])
+  useEffect(() => () => setInTheWay(null), [])
 
   useFrame(({ camera: cam, gl }, delta) => {
-    if (gl.xr.isPresenting) { flight.current = null; return }
+    if (gl.xr.isPresenting) { flight.current = null; framing.current = null; setInTheWay(null); return }
     const store = useOasisStore.getState()
     const agentId = store.agentEngine.focusedAgentId
     const inputState = useInputManager.getState().inputState
     if (!agentId || !isFocusInputState(inputState) || store.focusedAgentWindowId || store.focusedImageId) {
       flight.current = null
+      framing.current = null
+      setInTheWay(null)
       return
     }
     const station = getVillageStation(agentId)
-    if (!station) return
+    if (!station) { setInTheWay(null); return }
     const perspective = cam as THREE.PerspectiveCamera
     const onScreen = getVillageScreen() === agentId
     const aspect = size.width / Math.max(1, size.height)
     const panel = getSessionPanelGeometry(size.width, size.height)
     // F: at the avatar's eye height, its face in the left quarter, its screen in the rest (faceScreenLayout).
     const screen = onScreen ? faceScreenLayout({ faceHeight: getVillageFaceHeight(agentId), fov: perspective.fov || 50, aspect, minLeftShare: BOTTOM_LEFT_HUD_PX / Math.max(1, size.width) }) : null
-    const pose = screen
-      ? { position: stationLocalToWorld(station, screen.camera), target: stationLocalToWorld(station, screen.target) }
-      : computeFocusPose({
-        anchor: station.anchor,
-        rotationY: station.rotationY,
-        fov: perspective.fov || 50,
-        aspect,
-        panel: panel.side,
-        panelFraction: panel.fraction,
-      })
+    let pose: FocusPose
+    if (screen) {
+      framing.current = null
+      pose = { position: stationLocalToWorld(station, screen.camera), target: stationLocalToWorld(station, screen.target) }
+    } else {
+      // Only resample on a new framing or a change to the room, never along the flight.
+      const key = [agentId, ...station.anchor, station.rotationY, perspective.fov, aspect, panel.side, panel.fraction].join(':')
+      let framed = framing.current?.key === key ? framing.current : null
+      if (framed?.room !== version) {
+        const view = talkView({
+          anchor: station.anchor, rotationY: station.rotationY, fov: perspective.fov || 50,
+          aspect, panel: panel.side, panelFraction: panel.fraction,
+          menuEdge: (2 * MENU_RAIL_PX) / Math.max(1, size.width) - 1,
+          name: tagText(store.agentEngine.agents[agentId]?.name ?? ''), tagSize: getTagSettings().size,
+        }, getPlayerAvatarPose()?.position, getVillageFaceHeight(agentId), solidsRef.current)
+        // The room changed during the talk: fly to the new place instead of jumping there in one frame.
+        if (framed && lensMoved(framed.pose, view)) flight.current = null
+        framed = framing.current = { key, room: version, pose: view }
+      }
+      pose = framed.pose
+    }
     // A framing far from the agent is a bad measure (a stray box under a body once put the F camera 5 km out and
     // flew it back for seconds, 21 Nov): keep the camera where it is rather than follow it.
     const fromStation = Math.hypot(pose.position[0] - station.anchor[0], pose.position[1] - station.anchor[1], pose.position[2] - station.anchor[2])
     if (!Number.isFinite(fromStation) || fromStation > FOCUS_GOAL_MAX_M) return
     goal.position.set(...pose.position)
     goal.target.set(...pose.target)
+    // Whoever stands before it, seen from where the camera ends up: his own body too.
+    const others = Object.entries(getVillageAnchors()).filter(([id]) => id !== agentId)
+    const own = getPlayerAvatarPose()?.position
+    if (own) others.push([OWN_BODY, own])
+    setInTheWay(bodiesInTheWay(pose.position, station.anchor, others, getInTheWay()))
     goal.matrix.lookAt(goal.position, goal.target, cam.up)
     goal.quaternion.setFromRotationMatrix(goal.matrix)
     const key = `${agentId}:${onScreen ? 'screen' : 'panel'}`
     if (!flight.current || flight.current.key !== key) {
       flight.current = { key, from: cam.position.clone(), fromQuat: cam.quaternion.clone(), elapsed: 0 }
+      // This frame's delta passed before the flight began. After a stall (something heavy was just built) it
+      // would carry the lens a third of the way in one frame.
+      delta = 0
     }
     // Its own time, from the frames' delta: R3F's clock restarts at 0 whenever the frameloop changes (Away mode
     // rests and wakes, Alt-Tab hides the window), and a start time read from that clock made t hugely negative:
@@ -2071,6 +2238,8 @@ export function VillageWorld() {
   }, [stage, isOnlineVisit, onlineWorldIn, onlineSelection, roster, worldsVersion])
   const homed = useMemo(() => {
     const ids = new Set<string>()
+    // ids also includes temporary "Call here" placements. Only a settled home can greet.
+    const atHome = new Set<string>()
     const map = new Map(placements)
     const solids = solidsRef.current
     const canResolveFree = Boolean(solids && (!solids.loading || solids.surfaces))
@@ -2240,6 +2409,7 @@ export function VillageWorld() {
       claimed.push({ x: fx, z: fz })
       map.set(id, stableStation(`home:${id}`, stationAtAnchor([fx, fy, fz], Number(yaw))))
       ids.add(id)
+      atHome.add(id)
     }
 
     // 3. Called agents with neither a temporary spot nor a saved home (e.g. direct /api/village/homes action="call"):
@@ -2379,7 +2549,7 @@ export function VillageWorld() {
       }
     }
 
-    return { ids, placements: map, hasDeferredOnline: deferredOnline }
+    return { ids, atHome, placements: map, hasDeferredOnline: deferredOnline }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placements, homesKey, callsKey, terrainHeights, awayKey, worldSpawn, groundPresetId, groundless, worldId, callWorldId, solidsVersion, stage, isOnlineVisit, onlineVisitKey, onlineVisitArrived, onlineRetryTick])
 
@@ -2444,7 +2614,7 @@ export function VillageWorld() {
 
   return (
     <VillageSolidsContext.Provider value={solidsCtx}>
-    <group name="oasis-village">
+    <group name={VILLAGE_GROUP}>
       {!stage && !isOnlineVisit && <VillagePlaza empty={roster.length === 0} origin={origin} />}
       {/* A summon playing: its circle opens where the agent will stand (summon-cast.ts). */}
       <SummonCastCircles />
@@ -2464,6 +2634,8 @@ export function VillageWorld() {
             overlayZ={overlayZ}
             bare={stage}
             homed={homed.ids.has(agent.id)}
+            greeting={!isOnlineVisit && homed.atHome.has(agent.id)
+              ? getVillageHome(homeWorldKey, agent.identity || agent.sessionId || agent.id)?.greeting : undefined}
           />
         )
       })}

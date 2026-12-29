@@ -8,22 +8,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnClaude, onLines } from './claude.js';
+import { claudeStarts } from './start-pace.js';
 
 const PROMPT = 'This picture shows a 3D avatar. Describe how it looks in one or two plain sentences, for the character itself to read: start with "You are" or "You have", name its kind of body, clothing, main colours and anything striking. Leave out its pose and the background. No preamble, no markdown, no line breaks.';
 const TIMEOUT_MS = 120_000;
 const MEDIA = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
 
 /** One haiku call that is shown a picture file. -> the description, or throws. */
-export function describePicture(file, { prompt = PROMPT, timeoutMs = TIMEOUT_MS } = {}) {
+export async function describePicture(file, { prompt = PROMPT, timeoutMs = TIMEOUT_MS } = {}) {
   const mediaType = MEDIA[path.extname(file).toLowerCase()];
-  if (!mediaType) return Promise.reject(new Error(`not a picture the models read: ${file}`));
+  if (!mediaType) throw new Error(`not a picture the models read: ${file}`);
+  if (!await claudeStarts.turn('look')) throw new Error('the engine is stopping'); // after the agents that wait to start (start-pace.js)
   const data = fs.readFileSync(file).toString('base64');
   const cwd = path.join(os.tmpdir(), 'oasis-agent-engine-looks'); // a bare folder: no project instructions, no memory
   fs.mkdirSync(cwd, { recursive: true });
   return new Promise((resolve, reject) => {
     // No tools, no MCP servers, nothing kept: it only looks and answers.
     const proc = spawnClaude(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', 'haiku',
-      '--no-session-persistence', '--disable-slash-commands', '--strict-mcp-config', '--tools', ''], { cwd, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } });
+      '--no-session-persistence', '--disable-slash-commands', '--strict-mcp-config', '--tools', ''], { cwd, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }, startFor: 'look' });
     let settled = false;
     const finish = (err, text) => {
       if (settled) return;

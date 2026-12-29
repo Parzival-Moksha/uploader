@@ -272,6 +272,9 @@ export interface CatalogPlacement {
   imageBuildingFrameThickness?: number
   /** Opacity for image/video placements. Defaults to 1. */
   mediaOpacity?: number
+  /** A picture or board that shines by itself: drawn at its own colours, whatever the light around it (a chart at dusk stays readable).
+   *  Absent or false: lit by the world like everything else. Videos always shine. */
+  imageSelfLit?: boolean
   /** Audio URL for loudspeaker objects */
   audioUrl?: string
   /** Audio volume (0-1, default 1) */
@@ -371,6 +374,8 @@ export const LIGHT_INTENSITY_STEP: Record<WorldLightType, number> = {
 
 export interface WorldLight {
   id: string                              // unique: `light-${type}-${timestamp}`
+  /** A name to find it by (add_light, modify_light). */
+  label?: string
   type: WorldLightType
   color: string                           // hex color, e.g. '#FFE4B5'
   intensity: number                       // 0-10 range

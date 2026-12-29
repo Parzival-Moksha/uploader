@@ -30,11 +30,12 @@ export function resetIn(text) {
 export function quotaRefusal(text, { fromError = false } = {}) {
   const all = String(text || '').trim();
   if (!all) return null;
-  const line = fromError ? all : all.slice(all.lastIndexOf('\n') + 1).trim();
+  // An error can be a whole page: its two ends name the limit, and no odd text can hold the engine up (Hacker 2139).
+  const line = fromError ? (all.length > 8000 ? `${all.slice(0, 4000)}\n${all.slice(-4000)}` : all) : all.slice(all.lastIndexOf('\n') + 1).trim();
   if (!fromError && (!line.startsWith('⚠') || line.length > 400)) return null;
   if (fromError ? !ERROR_LIMIT.test(line) : !(REPLY_LIMIT.test(line) && REPLY_TAIL.test(line))) return null;
   const resetMs = resetIn(line);
-  const window = /week|7[- ]?day/i.test(line) ? 'weekly' : /\d+[- ]?hour/i.test(line.replace(/resets? .*$/i, '')) ? '5-hour' : 'short';
+  const window = /week|7[- ]?day/i.test(line) ? 'weekly' : /\d{1,4}[- ]?hour/i.test(line.replace(/resets? .*$/i, '')) ? '5-hour' : 'short';
   return { window, resetMs, line: line.slice(0, 400) };
 }
 

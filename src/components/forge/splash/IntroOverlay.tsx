@@ -11,6 +11,7 @@ import {
   INTRO_EMBLEM_DRAWN_WIDTH,
   INTRO_EMBLEM_SIZE,
   INTRO_FADE_IN_MS,
+  HOME_FADE_OUT_MS,
   INTRO_FADE_OUT_MS,
   INTRO_PREVIEW_EVENT,
   INTRO_SUBTITLE,
@@ -21,11 +22,12 @@ import {
   asciiTitle,
   createEmblemLoader,
   cellsPath,
-  canWaitForLocalDraw,
   emblemRenderMode,
   introLayout,
   introFadeAt,
-  introPhase,
+  introHomeFadeAt,
+  phaseOfFade,
+  fadeFromFirstFrame,
   isIntroChoice,
   readIntroChoice,
   rememberEmblemUrl,
@@ -43,6 +45,9 @@ import {
 import { watchIntroDraw } from '../../../lib/travel-ready'
 import { isProbablyMobileDevice } from '../../../lib/mobile-controls'
 import { isHostedBuild } from '../../../lib/hosted-build'
+import { isWorldWalkable } from '../../../lib/world-walkable'
+import { bodyTurns } from '../../../lib/village/body-turns'
+import { ViewComplete } from '../../../lib/forge/opening-view'
 
 const L = introLayout()
 
@@ -323,6 +328,18 @@ const INTRO_CSS = `
 }
 `
 
+/** At home: something that moves while the world opens. The dots breathe on the browser's own thread, also while a model is read. */
+function Opening() {
+  const dots = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    const running = [...(dots.current?.children ?? [])].map((dot, i) => dot.animate?.(
+      [{ opacity: 0.15 }, { opacity: 1 }, { opacity: 0.15 }], { duration: 1200, delay: i * 200, iterations: Infinity, easing: 'ease-in-out', fill: 'backwards' }))
+    return () => running.forEach(a => a?.cancel())
+  }, [])
+  return <div className="oasis-intro-eta">Opening the world <span ref={dots}>{['·', '·', '·'].map((dot, i) => <span key={i} style={{ willChange: 'opacity' }}>{dot}</span>)}</span></div>
+}
+
 interface Run { key: number; variant: IntroVariantId; phase: IntroPhase; preview?: boolean; drawn?: boolean }
 
 /** The deployed Oasis (a stranger's first load): the intro ends at the walkable world. */
@@ -375,24 +392,38 @@ export function IntroOverlay() {
     const hosted = HOSTED && !preview
     let walkableAt: number | null = null, skyAt: number | null = null, settledAt: number | null = null
     let playableAt: number | null = null
-    // Schedule the normal local fade up front, even if a draw later blocks JS.
-    // Only an early first playable frame can reserve extra shader time.
-    let drawnAt: number | null = hosted ? null : 0
+    const home = !HOSTED && !preview
+    const fadeMs = home ? HOME_FADE_OUT_MS : INTRO_FADE_OUT_MS
+    let drawnAt: number | null = hosted || home ? null : 0
+    /** At home: the world is drawn and the agents near you have their bodies. */
+    let readyAt: number | null = null
+    /** At home: nothing big is missing in the first view any more. */
+    let viewAt: number | null = null
+    const view = new ViewComplete()
     let stop: (() => void) | undefined
+    let stopBodies: (() => void) | undefined
+    let lookFrame = 0
+    const fadeAt = () => home
+      ? introHomeFadeAt({ mountedAt, sceneAt, playableAt: walkableAt, readyAt, viewAt })
+      : introFadeAt(mountedAt, sceneAt, hosted ? playableAt : undefined, drawnAt)
     const el = rootRef.current
     let exit: Animation | undefined
     let deadline = Infinity
+    let begun = false
     const check = () => {
       const now = performance.now()
       if (hosted) playableAt ??= introWorldOnScreenAt({ nowMs: now, walkableAt, skyAt, settledAt })
-      const at = introFadeAt(mountedAt, sceneAt, hosted ? playableAt : undefined, drawnAt)
-      if (at !== deadline) {
+      const at = fadeAt()
+      // The fade is planned ahead, so that a long draw cannot hold it up. One that has begun is never taken back.
+      if (at !== deadline && !(home && (begun || now >= deadline))) {
         deadline = at
         exit?.cancel()
         exit = el?.animate?.([{ opacity: 1 }, { opacity: 0 }], {
-          duration: INTRO_FADE_OUT_MS, easing: 'ease-in', fill: 'forwards',
+          duration: fadeMs, easing: 'ease-in', fill: 'forwards',
         })
-        if (exit) exit.startTime = at
+        begun = home && at <= now
+        if (exit && begun) fadeFromFirstFrame(exit, now, from => { deadline = from })
+        else if (exit) exit.startTime = at
       }
       if (now >= deadline && el?.dataset.phase === 'showing') el.dataset.phase = 'leaving'
     }
@@ -400,13 +431,26 @@ export function IntroOverlay() {
     const onPlayable = () => {
       if (walkableAt !== null) return
       walkableAt = performance.now()
-      if (!hosted) {
-        if (!canWaitForLocalDraw(walkableAt, deadline)) return
-        drawnAt = null
+      const lift = () => setRun(current => current?.key === runKey ? { ...current, drawn: true } : current)
+      const nearIn = () => {
+        if (drawnAt === null || readyAt !== null || bodyTurns.nearLeft() > 0) return
+        readyAt = performance.now()
+        lift()
+        check()
+      }
+      if (home) {
+        stopBodies = bodyTurns.subscribe(nearIn)
+        const look = () => {
+          if (!view.look()) { lookFrame = requestAnimationFrame(look); return }
+          viewAt = performance.now()
+          check()
+        }
+        look()
       }
       stop = watchIntroDraw(at => {
         drawnAt = at
-        setRun(current => current?.key === runKey ? { ...current, drawn: true } : current)
+        if (home) { nearIn(); return }
+        lift()
         check()
       })
       check()
@@ -414,6 +458,7 @@ export function IntroOverlay() {
     const onSky = () => { if (skyAt === null) skyAt = performance.now(); check() }
     const onSettled = () => { if (settledAt === null) settledAt = performance.now(); check() }
     if (!preview) window.addEventListener('oasis:world-playable', onPlayable)
+    if (home && isWorldWalkable()) onPlayable() // started again after the world was there
     if (hosted) {
       window.addEventListener('oasis:sky-preview', onSky)
       window.addEventListener('oasis:camera-settled', onSettled)
@@ -431,7 +476,7 @@ export function IntroOverlay() {
         }
         setEta(previous => introEtaSeconds({ elapsedMs: now, receivedBytes: received, bootMs, previous }))
       }
-      const phase = introPhase(now, mountedAt, sceneAt, hosted ? playableAt : undefined, drawnAt)
+      const phase = phaseOfFade(now, home ? deadline : fadeAt(), fadeMs)
       if (phase === 'gone') {
         window.clearInterval(timer)
         setRun(current => (current && current.key === runKey ? null : current))
@@ -442,6 +487,8 @@ export function IntroOverlay() {
     return () => {
       window.clearInterval(timer)
       stop?.()
+      stopBodies?.()
+      cancelAnimationFrame(lookFrame)
       exit?.cancel()
       window.removeEventListener('oasis:world-playable', onPlayable)
       window.removeEventListener('oasis:sky-preview', onSky)
@@ -455,9 +502,11 @@ export function IntroOverlay() {
       ref={rootRef} className="oasis-intro" key={run.key} aria-hidden
       data-cover={run.preview ? undefined : run.drawn ? 'ready' : 'waiting'}
       data-phase={run.phase} data-variant={run.variant}
+      style={HOSTED || run.preview ? undefined : { transitionDuration: `${HOME_FADE_OUT_MS}ms` }}
     >
       <style dangerouslySetInnerHTML={{ __html: INTRO_CSS }} />
       <IntroArt variant={run.variant} />
+      {!HOSTED && !run.preview && <Opening />}
       {HOSTED && !run.preview && eta !== null && <div className="oasis-intro-eta">Opening the world · about {eta} s</div>}
     </div>
   )

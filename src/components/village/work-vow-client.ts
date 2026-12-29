@@ -8,6 +8,8 @@ import { onEngineEvent } from '../../lib/agent-engine-client'
 import { spentOn, activeMsBetween, isAutomationClient, ownTurnMs, WORK_BEAT_MS, type AgentWorkReport, type WorkActive, type WorkSnapshot } from '../../lib/village/work-vow'
 import { activeLane, pausedRunCard, activeIsMission, type WorkLane } from '../../lib/village/work-vow'
 import { commitInWindow, commitStateAt, runClock, type RunResult } from '../../lib/village/own-mission'
+import type { PageNote } from '../../lib/village/carbon-server'
+import { deliverNotes, pageDelivers } from './mindcraft-deliver'
 import { useOasisStore } from '../../store/oasisStore'
 import { useAudioManager } from '../../lib/audio-manager'
 
@@ -405,7 +407,7 @@ export function stopMissionWork(file: string, lane: WorkLane, startedAt?: number
 
 // ─── his own missions (Mindcraft's small panel) ─────────────────────────────
 
-export type OwnRunAnswer = { ok?: boolean; snapshot?: WorkSnapshot; error?: string; file?: string; notes?: string[]; ended?: RunResult }
+export type OwnRunAnswer = { ok?: boolean; snapshot?: WorkSnapshot; error?: string; file?: string; notes?: string[]; ended?: RunResult; deliver?: PageNote[]; tells?: string }
 
 async function runPost(run: object): Promise<OwnRunAnswer> {
   if (!maySend()) return { error: 'a test browser writes nothing' }
@@ -497,7 +499,13 @@ async function flushRunDraft(): Promise<void> {
 export async function endOwnRun(startedAt: number, done?: boolean): Promise<OwnRunAnswer> {
   await beat()
   await flushRunDraft()
-  return runPost({ end: true, startedAt, ...(done === undefined ? {} : { done }) })
+  const answer = await runPost({ end: true, startedAt, ...(done === undefined ? {} : { done }), ...pageDelivers() })
+  // His notes go over this page's own socket, as Send does. Until the engine took them the mission says so (send-waiting).
+  if (answer.deliver?.length && (await deliverNotes(answer.deliver)).every(Boolean)) {
+    await runPost({ told: { startedAt, agent: answer.tells || '' } })
+    if (answer.ended) answer.ended.told = answer.tells || ''
+  }
+  return answer
 }
 
 /** More time on the running timed mission: +5 or +15 minutes, from now if its time is up. */

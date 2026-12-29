@@ -58,7 +58,7 @@ export function briefTokens(contextTokens = null) {
   return n > 0 ? Math.min(BRIEF_TOKENS, Math.max(1000, Math.floor(n * SHARE))) : BRIEF_TOKENS;
 }
 
-const NOTE = /^\[(?:Oasis (?:eyes|voice|you|village|schedule|account|process|memory|move|inbox)|Image: source):/;
+const NOTE = /^\[(?:Oasis (?:eyes|voice|you|village|schedule|account|process|memory|move|restart|inbox)|Image: source):/;
 const COMPACTED = /^This session is being continued from a previous conversation that ran out of context/;
 const WRITES = /^(Edit|Write|MultiEdit|NotebookEdit|apply_patch|write_file|edit_file|replace|str_replace_editor|patch)$/i;
 const FILE_KEYS = ['file_path', 'notebook_path', 'path', 'filePath', 'target_file'];
@@ -111,22 +111,57 @@ export function speakerOf(e) {
   }
 }
 
-/** Events, oldest first -> [{ who, text, ts, owner? }] for talk and [{ tool, ts, wrote? }] for tool calls. failed and seen are shared between the pieces of one thread. clean takes secrets out, before anything is cut. */
-export function threadEntries(events, { failed = new Set(), seen = new Set(), replays = false, clean = same } = {}) {
-  for (const e of events || []) if (e?.kind === 'tool.end' && e.isError && e.toolUseId) failed.add(e.toolUseId);
+/** What a thread says where he dropped a job that had begun, and in front of the message that job came with. */
+export const DROPPED_LINE = '(The owner stopped the job this agent was in the middle of, and dropped it. It is over: it is not taken up again unless he asks for it.)';
+export const DROPPED_FRONT = '(He stopped this job later and dropped it: do not take it up again unless he asks for it.) ';
+
+/**
+ * The messages of a job he dropped, marked as such: they travel further than the line of the drop itself (his own words go
+ * first in every hand-over). A carry-on note that names none (its job began in another app) is about everything said to
+ * the agent since its last finished turn; where no turn's end is known, or nothing stands after it
+ * (typed while the turn before still ran: Hacker, 25 Dec), since the message that began the last turn.
+ */
+export function withDroppedJobs(entries) {
+  const list = entries || [];
+  const hit = new Set();
+  list.forEach((e, i) => {
+    if (!e.dropped) return;
+    if (e.dropped.length) for (const x of list.slice(0, i)) { if (x.id && e.dropped.includes(x.id)) hit.add(x); }
+    else {
+      const asked = (r) => !r.tool && !r.dropped && r.who !== 'you' && r.who !== OWN_SUMMARY;
+      const before = list.slice(0, i);
+      const since = (n) => before.slice(Math.max(0, n)).filter(asked);
+      const open = since(before.findLastIndex((r) => r.ended) + 1);
+      const last = () => since(before.findLastIndex((r) => asked(r) && !r.folded));
+      for (const x of before.some((r) => r.ended) && open.length ? open : last()) hit.add(x);
+    }
+  });
+  return hit.size ? list.map((e) => (hit.has(e) ? { ...e, text: `${DROPPED_FRONT}${e.text}` } : e)) : list;
+}
+
+/** Events, oldest first -> [{ who, text, ts, id?, owner?, folded? }] for talk (folded: it came in during a turn; ended: a turn finished with this row), { dropped: [uuids] } with it where he dropped a job, and [{ tool, ts, wrote? }] for tool calls. failed and seen are shared between the pieces of one thread. clean takes secrets out, before anything is cut. */
+export function threadEntries(events, { failed = new Set(), seen = new Set(), dropped = new Set(), replays = false, clean = same } = {}) {
+  for (const e of events || []) {
+    if (e?.kind === 'tool.end' && e.isError && e.toolUseId) failed.add(e.toolUseId);
+    if (e?.kind === 'user.consumed' && e.dropped && e.dropped !== 'expired' && e.uuid) dropped.add(e.uuid);
+  }
   const out = [];
   for (const e of events || []) {
     if (!e || e.parentToolUseId) continue;
     const ts = Number(e.ts) || 0;
     if ((e.kind === 'user' || e.kind === 'user.sent') && e.text) {
       if ((e.replay && !replays) || e.auto === 'resume') continue;
-      if (e.uuid) { if (seen.has(e.uuid)) continue; seen.add(e.uuid); }
+      if (e.uuid) { if (dropped.has(e.uuid) || seen.has(e.uuid)) continue; seen.add(e.uuid); }
       const who = speakerOf(e);
       if (!who) continue;
       const st = e.from ? null : readOriginLine(e.text);
       const text = clean(withoutNotes(st ? st.text : e.text));
       const pictures = Array.isArray(e.images) ? e.images.length : 0;
-      if (text || pictures) out.push({ who, text: `${text}${pictures ? `${text ? '\n' : ''}(${pictures} picture${pictures === 1 ? '' : 's'} came with it)` : ''}`, ts, ...(who === 'the owner' ? { owner: true } : {}) });
+      if (text || pictures) out.push({ who, text: `${text}${pictures ? `${text ? '\n' : ''}(${pictures} picture${pictures === 1 ? '' : 's'} came with it)` : ''}`, ts, ...(e.uuid ? { id: e.uuid } : {}), ...(e.folded ? { folded: true } : {}), ...(who === 'the owner' ? { owner: true } : {}) });
+    } else if (e.kind === 'user.consumed' && e.dropped && Array.isArray(e.job)) {
+      out.push({ who: 'the Oasis', text: DROPPED_LINE, ts, dropped: e.job });
+    } else if (e.kind === 'turn.end') {
+      if (out.length && !e.limit && !e.isError && ['end_turn', 'question-text'].includes(e.reason)) out[out.length - 1].ended = true;
     } else if (e.kind === 'text' && e.text) {
       // A compaction may write a kept message down a second time.
       const key = e.messageId ? `${e.messageId} ${e.text}` : null;
@@ -157,10 +192,11 @@ function cleanInput(v, clean, depth = 0) {
 export function transcriptEvents(agentId, lines, clean = same) {
   const events = [];
   let ts = 0;
+  let folded = false;
   const norm = new Normalizer(agentId, (kind, payload) => {
     if (kind !== 'user' && kind !== 'text' && kind !== 'tool.start') return;
     const unknown = kind === 'user' && payload.from?.kind === 'owner' && !payload.origin;
-    events.push({ ...payload, kind, ts, ...(unknown ? { from: undefined } : {}) });
+    events.push({ ...payload, kind, ts, ...(folded ? { folded: true } : {}), ...(unknown ? { from: undefined } : {}) });
   }, { mode: 'observe', uncut: true });
   for (const line of lines) {
     let rec;
@@ -168,12 +204,14 @@ export function transcriptEvents(agentId, lines, clean = same) {
     if (!rec || rec.isSidechain) continue;
     ts = Date.parse(rec.timestamp) || 0;
     if (rec.type === 'attachment' && rec.attachment?.type === 'queued_command' && rec.attachment.prompt) {
-      norm.handleRecord({ type: 'user', uuid: rec.uuid, isMeta: rec.attachment.isMeta === true, message: { role: 'user', content: rec.attachment.prompt } });
+      folded = true;
+      try { norm.handleRecord({ type: 'user', uuid: rec.uuid, isMeta: rec.attachment.isMeta === true, message: { role: 'user', content: rec.attachment.prompt } }); } finally { folded = false; }
     } else if (rec.type === 'user' && Array.isArray(rec.message?.content) && rec.message.content.some((b) => b?.type === 'tool_result')) {
       for (const b of rec.message.content) if (b?.type === 'tool_result' && b.is_error) events.push({ kind: 'tool.end', toolUseId: b.tool_use_id, isError: true, ts });
     } else if (rec.type === 'assistant' && Array.isArray(rec.message?.content)) {
       // The normalizer makes a tool's line and cuts it: its secrets go first.
       norm.handleRecord({ ...rec, message: { ...rec.message, content: rec.message.content.map((b) => (b?.type === 'tool_use' ? { ...b, input: cleanInput(b.input, clean) } : b)) } });
+      if (rec.message.stop_reason === 'end_turn' && !rec.isApiErrorMessage) events.push({ kind: 'turn.end', reason: 'end_turn', ts });
     } else if (rec.type === 'user' || rec.type === 'assistant') norm.handleRecord(rec);
   }
   return events;
@@ -205,6 +243,9 @@ export function threadStores({ current = null, stretches = [], backTo = null, no
   return stores;
 }
 
+/** The stretches from after its last new thread that somebody put it on (newThread): what was before is not to come back. */
+export const sinceFresh = (stretches, freshSince) => (Array.isArray(stretches) ? stretches : []).filter((s) => !(s?.endedAt < freshSince));
+
 /** The stretches after the last one of this session (all of them when it has none). */
 export function sinceSession(stretches, sessionId) {
   const list = Array.isArray(stretches) ? stretches : [];
@@ -218,9 +259,10 @@ const sizeOf = (e) => tokensOf(e.tool || e.who) + (e.tool ? 1 : tokensOf(e.text)
  * The newest part of a thread, at least `want` characters where there are that many, and on until `wantOwner` characters
  * of the owner's own are among them. Reads backwards, a piece at a time, and lets the engine breathe between two pieces. -> { entries (oldest first), complete (its first message was reached) }
  */
-export async function readThread({ stores, agentId = 'agent', want = BRIEF_TOKENS * 3 + OVERFLOW_CHARS, wantOwner = 0, maxBytes = READ_MAX_BYTES, piece = PIECE, clean = same }) {
+export async function readThread({ stores, agentId = 'agent', want = BRIEF_TOKENS * 3 + OVERFLOW_CHARS, wantOwner = 0, maxBytes = READ_MAX_BYTES, piece = PIECE, clean = same, skip = null }) {
   const failed = new Set();
   const seen = new Set();
+  const dropped = new Set(skip || []);
   const pieces = [];
   let chars = 0;
   let owners = 0;
@@ -246,7 +288,7 @@ export async function readThread({ stores, agentId = 'agent', want = BRIEF_TOKEN
         let before = false;
         // Its own stretch of a shared file only, and that before anything counts as seen: the rest is read with its own stretch.
         if (s.until) { before = events.some((e) => e.ts && e.ts <= s.after); events = events.filter((e) => e.ts > s.after && e.ts <= s.until); }
-        const got = threadEntries(events, { failed, seen, replays: !claude, clean });
+        const got = threadEntries(events, { failed, seen, dropped, replays: !claude, clean });
         pieces.push(got);
         for (const e of got) { chars += charsOf(e); if (e.owner) owners += charsOf(e); }
         end = from === 0 || before ? 0 : first;
@@ -267,6 +309,26 @@ export function withNewest(entries, live) {
   const near = new Set(entries.filter((e) => e.ts > last - 60_000).map(key)); // the two clocks differ by a little
   return [...entries, ...live.filter((e) => e.ts > last && !near.has(key(e)))];
 }
+
+/**
+ * The jobs he dropped at a Claude agent, put back into its thread: a Claude transcript has no line for that, and what is
+ * in memory is gone after an engine restart. times: when (agent.js dropPending); one that memory still tells of stays one.
+ */
+export function withDrops(entries, times, now = Date.now()) {
+  const out = [...entries];
+  for (const ts of times || []) {
+    if (ts > now) continue; // written while this PC's clock was wrong: it would end the newest job
+    if (out.some((e) => e.dropped && Math.abs(e.ts - ts) < 2000)) continue;
+    const at = out.findIndex((e) => e.ts > ts);
+    const row = { who: 'the Oasis', text: DROPPED_LINE, ts, dropped: [] };
+    // Older than all that was read: the brief of the move before tells of it, or nothing does any more.
+    if (at !== 0 && out.length) out.splice(at < 0 ? out.length : at, 0, row);
+  }
+  return out;
+}
+
+/** The times of dropped jobs as kept with the agent: the newest twenty. */
+export const cleanDrops = (v) => (Array.isArray(v) ? v.filter((t) => Number.isFinite(t) && t > 0).slice(-20) : []);
 
 /** A message in about `size` tokens: both its ends, with what is missing said in between. */
 function bothEnds(e, size, front = 0.5) {

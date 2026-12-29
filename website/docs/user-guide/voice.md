@@ -7,7 +7,7 @@ sidebar_position: 4
 
 ## Talking to agents (voice typing)
 
-Press **T** next to an agent, or the microphone in its panel, and talk: the words appear as you speak, and **Enter** sends them. **T** again stops the microphone; what you said stays in the box.
+Press **V** next to an agent, or the microphone in its panel, and talk: the words appear as you speak, and **Enter** sends them. **V** again stops the microphone; what you said stays in the box.
 
 Which engine turns your voice into text, best first:
 

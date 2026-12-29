@@ -26,6 +26,8 @@ import { setWorkInMindcraft } from './work-vow-client'
 import { MindcraftVoiceCards } from './VillageVoiceWidget'
 import { MindcraftWindowScope } from './mindcraft-window-scope'
 import { CompanyMindcraft } from './CompanyMindcraft'
+import { showNotice } from '../forge/GlobalNotice'
+import { changeFailedLine, sendChange } from '../../lib/change-words'
 import { formatClock, type MindcraftBook, type WorkSnapshot } from '../../lib/village/work-vow'
 import { workingWords } from '../../lib/village/message-read'
 
@@ -66,13 +68,15 @@ function TodayBox({ tab, snapshot, mine, theirs, working }: { tab: 'carbon' | 's
   const color = carbon ? '#f1dca8' : '#d8b4fe'
   return (
     <div data-mindcraft="today-box" className="flex min-w-0 flex-col items-start gap-0.5 pl-1">
-      <div className="text-[11px] uppercase tracking-[0.18em] text-white/50">{carbon ? 'your time today' : "your agents' time today"}</div>
-      <div className="flex flex-wrap items-baseline gap-x-3">
-        <span className="mc-clock text-[34px] font-bold leading-none tabular-nums" style={{ color }}>{formatClock(seconds)}</span>
-        <span className="text-[17px] font-bold tabular-nums text-white/75">{Math.round(xp * 10) / 10} XP</span>
+      <div className="mc-head-time flex min-w-0 flex-col items-start gap-0.5">
+        <div className="mc-head-label text-[11px] uppercase tracking-[0.18em] text-white/50">{carbon ? 'your time today' : "your agents' time today"}</div>
+        <div className="flex flex-wrap items-baseline gap-x-3">
+          <span className="mc-clock text-[34px] font-bold leading-none tabular-nums" style={{ color }}>{formatClock(seconds)}</span>
+          <span className="text-[17px] font-bold tabular-nums text-white/75">{Math.round(xp * 10) / 10} XP</span>
+        </div>
       </div>
       {!carbon && (
-        <div className="max-w-full text-[13px] leading-snug text-white/85">
+        <div className="mc-head-working max-w-full text-[13px] leading-snug text-white/85">
           {list.length === 0 ? 'No agent is working right now.' : (
             <>
               <b style={{ color }}>{list.length} working now: </b>
@@ -139,7 +143,7 @@ function LocalMindcraft({ carbonFile, siliconFile }: MindcraftTarget) {
   }, [load])
 
   const post = async (body: unknown) => {
-    await fetch('/api/village/work', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null)
+    await sendChange('/api/village/work', body).catch(error => showNotice(changeFailedLine('The valor with nothing in focus', error)))
     void load()
   }
 
@@ -155,13 +159,15 @@ function LocalMindcraft({ carbonFile, siliconFile }: MindcraftTarget) {
     <div className="mc-scope flex h-full min-h-0 flex-col gap-3">
       {/* The title in the middle, the valor selector at the right, never over each other (three columns). */}
       {/* One short header (the owner, 2026-11-26: "the whole header less than 50% as tall"): today's time top left,
-          Mindcraft and its two tabs in the middle, the valor selector top right beside the X. */}
-      <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-start gap-3 pr-12 pt-3">
+          Mindcraft and its tabs in the middle, the valor selector top right beside the X. With Stats open beside it the
+          window is half as wide: the tabs then take a row of their own (mc-head in mindcraft-look.tsx). */}
+      <div className="mc-head shrink-0">
+      <div className="mc-head-grid grid grid-cols-[1fr_auto_1fr] items-start gap-3 pr-12 pt-3">
         <TodayBox tab={tab === 'silicon' ? 'silicon' : 'carbon'} snapshot={snapshot} mine={mine} theirs={theirs} working={live.working} />
-        <div className="flex flex-col items-center gap-1.5">
+        <div className="mc-head-middle flex flex-col items-center gap-1.5">
           <div className="mc-title text-center text-[38px] leading-none tracking-[0.08em]">Mindcraft</div>
-          {vow && <div className="mc-note text-center" style={{ fontSize: 17 }}>{vow.label}.</div>}
-          <div className="flex flex-wrap justify-center gap-2.5">
+          {vow && <div className="mc-note mc-head-vow text-center" style={{ fontSize: 17 }}>{vow.label}.</div>}
+          <div className="mc-head-tabs flex flex-wrap justify-center gap-2.5">
             {tabs.map(item => (
               <button key={item.id} type="button" onClick={() => setTab(item.id)} className="mc-tab" style={{ minWidth: 170 }} data-on={tab === item.id ? '1' : '0'}>
                 <div>{item.label}</div>
@@ -169,7 +175,7 @@ function LocalMindcraft({ carbonFile, siliconFile }: MindcraftTarget) {
             ))}
           </div>
         </div>
-        <label className="mc-field flex items-center gap-2 justify-self-end px-2.5 py-1.5 text-[13px]" title="What a minute is worth when no agent and no mission is open">
+        <label className="mc-field mc-head-valor flex items-center gap-2 justify-self-end px-2.5 py-1.5 text-[13px]" title="What a minute is worth when no agent and no mission is open">
           Valor with nothing in focus
           <select
             value={String(snapshot.settings.freeValor)}
@@ -180,6 +186,7 @@ function LocalMindcraft({ carbonFile, siliconFile }: MindcraftTarget) {
             {[...new Set([0, 0.3, 0.5, 0.7, 0.8, 1, snapshot.settings.freeValor])].sort((a, b) => a - b).map(value => <option key={value} value={String(value)}>×{value}</option>)}
           </select>
         </label>
+      </div>
       </div>
       {/* Each mission list and detail owns its scroll; the outer board keeps the available height. */}
       {/* Full window width (M9, 6 Dec: not the middle 70%). */}

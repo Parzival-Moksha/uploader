@@ -34,9 +34,11 @@ import type {
 } from '../../lib/agent-engine-types'
 import { ENGINE_RUNTIMES, isAcpRuntime } from '../../lib/agent-engine-types'
 import type { MazedResident } from '../../lib/village/mazed-residents'
+import { guideHello } from '../../lib/village/guide'
 import { isOasisNoteOnly } from '../../lib/village/oasis-notes'
 import { withoutRawData } from '../../lib/village/raw-data'
 import { mergeRunningSubagents } from '../../lib/village/running-subagents'
+import { isOwnerTurn } from '../../lib/village/village-talk'
 import { cleanWatch, type WatchRecord } from '../../lib/village/watch-video'
 
 export const AGENT_LOG_LIMIT = 300
@@ -153,7 +155,7 @@ export type AgentLogEntry =
       result?: string
       observed?: boolean
     })
-  | (LogBase & { type: 'notice'; level: 'info' | 'warn' | 'error'; text: string; /** 'use-api-key': an expired login beside an unused key; the thread offers his one press (engine api-key.js). */ action?: 'use-api-key'; agentId?: string; /** 'runtime-move': the line between two stretches of one thread (engine stretches.js). */ subtype?: string })
+  | (LogBase & { type: 'notice'; level: 'info' | 'warn' | 'error'; text: string; /** 'use-api-key': an expired login beside an unused key; the thread offers his one press (engine api-key.js). */ action?: 'use-api-key'; agentId?: string; /** 'runtime-move': the line between two stretches of one thread (engine stretches.js). */ subtype?: string; /** The engine's own words behind a plain sentence: shown on a click. */ details?: string })
 
 export type AgentLogEntryType = AgentLogEntry['type']
 
@@ -226,6 +228,8 @@ export interface EngineAgentState {
   resolvedModel: string | null
   permissionMode: string | null
   effectivePermissionMode: string | null
+  /** What the panel says when "it asks" would not be true (an engine older than it sends none). */
+  asksNote: string | null
   effort: string | null
   /** The effort the process runs with (the CLI default when `effort` is null). */
   resolvedEffort: string | null
@@ -267,6 +271,8 @@ export interface EngineAgentState {
   comes: boolean | null
   /** Locked by the owner: its settings say so in one word, and only his page changes them or unlocks it. */
   locked: boolean
+  /** It could not be built at the engine's start; statusReason says why. */
+  unbuilt: boolean
   /** Only its allowed list: anything else refused with one line, no card. */
   allowedOnly: boolean
   /** Its build profile ('While building: these tools') and the build in its body now (engine build.js). */
@@ -277,7 +283,7 @@ export interface EngineAgentState {
   /** Requests standing on it that only his Yes or No answers (engine confirm.js asks). It works on meanwhile. */
   asks: EngineOwnerAsk[]
   /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
-  bookedMove: { runtime: string; mode?: string; at: number } | null
+  bookedMove: { runtime: string; mode?: string; promised?: string; at: number } | null
   beforeStanding?: { mode: string | null } | null
   /** When it wakes up on its own (engine schedule.js). undefined fields stay null on engines older than schedules. */
   schedule: EngineSchedule | null
@@ -293,6 +299,8 @@ export interface EngineAgentState {
   turnSince: number | null
   alive: boolean
   pendingUser: number
+  /** Messages kept after Stop while the app was opening (hermes.js stopHeld). */
+  heldWaiting: number
   models: EngineModelInfo[] | null
   todos: EngineTodo[]
   todoSource: string | null
@@ -464,6 +472,7 @@ export function createAgentState(
     resolvedModel: null,
     permissionMode: null,
     effectivePermissionMode: null,
+    asksNote: null,
     effort: null,
     resolvedEffort: null,
     eyes: null,
@@ -487,6 +496,7 @@ export function createAgentState(
     watch: null,
     comes: null,
     locked: false,
+    unbuilt: false,
     allowedOnly: false,
     buildProfile: null,
     buildBody: null,
@@ -504,6 +514,7 @@ export function createAgentState(
     turnSince: null,
     alive: kind !== 'owned',
     pendingUser: 0,
+    heldWaiting: 0,
     models: null,
     todos: [],
     todoSource: null,
@@ -580,6 +591,19 @@ export function cleanPastBuilds(value: unknown): EnginePastBuild[] {
     .filter(b => typeof b.sessionId === 'string' && b.sessionId && typeof b.name === 'string')
     .map(b => ({ name: String(b.name).slice(0, 60), sessionId: String(b.sessionId).slice(0, 80), endedAt: typeof b.endedAt === 'number' ? b.endedAt : null, state: typeof b.state === 'string' ? b.state.slice(0, 20) : null }))
     .slice(-20)
+}
+
+/** A user row as the thread shows it: the guide's first message is one human line, never our instruction (guide.ts). */
+function asShown<T extends Extract<AgentLogEntry, { type: 'user' }>>(row: T, cwd: string | null): T {
+  const hello = guideHello(row.text, cwd)
+  return hello && isOwnerTurn(row) ? { ...row, text: hello } : row
+}
+
+/** The log once the agent's folder is known: rows that came before it are looked at again (a page load reads the old
+ *  messages first, then who the agent is). */
+function logWithFolder(agent: EngineAgentState, cwd: string | null | undefined): AgentLogEntry[] {
+  if (agent.cwd || !cwd || !agent.log.some(row => row.type === 'user')) return agent.log
+  return agent.log.map(row => (row.type === 'user' ? asShown(row, cwd) : row))
 }
 
 /** A turn's sender as the page keeps it, or null. */
@@ -672,6 +696,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     name: snap.name || agent.name,
     title: snap.title ?? agent.title,
     cwd: snap.cwd ?? agent.cwd,
+    log: logWithFolder(agent, snap.cwd),
     sessionId: snap.sessionId ?? agent.sessionId,
     identity: snap.identity ?? agent.identity,
     sessionPath: snap.sessionPath ?? agent.sessionPath,
@@ -679,7 +704,8 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     // Model events are fresher than a last-turn snapshot only within the same harness.
     resolvedModel: moved ? snap.resolvedModel ?? null : agent.resolvedModel ?? snap.resolvedModel ?? null,
     permissionMode: snap.permissionMode !== undefined ? snap.permissionMode : agent.permissionMode,
-    effectivePermissionMode: snap.runtime === 'gemini' && Object.prototype.hasOwnProperty.call(snap, 'effectivePermissionMode') ? snap.effectivePermissionMode ?? null : snap.effectivePermissionMode ?? agent.effectivePermissionMode,
+    effectivePermissionMode: (snap.runtime === 'gemini' || snap.runtime === 'grok' || snap.runtime === 'hermes' || snap.runtime === 'pi') && Object.prototype.hasOwnProperty.call(snap, 'effectivePermissionMode') ? snap.effectivePermissionMode ?? null : snap.effectivePermissionMode ?? agent.effectivePermissionMode,
+    asksNote: snap.asksNote !== undefined ? snap.asksNote : moved ? null : agent.asksNote,
     // null is a real value ("back to the default"); only a missing field keeps the old one.
     effort: snap.effort !== undefined ? snap.effort : agent.effort,
     resolvedEffort: snap.resolvedEffort !== undefined ? snap.resolvedEffort : agent.resolvedEffort,
@@ -707,6 +733,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     comes: typeof snap.comes === 'boolean' ? snap.comes : null,
     // A snapshot leaves these out when false (agent.js snapshot): a missing field on a fresh snapshot is false.
     locked: snap.locked === true,
+    unbuilt: snap.unbuilt === true,
     allowedOnly: snap.allowedOnly === true,
     buildProfile: snap.buildProfile !== undefined ? snap.buildProfile ?? null : clearClaudeOnly ? null : agent.buildProfile,
     buildBody: snap.building !== undefined ? (snap.building && snap.building.title && typeof snap.building.startedAt === 'number' ? { title: snap.building.title, startedAt: snap.building.startedAt, by: snap.building.by ?? null, model: snap.building.model ?? null } : null) : agent.buildBody,
@@ -725,6 +752,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     turnSince: turnSinceOf(agent, status, snap, at),
     alive: typeof snap.alive === 'boolean' ? snap.alive : agent.alive,
     pendingUser: typeof snap.pendingUser === 'number' ? snap.pendingUser : agent.pendingUser,
+    heldWaiting: typeof snap.heldWaiting === 'number' ? snap.heldWaiting : moved ? 0 : agent.heldWaiting,
     models: snap.models && snap.models.length ? snap.models : moved ? null : agent.models,
     context: snap.context ? normalizeContext(snap.context) : agent.context,
     decisions,
@@ -911,6 +939,14 @@ export function foldAgentEvent(agent: EngineAgentState, event: EngineEvent, ctx:
   return { ...next, log: [...next.log.slice(0, -1), { ...last, at }] }
 }
 
+/** "Codex could not load session 18b98f88 (no rollout found ...): a new one starts" (engine hermes.js) in plain words. */
+function threadNotLoaded(raw: string): { text: string; details: string } | null {
+  if (!/^.{1,60} could not load session /.test(raw)) return null
+  // Some apps are handed the end of the lost thread with the next message; the engine says so when it is true.
+  const carried = /your next message takes the newest part/.test(raw) ? ' Your next message brings the newest part of the old one along.' : ''
+  return { text: `The earlier conversation could not be loaded, so this one starts fresh.${carried}`, details: raw }
+}
+
 function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: FoldContext): EngineAgentState {
   if (!FOLDED_KINDS.has(event.kind)) return agent
   const e = event as KnownEngineEvent
@@ -925,8 +961,10 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         ...a,
         sessionId: e.sessionId || a.sessionId,
         resolvedModel: e.model || a.resolvedModel,
-        effectivePermissionMode: e.permissionMode || a.effectivePermissionMode,
+        effectivePermissionMode: e.asksNote !== undefined ? e.permissionMode ?? null : e.permissionMode || a.effectivePermissionMode,
+        asksNote: e.asksNote !== undefined ? e.asksNote : a.asksNote,
         cwd: a.cwd || e.cwd || null,
+        log: logWithFolder(a, e.cwd),
         sessionPath: a.sessionPath || e.sessionPath || null,
       }
       if (!a.log.some(entry => entry.type === 'session')) {
@@ -949,7 +987,8 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         models: e.models && e.models.length ? e.models : a.models,
         title: e.title || a.title,
         resolvedEffort: e.resolvedEffort !== undefined ? e.resolvedEffort : a.resolvedEffort,
-        effectivePermissionMode: a.effectivePermissionMode || e.permissionMode || null,
+        effectivePermissionMode: e.asksNote !== undefined ? e.permissionMode ?? null : a.effectivePermissionMode || e.permissionMode || null,
+        asksNote: e.asksNote !== undefined ? e.asksNote : a.asksNote,
         modes: Array.isArray(e.modes) && e.modes.length ? e.modes : a.modes,
       }
 
@@ -974,7 +1013,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
       // at once, marked as waiting. Its user.sent (same uuid) turns this entry into the sent message.
       const waits = { why: String(e.why || 'fuel'), until: typeof e.until === 'number' && Number.isFinite(e.until) ? e.until : null }
       if (hasLog(a, `u:${e.uuid}`)) return updateLog(a, `u:${e.uuid}`, entry => (entry.type === 'user' && entry.state === 'waiting' ? { ...entry, waits } : entry))
-      return pushLog(a, {
+      return pushLog(a, asShown({
         type: 'user',
         key: `u:${e.uuid}`,
         ts,
@@ -987,12 +1026,12 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         ...(e.auto === 'schedule' ? { scheduled: e.scheduled || 'scheduled' } : {}),
         ...(typeof e.origin === 'string' ? { origin: e.origin } : {}),
         ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}),
-      })
+      }, a.cwd))
     }
 
     case 'user.sent': {
       const key = `u:${e.uuid}`
-      const sent = {
+      const sent = asShown({
         type: 'user' as const,
         key,
         ts,
@@ -1007,7 +1046,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         ...(e.auto === 'resume' ? { engineNote: true } : {}),
         ...(typeof e.origin === 'string' ? { origin: e.origin } : {}),
         ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}),
-      }
+      }, a.cwd)
       let existing: AgentLogEntry | null = null
       for (let i = a.log.length - 1; i >= 0; i -= 1) if (a.log[i].key === key) { existing = a.log[i]; break }
       if (existing?.type === 'user') {
@@ -1043,7 +1082,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
 
     case 'user.consumed': {
       a = { ...a, pendingUser: Math.max(0, a.pendingUser - 1) }
-      return updateLog(a, `u:${e.uuid}`, entry => (entry.type === 'user' ? { ...entry, state: e.folded ? 'folded' : 'taken', ...(e.dropped && e.dropped !== 'expired' ? { dropped: true } : { takenAt: ts, takenOrder: a.order }), ...(e.startedItself === true ? { intoOwnTurn: true } : {}) } : entry))
+      return updateLog(a, `u:${e.uuid}`, entry => (entry.type === 'user' ? { ...entry, waits: undefined, state: e.folded ? 'folded' : 'taken', ...(e.dropped && e.dropped !== 'expired' ? { dropped: true } : { takenAt: ts, takenOrder: a.order }), ...(e.startedItself === true ? { intoOwnTurn: true } : {}) } : entry))
     }
 
     case 'user': {
@@ -1054,7 +1093,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
       if (e.replay && isAcpRuntime(a.runtime) && a.log[a.log.length - 1]?.type === 'user' && isOasisNoteOnly(e.text)) return a
       if (e.uuid) key = `u:${e.uuid}`
       else [key, a] = nextKey(a, 'u')
-      return pushLog(a, { type: 'user', key, ts, text: withoutRawData(e.text || ''), state: 'seen', history, ...(e.images?.length ? { images: e.images } : {}), ...(e.scheduled ? { scheduled: e.scheduled } : {}), ...(typeof e.origin === 'string' ? { origin: e.origin } : {}), ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}) })
+      return pushLog(a, asShown({ type: 'user', key, ts, text: withoutRawData(e.text || ''), state: 'seen', history, ...(e.images?.length ? { images: e.images } : {}), ...(e.scheduled ? { scheduled: e.scheduled } : {}), ...(typeof e.origin === 'string' ? { origin: e.origin } : {}), ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}) }, a.cwd))
     }
 
     case 'text.delta': {
@@ -1262,8 +1301,12 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
       return { ...a, context: normalizeContext(e) }
 
     case 'notice': {
+      // After a restart the engine says "resumed 18b98f88: history above is from the transcript". No news for a reader
+      // (Degen's walk, 27 Dec). Its other line of this subtype, a thread that could not be loaded, is news and stays.
+      if (e.subtype === 'history' && /^resumed\b/.test(e.text || '')) return a
+      const lost = e.subtype === 'history' ? threadNotLoaded(e.text || '') : null
       ;[key, a] = nextKey(a, 'n')
-      return pushLog(a, { type: 'notice', key, ts, level: 'info', text: e.text || e.subtype || 'notice', history, ...(e.subtype === 'runtime-move' ? { subtype: 'runtime-move' } : {}), ...(e.action === 'use-api-key' && !history ? { action: 'use-api-key' as const, agentId: a.id } : {}) })
+      return pushLog(a, { type: 'notice', key, ts, level: 'info', text: e.text || e.subtype || 'notice', history, ...lost, ...(e.subtype === 'runtime-move' ? { subtype: 'runtime-move' } : {}), ...(e.action === 'use-api-key' && !history ? { action: 'use-api-key' as const, agentId: a.id } : {}) })
     }
 
     case 'error': {
@@ -1292,7 +1335,8 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
 
     case 'exit': {
       // Moving to another Claude account (engine accounts.js): the same session starts again at once, no news.
-      if (e.switching) return { ...a, alive: false, live: null, pendingUser: 0 }
+      // His Stop while its app was opening: the line above it says so, and a red one would read like a fault (Citizens, 25 Dec).
+      if (e.switching || e.stopped || e.quiet) return { ...a, alive: false, live: null, pendingUser: 0 }
       ;[key, a] = nextKey(a, 'q')
       const stderr = Array.isArray(e.stderr) && e.stderr.length ? `: ${e.stderr.join(' | ')}` : ''
       a = { ...a, alive: false, live: null, pendingUser: 0 }
@@ -1324,7 +1368,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
 
     case 'mode': {
       if (!e.permissionMode) return a
-      a = { ...a, permissionMode: e.permissionMode, effectivePermissionMode: e.permissionMode }
+      a = { ...a, permissionMode: e.permissionMode, effectivePermissionMode: e.effective !== undefined ? e.effective : e.permissionMode, asksNote: e.asksNote ?? null }
       ;[key, a] = nextKey(a, 'o')
       return pushLog(a, {
         type: 'notice',
@@ -1739,7 +1783,7 @@ export function prependHistory(
 ): EngineAgentState {
   let piece = createAgentState(agent.id, agent.firstSeenAt)
   // historyFrom set: the piece folds under the history cap, not the live one.
-  piece = { ...piece, kind: agent.kind, owned: agent.owned, historyFrom: from }
+  piece = { ...piece, kind: agent.kind, owned: agent.owned, cwd: agent.cwd, historyFrom: from }
   for (const event of events) piece = foldAgentEvent(piece, { ...event, history: true } as EngineEvent, { focused: false, live: false })
   let log = agent.log
   if (anchor) {

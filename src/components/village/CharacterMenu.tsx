@@ -44,6 +44,7 @@ import { getKeychainState, refreshKeychainIfOlder, setKeychainShown, subscribeKe
 import { SkillMapBoard } from './VillageAcademyMap'
 import { HostedAcademyPanel } from './HostedAcademyPanel'
 import { KeychainPanel } from './VillageAcademyKeychain'
+import { resolveLocalSheetSkill } from '../../lib/village/local-academy-play'
 import { AcademySheet } from './VillageAcademyReader'
 import { isTypingTarget } from './village-actions'
 import { AvatarGallery } from '../forge/AvatarGallery'
@@ -193,19 +194,20 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
   }
 
   return (
-    <KitCard>
-      <div className="flex flex-col items-center gap-3 [@media(max-height:500px)]:gap-2">
-        <button type="button" title="Change your picture" data-character-picture onClick={() => setChoosing(value => !value)} className="group relative h-36 w-36 overflow-hidden rounded-full [@media(max-height:500px)]:h-16 [@media(max-height:500px)]:w-16" style={{ boxShadow: '0 0 0 2px var(--kit-accent, rgba(201,162,86,0.7)), 0 0 26px rgba(245,201,106,0.3)' }}>
+    <KitCard className="max-[700px]:!p-2.5">
+      <div className="flex flex-col items-center gap-3 max-[700px]:flex-row max-[700px]:items-center max-[700px]:gap-3 [@media(max-height:500px)]:gap-2">
+        <button type="button" title="Change your picture" data-character-picture onClick={() => setChoosing(value => !value)} className="group relative h-36 w-36 shrink-0 overflow-hidden rounded-full max-[700px]:h-14 max-[700px]:w-14 [@media(max-height:500px)]:h-16 [@media(max-height:500px)]:w-16" style={{ boxShadow: '0 0 0 2px var(--kit-accent, rgba(201,162,86,0.7)), 0 0 26px rgba(245,201,106,0.3)' }}>
           {/* The first letter underneath; the picture over it, or gone if it does not load. */}
-          <span className={`${TEXT.title} absolute inset-0 flex items-center justify-center text-[56px] [@media(max-height:500px)]:text-[28px]`}>{badgeInitialsForName(shownName)}</span>
+          <span className={`${TEXT.title} absolute inset-0 flex items-center justify-center text-[56px] max-[700px]:text-[24px] [@media(max-height:500px)]:text-[28px]`}>{badgeInitialsForName(shownName)}</span>
           {picture && (
             // eslint-disable-next-line @next/next/no-img-element
             <img key={picture} src={picture} alt="" className="relative h-full w-full object-cover" onError={event => { event.currentTarget.style.display = 'none' }} />
           )}
           <span className="absolute inset-x-0 bottom-0 bg-black/55 py-1 text-center text-[11px] font-bold uppercase tracking-[0.12em] text-white opacity-0 transition-opacity group-hover:opacity-100">{busy === 'file' || busy === 'body' ? 'saving…' : 'change'}</span>
         </button>
+        <div className="flex min-w-0 flex-1 flex-col items-center gap-2 max-[700px]:items-start max-[700px]:gap-1.5">
         {choosing && (
-          <div className="flex flex-wrap justify-center gap-2" data-character-picture-choices>
+          <div className="flex flex-wrap justify-center gap-2 max-[700px]:justify-start" data-character-picture-choices>
             <KitButton onClick={() => fileRef.current?.click()} disabled={busy !== null}>{busy === 'file' ? 'Saving…' : 'From a file'}</KitButton>
             <KitButton onClick={() => void fromBody()} disabled={busy !== null} title="A head-and-shoulders picture of the body you wear">{busy === 'body' ? 'Drawing…' : 'Portrait of my body'}</KitButton>
           </div>
@@ -222,19 +224,20 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
             </div>
           </div>
         ) : (
-          <div className="text-center">
-            <div className={`${TEXT.title} text-[24px] leading-tight [@media(max-height:500px)]:text-[18px]`} data-character-name>{shownName}</div>
+          <div className="min-w-0 text-center max-[700px]:text-left">
+            <div className={`${TEXT.title} truncate text-[24px] leading-tight max-[700px]:text-[18px] [@media(max-height:500px)]:text-[18px]`} data-character-name>{shownName}</div>
             {/* No level title (the owner, 26 Nov: drop them for now): Level 5 and nothing else. */}
-            <div className={`${TEXT.label} mt-1 [@media(max-height:500px)]:mt-0.5`}>Level {profile.level}</div>
+            <div className={`${TEXT.label} mt-1 max-[700px]:mt-0.5 [@media(max-height:500px)]:mt-0.5`}>Level {profile.level}</div>
             {profile.bio && <div className={`${TEXT.note} mt-1 [@media(max-height:500px)]:mt-0.5 [@media(max-height:500px)]:text-[12px]`}>{profile.bio}</div>}
           </div>
         )}
-        {error && <div className={`${TEXT.note} text-center`} role="alert">{error}</div>}
-        <div className="flex flex-wrap justify-center gap-2 [@media(max-height:500px)]:gap-1.5">
+        {error && <div className={`${TEXT.note} text-center max-[700px]:text-left`} role="alert">{error}</div>}
+        <div className="flex flex-wrap justify-center gap-2 max-[700px]:justify-start max-[700px]:gap-1.5 [@media(max-height:500px)]:gap-1.5">
           {!editing && <KitButton data-character-edit-name onClick={() => { setName(shownName); setBio(profile.bio || ''); setEditing(true) }}>Edit name and bio</KitButton>}
           <KitButton variant="primary" data-character-avatar onClick={onPickAvatar}>
             {profile.avatar_3d_url ? 'Change body' : 'Choose a body'}
           </KitButton>
+        </div>
         </div>
       </div>
     </KitCard>
@@ -296,12 +299,22 @@ function useAcademyHere(): { academy: boolean; hosted: boolean } {
   return { academy: academy && !hosted, hosted }
 }
 
-function useNarrowScreen(): boolean {
-  const query = '(max-width: 1279px)'
-  return useSyncExternalStore(
-    fn => { const m = window.matchMedia(query); m.addEventListener('change', fn); return () => m.removeEventListener('change', fn) },
-    () => window.matchMedia(query).matches,
-    () => false,
+type CharacterLayoutMode = 'phone' | 'tablet' | 'wide'
+
+function useCharacterLayoutMode(): CharacterLayoutMode {
+  return useSyncExternalStore<CharacterLayoutMode>(
+    fn => {
+      const mPhone = window.matchMedia('(max-width: 767px)')
+      const mNarrow = window.matchMedia('(max-width: 1279px)')
+      mPhone.addEventListener('change', fn)
+      mNarrow.addEventListener('change', fn)
+      return () => {
+        mPhone.removeEventListener('change', fn)
+        mNarrow.removeEventListener('change', fn)
+      }
+    },
+    () => (window.matchMedia('(max-width: 767px)').matches ? 'phone' : window.matchMedia('(max-width: 1279px)').matches ? 'tablet' : 'wide'),
+    () => 'wide',
   )
 }
 
@@ -312,8 +325,10 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
   const { academy, hosted } = useAcademyHere()
   const worn = useOasisStore(s => s.avatar3dUrl)
   useEffect(() => { if (!hosted) void refreshKeychainIfOlder() }, [hosted])
-  // Under xl (1280 px) the body sits under the name card; from xl it is the side portrait. Only one place at a time (one 3D view, never two).
-  const narrow = useNarrowScreen()
+  // Phone (<768 px): choices first (name + compact avatar picker), smaller body below; tablet/landscape phone (768..1279 px):
+  // avatar picker sits beside the name and compact body; wide (>=1280 px): unchanged desktop layout. Always one 3D view, never two.
+  const layoutMode = useCharacterLayoutMode()
+  const narrow = layoutMode !== 'wide'
 
   if (!profile) return <div className={`${TEXT.note} p-8 text-center`}>Reading your character…</div>
   const level = levelProgressNumbers(profile.xp, profile.levelProgress, profile.xpToNext)
@@ -323,14 +338,18 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
   const body = worn || profile.avatar_3d_url || DEFAULT_PROFILE_AVATAR_3D_URL
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-4 overflow-y-auto pb-4 pr-1 md:grid-cols-[minmax(240px,300px)_1fr] [@media(max-height:500px)]:gap-2.5" data-character-tab="character">
+    <div className="grid h-full min-h-0 grid-cols-1 gap-3 overflow-y-auto pb-4 pr-1 md:grid-cols-[minmax(240px,300px)_1fr] md:gap-4 [@media(max-height:500px)]:gap-2.5" style={{ touchAction: 'pan-y' }} data-character-tab="character">
       {/* Who you are */}
       <div className="flex flex-col gap-3">
         <WhoYouAre profile={profile} onPickAvatar={onPickAvatar} />
-        {/* One column (a phone): the turning body right under the name card, above Vitals (the owner, 28 Nov). */}
+        {/* Upright phone (<768 px): avatar choices come BEFORE the turning body (owner, 28 Dec), so a newcomer picks a body with one thumb immediately. */}
+        {layoutMode === 'phone' && (
+          <CharacterAvatarGrid currentAvatarUrl={body} onSelect={onWearBody} onOpenPicker={onPickAvatar} compact />
+        )}
+        {/* Narrow screens: smaller turning body below choices (phone) or beside choices (landscape phone / tablet). Vertical swipe always scrolls; sideways turns. */}
         {narrow && (
-          <KitCard className="!p-0 overflow-hidden">
-            <BodyShowcase url={body} className="h-[min(420px,52dvh)] w-full" />
+          <KitCard className="!p-0 overflow-hidden" data-character-body>
+            <BodyShowcase url={body} className={layoutMode === 'phone' ? 'h-[min(220px,28dvh)] w-full' : 'h-[min(200px,46dvh)] w-full'} />
           </KitCard>
         )}
         <KitCard title="Vitals">
@@ -347,6 +366,10 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
 
       {/* Level, accounts and plan limits */}
       <div className="flex min-h-0 min-w-0 flex-col gap-3">
+        {/* Landscape phone / tablet (768..1279 px): avatar choices sit right at the top of the right column, beside WhoYouAre and the compact body. */}
+        {layoutMode === 'tablet' && (
+          <CharacterAvatarGrid currentAvatarUrl={body} onSelect={onWearBody} onOpenPicker={onPickAvatar} compact />
+        )}
         {/* Level, compact (the owner, 26 Nov: "level stays, smaller"), so the body can turn under it. */}
         <KitCard data-character-xp>
           <div className="flex items-center gap-4">
@@ -419,7 +442,7 @@ function Menu() {
   const { reader, readerMap, trainees } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
   const sheetContent = useSyncExternalStore(subscribeAcademy, () => readerContent(), () => null)
   const sheetTrainee = useSyncExternalStore(subscribeAcademy, () => readerTrainee(), () => null)
-  const sheetSkill = readerMap && reader ? sheetContent?.skills.find(skill => skill.id === reader) || null : null
+  const sheetSkill = readerMap && reader ? resolveLocalSheetSkill(sheetContent, reader) : null
 
   const loadProfile = useCallback(() => { void invalidateCachedJson(PROFILE_URL) }, [])
   // Wearing a body (from the Avatar Picker or the grid): serialized latest-choice-wins controller
@@ -458,8 +481,8 @@ function Menu() {
 
   return (
     <div
-      // Clear of the HUD rail (Menu, World, Spells, Agents) down the left edge, and clear of right FULLSCREEN/FPS on landscape phones.
-      className="fixed inset-0 flex items-center justify-center p-[3vh] max-[700px]:px-2 max-[700px]:pb-2 max-[700px]:pt-[108px] md:pl-[180px] md:pr-[4vw] [@media(max-height:500px)_and_(orientation:landscape)]:py-2 [@media(max-height:500px)_and_(orientation:landscape)]:pl-[128px] [@media(max-height:500px)_and_(orientation:landscape)]:pr-[132px]"
+      // Start right at the very top of portrait phones (owner, 28 Dec); keep desktop clear of the left rail and landscape phone clear of rail + right controls.
+      className="fixed inset-0 flex items-center justify-center p-[3vh] max-[700px]:items-start max-[700px]:px-2 max-[700px]:pb-2 max-[700px]:pt-[max(8px,env(safe-area-inset-top,0px))] md:pl-[180px] md:pr-[4vw] [@media(max-height:500px)_and_(orientation:landscape)]:py-2 [@media(max-height:500px)_and_(orientation:landscape)]:pl-[128px] [@media(max-height:500px)_and_(orientation:landscape)]:pr-[132px]"
       style={{ zIndex: 'var(--z-place)', background: 'radial-gradient(ellipse at center, rgba(5,8,18,0.5) 0%, rgba(2,4,10,0.8) 100%)', backdropFilter: 'blur(9px) saturate(0.8)', WebkitBackdropFilter: 'blur(9px) saturate(0.8)', animation: 'characterMenuIn 220ms ease-out' }}
       onMouseDown={event => { if (event.target === event.currentTarget) closeCharacter() }}
       onContextMenu={event => event.preventDefault()}

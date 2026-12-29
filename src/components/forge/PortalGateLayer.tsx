@@ -1,10 +1,13 @@
 'use client'
 
 import { useFrame, useThree } from '@react-three/fiber'
+import { Html } from '@react-three/drei'
+import { isKeptDoor, KEEP_LINES } from '../../lib/keep/keep-it'
+import { personalDoorActions } from '../../lib/forge/touch-target'
+import { WORLD_Z_RANGE } from '../../lib/ui-kit/layers'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '../../lib/player-avatar-runtime'
-import { readWorldSpawn } from '../../lib/world-spawn'
+import { endPlayerAvatarGateArrival, getPlayerAvatarPose, requestPlayerAvatarGateArrival, type PlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { LANDING_TPS_CAMERA_ELEVATION } from '../../lib/landing-camera'
 import { suspendFallReturn } from '../../lib/forge/fall-return'
 import { holdKeysFor, openTravelExit } from '../../lib/world-travel-exit'
@@ -17,6 +20,7 @@ import {
   WELCOME_HUB_WORLD_ID,
   createPortalTriggerState,
   getPortalGateLabel,
+  portalDisplayLabel,
   layoutPortalAreaGates,
   markPortalTriggered,
   portalRotationTowardCenter,
@@ -46,7 +50,8 @@ import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
 import { PortalGateVisual, preloadPortalGateVisualAssets, refinePortalSkyOnApproach } from './PortalGateVisual'
 import { precompileArrivalShaders } from '../../lib/forge/scene-warmup'
 import { SelectableWrapper } from './WorldObjects'
-import { kitAlert, kitConfirm, kitPrompt } from '@/components/ui-kit'
+import { KitButton, kitAlert, kitConfirm, kitPrompt } from '@/components/ui-kit'
+import { normalizeWorldShortCode } from '@/lib/world-code-format'
 
 const NO_GATES: PortalGate[] = []
 const PORTAL_COOLDOWN_MS = 2500
@@ -212,11 +217,12 @@ async function fetchDemoAssignment(url: URL): Promise<DemoAssignmentPayload | nu
 }
 
 function rememberAssignedWorldShortCode(worldId: string, shortCode?: string | null): void {
-  if (typeof window === 'undefined' || !shortCode || !/^\d{4,6}$/.test(shortCode)) return
+  const code = normalizeWorldShortCode(shortCode)
+  if (typeof window === 'undefined' || !code) return
   const scopedWindow = window as typeof window & { __oasisWorldShortCodes?: Record<string, string> }
   scopedWindow.__oasisWorldShortCodes = {
     ...(scopedWindow.__oasisWorldShortCodes || {}),
-    [worldId]: shortCode,
+    [worldId]: code,
   }
 }
 
@@ -225,19 +231,13 @@ function resolvePortalDisplayLabel(
   worldRegistry: Array<{ id?: string; name?: string }>,
 ): string {
   const action = resolvePortalGateAction(gate)
-  if (action.type === 'load_world') {
-    const registryName = worldRegistry.find(world => world.id === action.worldId)?.name
-    return registryName || action.worldName || gate.targetWorldName || gate.label || 'Portal'
-  }
-  if (action.type === 'external_url') {
-    return action.label || gate.label || 'Portal'
-  }
-  if (action.type === 'create_world') {
-    return action.name || gate.label || 'New World'
-  }
-  return gate.label || 'Portal'
+  const registryName = action.type === 'load_world'
+    ? worldRegistry.find(world => world.id === action.worldId)?.name
+    : undefined
+  return portalDisplayLabel(gate, registryName)
 }
 
+// Out of any gate you look ahead, with the landing camera, not down at the floor (Anorakdev, 24 and 25 Dec).
 function derivePortalArrivalPose(
   gate: PortalGate,
   transforms?: Record<string, { position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number } | undefined>,
@@ -250,6 +250,7 @@ function derivePortalArrivalPose(
       yaw,
       forward: [Math.sin(yaw), 0, Math.cos(yaw)],
       gateId: gate.id,
+      landing: true,
     }
   }
   const normal = portalFacingNormal(placedGate)
@@ -265,6 +266,7 @@ function derivePortalArrivalPose(
     yaw,
     forward: [normal.x, 0, normal.z],
     gateId: gate.id,
+    landing: true,
   }
 }
 
@@ -304,6 +306,12 @@ export function settlePortalArrivalCamera(camera: THREE.Camera, pose: PlayerAvat
   window.setTimeout(() => framePortalArrivalCamera(camera, pose), 90)
 }
 
+/** Kept while the world is still on its way: its own spawn comes with it. */
+function endGateArrivalIn(worldId: string | undefined): void {
+  const state = useOasisStore.getState()
+  if (state._worldReady && (!worldId || state.activeWorldId === worldId)) endPlayerAvatarGateArrival()
+}
+
 async function waitForWorldReady(worldId: string, timeoutMs = 1800): Promise<void> {
   const start = performance.now()
   while (performance.now() - start < timeoutMs) {
@@ -335,13 +343,6 @@ function findReturnGate(targetGates: PortalGate[], sourceGate: PortalGate, sourc
   )
 }
 
-// A world with a landing spot of its own was composed for the landing camera: out of a gate you look ahead there too,
-// not down at the floor (Anorakdev, 24 Dec; the World menu's trips do the same, lib/world-travel.ts).
-function arrivalAt(gate: PortalGate, world: NonNullable<Awaited<ReturnType<typeof loadWorld>>>): PlayerAvatarPose {
-  const arrival = derivePortalArrivalPose(gate, world.transforms)
-  return readWorldSpawn(world.spawn) ? { ...arrival, landing: true } : arrival
-}
-
 async function ensureReturnPortalForArrival(args: {
   sourceGate: PortalGate
   sourceWorldId: string
@@ -357,7 +358,7 @@ async function ensureReturnPortalForArrival(args: {
   const existingReturnGate = findReturnGate(targetGates, sourceGate, sourceWorldId, targetWorldId)
 
   if (existingReturnGate) {
-    return arrivalAt(existingReturnGate, targetState)
+    return derivePortalArrivalPose(existingReturnGate, targetState.transforms)
   }
 
   if (sourceWorldId === WELCOME_HUB_WORLD_ID && targetWorldId !== WELCOME_HUB_WORLD_ID) {
@@ -372,7 +373,7 @@ async function ensureReturnPortalForArrival(args: {
         portalGates: nextPortalGates,
       }, targetWorldId, targetState.savedAt ? { clientLoadedAt: targetState.savedAt } : {}).catch(() => null)
     }
-    return returnGate ? arrivalAt(returnGate, targetState) : null
+    return returnGate ? derivePortalArrivalPose(returnGate, targetState.transforms) : null
   }
 
   if (sourceGate.direction !== 'two-way') return null
@@ -403,7 +404,7 @@ async function ensureReturnPortalForArrival(args: {
     portalGates: nextPortalGates,
   }, targetWorldId, targetState.savedAt ? { clientLoadedAt: targetState.savedAt } : {})
 
-  return arrivalAt(savedReturnGate, targetState)
+  return derivePortalArrivalPose(savedReturnGate, targetState.transforms)
 }
 
 async function ensurePortalZeroReturnGateForNewWorld(worldId: string): Promise<PlayerAvatarPose | null> {
@@ -635,8 +636,9 @@ export function PortalGateLayer() {
       const targetWorldId = typeof switchedWorldId === 'string' ? switchedWorldId : options?.targetWorldId
       if (targetWorldId) await waitForWorldReady(targetWorldId)
       if (arrivalPose) {
-        requestPlayerAvatarTeleport(arrivalPose)
+        requestPlayerAvatarGateArrival(targetWorldId ?? useOasisStore.getState().activeWorldId, arrivalPose)
         settlePortalArrivalCamera(camera, arrivalPose)
+        window.setTimeout(() => endGateArrivalIn(targetWorldId), 1500)
       }
       return
     }
@@ -674,7 +676,7 @@ export function PortalGateLayer() {
         await waitForWorldReady(targetWorldId)
       }
       if (arrivalPose) {
-        requestPlayerAvatarTeleport(arrivalPose)
+        requestPlayerAvatarGateArrival(targetWorldId ?? useOasisStore.getState().activeWorldId, arrivalPose)
         settlePortalArrivalCamera(camera, arrivalPose)
       }
       await sleep(remainingTunnelMs)
@@ -700,6 +702,7 @@ export function PortalGateLayer() {
         })
       }
       await sleep(revealMs)
+      endGateArrivalIn(targetWorldId)
     } finally {
       releaseKeys?.()
       if (perspectiveCamera && typeof originalFov === 'number') {
@@ -752,6 +755,8 @@ export function PortalGateLayer() {
         const nextWorldName = name.slice(0, 50)
         const metaPromise = createWorld(nextWorldName, action.icon || 'UI', {
           visibility: action.visibility || 'private',
+          // A template brings its own ground.
+          ground: !action.templateWorldId,
         })
         const sourceWorldId = activeWorldId
         const sourceWorldName = worldRegistry.find(world => world.id === activeWorldId)?.name || 'This world'
@@ -909,6 +914,31 @@ export function PortalGateLayer() {
           width: baseGate.width,
           height: baseGate.height,
           scale: 1,
+        }
+        // A visitor's personal door is a way home. Both its sign and its surface take the same trip as walking through it.
+        if (isKeptDoor(baseGate, localPortalGates, activeWorldId)) {
+          const enter = () => {
+            const s = useOasisStore.getState()
+            if (s.placementPending || s._worldFromRoom || useInputManager.getState().pointerLocked) return
+            if (!s.worldRegistry.some(w => w.id === gate.targetWorldId && w.ownedByViewer)) return
+            void handlePortalAction(gate)
+          }
+          return (
+            <group key={gate.id} position={gate.position} rotation={[0, gate.rotationY ?? 0, 0]} scale={gate.scale ?? 1}
+              ref={group => { if (group) personalDoorActions.set(group, enter) }}
+              onClick={e => {
+                e.stopPropagation()
+                if (e.button === 0 && e.delta <= 6) enter()
+              }}>
+              <PortalGateVisual gate={childGate} />
+              <Html position={[0, 1.4, 0]} center zIndexRange={WORLD_Z_RANGE}>
+                <KitButton variant="primary" data-kept-door="" onClick={event => { event.stopPropagation(); enter() }}
+                  style={{ whiteSpace: 'nowrap', letterSpacing: '0.03em', fontSize: 13 }}>
+                  {KEEP_LINES.door}
+                </KitButton>
+              </Html>
+            </group>
+          )
         }
         return (
           <SelectableWrapper

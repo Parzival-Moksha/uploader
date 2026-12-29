@@ -25,7 +25,7 @@ import { offeredObjectClips } from '../../lib/forge/offered-clips'
 import { FRAME_STYLES, getAudioElement } from './WorldObjects'
 import { resolveFrameId } from '@/lib/frames/frame-registry.js'
 import { useUILayer } from '@/lib/input-manager'
-import { KitButton, KitCard, KitChip, KitPanel, KitSlider, useKitStyle } from '@/components/ui-kit'
+import { KitButton, KitCard, KitChip, KitPanel, KitSlider, KitToggle, useKitStyle } from '@/components/ui-kit'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { createSectionSlider } from '@/lib/ui-kit/section-slide'
 import { createUploadFence, withAudioHookUrl } from '@/lib/forge/interaction-audio'
@@ -1674,6 +1674,17 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                     onChange={value => updateCatalogPlacement(inspectedObjectId!, { mediaOpacity: value })}
                   />
                 </div>
+                {isImage && (
+                  <div className="mb-2">
+                    <KitToggle
+                      checked={placement.imageSelfLit === true}
+                      onChange={next => updateCatalogPlacement(inspectedObjectId!, { imageSelfLit: next })}
+                      label="Shines by itself"
+                      hint="Stays bright in a dim world"
+                      data-picture-self-lit=""
+                    />
+                  </div>
+                )}
                 {isImage && (
                   <div className="mb-2 grid grid-cols-2 gap-1">
                     {(['2d', '3d'] as const).map(mode => {

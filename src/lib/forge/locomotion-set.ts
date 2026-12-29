@@ -50,7 +50,7 @@ export const GAIT_CHOICES: Record<GaitState, GaitChoice[]> = {
   walk: [
     { id: 'ual-walk', label: 'Walk' },
     { id: 'ual-walk-formal', label: 'Formal walk' },
-    { id: 'ual-walk-carry', label: 'Carry walk' },
+    { id: 'ual-walk-carry', label: 'Carry pose, empty hands' },
     { id: 'ual-zombie-walk', label: 'Zombie walk' },
     { id: 'walk', label: 'Walk', mixamo: true },
     { id: 'drunk-walk', label: 'Drunk walk', mixamo: true },
@@ -94,13 +94,14 @@ export function currentGaitClip(state: GaitState): string {
   return getGaitPick(state) ?? locomotionClipId(state)
 }
 
-/** The library id to load for a controller state. */
-export function locomotionClipId(animId: string): string {
-  if (animId === 'walk' || animId === 'run' || animId === 'sprint') {
+/** A room sends walk/run/sprint without a clip. Use the shipped loops there, regardless of the viewer's picks. */
+export function locomotionClipId(animId: string, source: 'local' | 'remote' = 'local'): string {
+  if (animId !== 'walk' && animId !== 'run' && animId !== 'sprint') return animId
+  if (source === 'local') {
     const pick = getGaitPick(animId)
     if (pick) return pick
+    if (getLocomotionSet() !== 'quaternius') return animId
   }
-  if (getLocomotionSet() !== 'quaternius' || !QUATERNIUS[animId]) return animId
   return freeUalClips().find(clip => clip.clip === QUATERNIUS[animId] && clip.file.includes('UAL1'))?.id ?? animId
 }
 

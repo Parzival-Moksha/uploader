@@ -18,7 +18,8 @@ import { getOasisMode } from '../oasis-profile'
 import { isAdminUserId } from '../admin-auth'
 import { levelFromXp } from '../xp'
 import { mirrorDefaultWorldSeed, type DefaultWorldSeedWriteResult } from '../default-world-seed-writer'
-import { generateWorldShortCode, isWorldShortCodeCollision } from '../world-short-codes'
+import type { NewWorldStart } from './new-world-start'
+import { generateWorldShortCode, isWorldShortCodeCollision, retireWorldNumber, readVisibilityRevision, visibilityRevisionKey, writeOriginalWorld, writeWorldVisibility } from '../world-short-codes'
 import { forgetToolSave } from '../mcp/world-events'
 import { DEFAULT_WORLD_LIGHTS, type WorldLight } from '../conjure/types'
 import {
@@ -317,6 +318,7 @@ export async function getRegistry(userId?: string): Promise<WorldMeta[]> {
   const worlds = await prisma.world.findMany({
     select: {
       id: true,
+      shortCode: true,
       thumbnailUrl: true,
       userId: true,
       name: true,
@@ -356,7 +358,16 @@ export async function getRegistry(userId?: string): Promise<WorldMeta[]> {
       })
     : []
   const likedWorldIds = new Set(likedRows.map(row => row.worldId))
-  return visibleWorlds.map(world => toWorldMeta(world, ctx, profiles.get(world.userId), likedWorldIds.has(world.id)))
+  const registry = visibleWorlds.map(world => toWorldMeta(world, ctx, profiles.get(world.userId), likedWorldIds.has(world.id)))
+  const editable = registry.filter(world => world.canEditSettings)
+  if (editable.length) {
+    const revisions = await prisma.appConfig.findMany({
+      where: { key: { in: editable.map(w => visibilityRevisionKey(w.id)) } }, select: { key: true, value: true },
+    })
+    const byKey = new Map(revisions.map(row => [row.key, row.value]))
+    for (const world of editable) world.visibilityRevision = byKey.get(visibilityRevisionKey(world.id)) ?? ''
+  }
+  return registry
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -443,30 +454,20 @@ async function forkTemplateWorld(
   now: Date,
 ): Promise<WorldMeta> {
   const id = `world-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-  let world: Awaited<ReturnType<typeof prisma.world.create>> | null = null
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    try {
-      world = await prisma.world.create({
-        data: {
-          id,
-          shortCode: await generateWorldShortCode(),
-          userId,
-          name: template.name,
-          icon: template.icon,
-          visibility: 'private',
-          data: JSON.stringify(worldData),
-          objectCount: countWorldObjects(worldData),
-          createdAt: now,
-          updatedAt: now,
-        },
-      })
-      break
-    } catch (error) {
-      if (isWorldShortCodeCollision(error)) continue
-      throw error
-    }
-  }
-  if (!world) throw new Error('Could not create world with a unique short code.')
+  // Private, so without a short code: it gets one when it is shared (writeWorldVisibility).
+  const world = await prisma.world.create({
+    data: {
+      id,
+      userId,
+      name: template.name,
+      icon: template.icon,
+      visibility: 'private',
+      data: JSON.stringify(worldData),
+      objectCount: countWorldObjects(worldData),
+      createdAt: now,
+      updatedAt: now,
+    },
+  })
 
   console.log(`[WorldServer] Forked template ${template.id} -> ${id} for user ${userId}`)
   return toWorldMeta(world, accessContext(userId))
@@ -850,7 +851,7 @@ export async function createWorld(
   name: string,
   icon = '🌍',
   userId: string,
-  options: { visibility?: string; pvpEnabled?: boolean } = {},
+  options: { visibility?: string; pvpEnabled?: boolean; start?: NewWorldStart } = {},
 ): Promise<WorldMeta> {
   const ctx = accessContext(userId)
   // An icon that arrived as "??" (its emoji lost in a shell on the way) is stored as the default instead.
@@ -881,6 +882,7 @@ export async function createWorld(
     portalGates: [],
     transforms: {},
     lights: seedDefaultWorldLights(),
+    ...(options.start ?? {}),
     savedAt: now.toISOString(),
   }
 
@@ -890,7 +892,7 @@ export async function createWorld(
       world = await prisma.world.create({
         data: {
           id,
-          shortCode: await generateWorldShortCode(),
+          shortCode: await generateWorldShortCode(visibility),
           userId,
           name,
           icon,
@@ -929,15 +931,25 @@ export async function createWorld(
 // DELETE
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** Whether a world is in the database at all, whoever may read it. */
+export async function worldStands(id: string): Promise<boolean> {
+  return await prisma.world.count({ where: { id } }) > 0
+}
+
 export async function deleteWorld(id: string, userId?: string): Promise<void> {
   const ctx = accessContext(userId)
   const world = await prisma.world.findFirst({
     where: { id },
-    select: { id: true, userId: true, visibility: true },
+    select: { id: true, userId: true, visibility: true, shortCode: true, createdAt: true },
   })
-  if (!world) return
+  if (!world) throw new WorldAccessError('World not found', 'world_not_found', 404)
   assertCanEditWorldSettings(ctx, toAccessSubject(world))
-  await prisma.world.deleteMany({ where: { id } })
+  await retireWorldNumber(world.shortCode)
+  const deleted = await writeOriginalWorld(id, world.createdAt, (db, identity) =>
+    db.world.deleteMany({ where: { ...identity, userId: world.userId } }))
+  if (deleted?.count !== 1) {
+    throw new WorldAccessError('Could not delete this world. Reload and try again.', 'world_delete_conflict', 409)
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -947,17 +959,21 @@ export async function deleteWorld(id: string, userId?: string): Promise<void> {
 export async function setWorldVisibility(
   id: string,
   userId: string,
-  visibility: string
-): Promise<void> {
+  visibility: string,
+  /** The setting the page showed when the button was pressed. */
+  shown?: string,
+  shownRevision?: string,
+): Promise<{ visibility: string; shortCode: string | null }> {
   const nextVisibility = toStorageVisibility(visibility)
   if (!nextVisibility) {
     throw new WorldAccessError('Unsupported world visibility', 'invalid_world_visibility', 400)
   }
 
   const ctx = accessContext(userId)
+  const revision = shownRevision ?? await readVisibilityRevision(id)
   const world = await prisma.world.findFirst({
     where: { id },
-    select: { id: true, userId: true, visibility: true, pvpEnabled: true },
+    select: { id: true, userId: true, visibility: true, pvpEnabled: true, createdAt: true },
   })
   if (!world) {
     throw new WorldAccessError('World not found', 'world_not_found', 404)
@@ -973,21 +989,16 @@ export async function setWorldVisibility(
   // auto-enables PvP unless the owner has already toggled it on/off. We
   // only flip when the *previous* visibility wasn't already public_edit
   // (otherwise re-saving visibility would clobber a deliberate off toggle).
-  const becomingSandbox = nextVisibility === 'public_edit' && world.visibility !== 'public_edit'
-  const data: { visibility: string; creatorName: string; updatedAt: Date; pvpEnabled?: boolean } = {
-    visibility: nextVisibility,
+  // Asked of what is really written, which may be less than what was wished for.
+  const data = (from: string, to: string) => ({
     creatorName: 'Player 1',
-    updatedAt: new Date(),
-  }
-  if (becomingSandbox && !world.pvpEnabled) {
-    data.pvpEnabled = true
-  }
-
-  await prisma.world.updateMany({
-    where: { id },
-    data,
+    ...(to === 'public_edit' && from !== 'public_edit' && !world.pvpEnabled ? { pvpEnabled: true } : {}),
   })
+
+  const written = await writeWorldVisibility(id, nextVisibility, data, world.createdAt, shown ?? world.visibility, revision)
+  if (!written) throw new WorldAccessError('World not found', 'world_not_found', 404)
   await mirrorDefaultWorldSeedById(ctx, id)
+  return written
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1145,9 +1156,12 @@ export async function loadPublicWorld(id: string): Promise<{ state: WorldState; 
 
   if (!world?.data) return null
   const profiles = await getOwnerProfiles([world.userId])
+  const state = normalizeSavedWorldState(JSON.parse(world.data) as WorldState)
 
   return {
-    state: normalizeSavedWorldState(JSON.parse(world.data) as WorldState),
+    // The row's time, as loadWorld gives it: a reset writes the row but keeps the seed's own savedAt inside the data, and a
+    // visitor's first save would be refused as older than the world (27 Dec 2026).
+    state: { ...state, savedAt: world.updatedAt?.toISOString() || state.savedAt },
     meta: {
       ...toWorldMeta(world, undefined, profiles.get(world.userId)),
     },

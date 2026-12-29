@@ -6,6 +6,7 @@ import { spawn } from 'child_process'
 import * as net from 'net'
 
 import { resolveHermesConfig } from '@/lib/hermes-config'
+import { UTF8_OUT } from '../../packages/oasis-agent-engine/src/powershell.js'
 
 const STORED_TUNNEL_PATH = path.join(process.cwd(), 'data', 'hermes-tunnel.local.json')
 
@@ -329,6 +330,8 @@ async function runCommand(executable: string, args: string[]): Promise<{ stdout:
 
     let stdout = ''
     let stderr = ''
+    child.stdout?.setEncoding('utf8') // keeps a sign that lies across two pieces whole
+    child.stderr?.setEncoding('utf8')
 
     child.stdout?.on('data', chunk => {
       stdout += chunk.toString()
@@ -356,7 +359,7 @@ async function getProcessCommandLine(pid: number): Promise<string | null> {
   if (!pid || !Number.isFinite(pid)) return null
 
   if (process.platform === 'win32') {
-    const script = `$proc = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($proc) { $proc.CommandLine }`
+    const script = `${UTF8_OUT}$proc = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($proc) { $proc.CommandLine }`
     const result = await runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])
     const stdout = sanitizeString(result.stdout)
     return stdout || null
@@ -369,7 +372,7 @@ async function getProcessCommandLine(pid: number): Promise<string | null> {
 
 async function findMatchingTunnelProcess(command: string): Promise<{ pid: number; commandLine: string } | null> {
   if (process.platform === 'win32') {
-    const script = [
+    const script = UTF8_OUT + [
       "$procs = Get-CimInstance Win32_Process -Filter \"Name = 'ssh.exe'\" | Select-Object ProcessId,CommandLine",
       'if ($procs) { $procs | ConvertTo-Json -Compress }',
     ].join('; ')

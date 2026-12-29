@@ -27,9 +27,11 @@ function UploadGate({ urls, children }: { urls: Array<string | null | undefined>
 }
 import { REVIEW_VIDEO_FRAME } from '../../lib/video-keys'
 import { registerWalkModel } from '../../lib/forge/walk-model'
+import { cameraWrapperChanged } from '../../lib/forge/room-camera'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import { useOasisStore, type ConjureVfxType, CONJURE_VFX_LIST } from '../../store/oasisStore'
 import { CarryObject } from './CarryObject'
+import { MODEL_BOX } from '../../lib/click-first'
 import { Ultrahand } from './Ultrahand'
 import { geometryVersion, groundHeightAt } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, MAX_SHIFT, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
@@ -44,6 +46,7 @@ import { ConjureVFX } from './ConjureVFX'
 import { MarchOrderVFXRenderer } from './MarchOrderVFX'
 import { PlacementVFXRenderer } from './PlacementVFX'
 import { useMovement } from '../../hooks/useMovement'
+import { thingLoading, worldIsThere, worldThingsMounted } from '../../lib/forge/opening-view'
 import { staticMatrixKeeper, wakeStaticMatrix } from '../../lib/static-matrix'
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { useBodySolid } from '../../lib/forge/use-body-solid'
@@ -59,7 +62,7 @@ import { extractModelStats } from './ModelPreview'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM, hasHumanoidSkeleton, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
-import { applyVrmIblMaterials } from '../../lib/forge/vrm-ibl-materials'
+import { applyVrmIblWhenReady, dressVrmForSky, dropPendingVrmLook, keepSkyLight } from '../../lib/forge/vrm-ibl-materials'
 import {
   applyLivingFaceFrame,
   applySoftEyeContact,
@@ -70,6 +73,9 @@ import {
 } from '../../lib/forge/living-faces'
 import { loadAnimationClip, retargetClipForVRM, retargetUALClipForVRM, isUALAnimation, LIB_PREFIX, getCachedClip } from '../../lib/forge/animation-library'
 import { pickGait, strideSpeedThisFrame, strideTimeScale, type Gait } from '../../lib/forge/stride-speed'
+import { GaitBlend, gaitStrideThisFrame } from '../../lib/forge/gait-blend'
+import { HeadTurn } from '../../lib/forge/head-turn'
+import { agentHeading, agentHeads, createGaze, forgetAgentPresence, headRests, headTurns, lifeSeed, setAgentHead, stepGaze, type GazeInput, type GazeState } from '../../lib/village/agent-gaze'
 import { buildAuthoredClip, isAuthoredClip } from '../../lib/forge/authored-clips'
 import { dispatch } from '../../lib/event-bus'
 import { MindcraftWorld } from './MindcraftWorld'
@@ -88,8 +94,11 @@ import { SUMMONING_CIRCLE_PATH, isProceduralPath } from '../../lib/procedural-ob
 import { SummoningCircle } from '../village/SummoningCircle'
 import { placePortalToNewWorld } from '../../lib/forge/portal-new-world'
 import { bindPlacementClicks, PlacementRaycaster, placementOnlyRaycast, placementPointOnRay } from '../../lib/forge/placement-surface'
+import { clickedGround } from '../../lib/forge/ground-click'
+import { touchTarget } from '../../lib/forge/touch-target'
 import { ndcFromEvent } from '../../lib/cursor-aim'
 import { ModelLoadBoundary } from './ModelLoadBoundary'
+import { LettersNet, PlainLetters } from './LettersNet'
 import { consumeRecentPointerLockRightClick, useInputManager } from '../../lib/input-manager'
 import { isProbablyMobileDevice, useMobileControls } from '../../lib/mobile-controls'
 import { isPlayModeActive } from '../../lib/play-mode'
@@ -119,7 +128,7 @@ import {
   takeAgentFloorLanding,
 } from '../../lib/village/agent-solids'
 import { getCameraSnapshot } from '../../lib/camera-bridge'
-import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
+import { getPlayerAvatarPose, readPlayerAvatarPosition } from '../../lib/player-avatar-runtime'
 import { findNearestSpatialWebObject, SPATIAL_WEB_INTERACTION_RADIUS } from '../../lib/spatial-web'
 import { findNearestObjectInteraction, nearbyObjectAction, type ObjectInteractionCandidate } from '../../lib/object-interactions'
 import {
@@ -241,8 +250,20 @@ const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 // PLACEHOLDER BOX — wireframe fallback while GLBs load (Suspense boundary)
 // Prevents the black-screen-of-doom when useGLTF triggers React Suspense
 // ═══════════════════════════════════════════════════════════════════════════════
-function PlaceholderBox() {
+/** While a placed model's file is on its way, the loading picture knows of it (lib/forge/opening-view.ts). */
+function useThingLoading(place: React.RefObject<THREE.Object3D>, on: boolean) {
+  useEffect(() => on && place.current ? thingLoading(place.current) : undefined, [place, on])
+}
+function StillLoading() {
+  const place = useRef<THREE.Group>(null)
+  useThingLoading(place, true)
+  return <group ref={place} />
+}
+
+/** `model`: a placed model comes here, and the loading picture may wait for it (not for a picture, a video or an avatar). */
+function PlaceholderBox({ model = false }: { model?: boolean }) {
   const meshRef = useRef<THREE.Mesh>(null!)
+  useThingLoading(meshRef, model)
   useFrame((_, delta) => {
     if (meshRef.current) meshRef.current.rotation.y += delta * 2
   })
@@ -263,16 +284,6 @@ function PlaceholderBox() {
 /** Ticks the static-matrix keeper once a frame (before the render, which runs at a later priority). */
 function StaticMatrixDriver() {
   useFrame((state) => { staticMatrixKeeper.tick(state.clock.elapsedTime) })
-  return null
-}
-
-function findOasisObjectId(object: THREE.Object3D | null): string | null {
-  let current: THREE.Object3D | null = object
-  while (current) {
-    const id = current.userData?.oasisObjectId
-    if (typeof id === 'string' && id.length > 0) return id
-    current = current.parent
-  }
   return null
 }
 
@@ -324,6 +335,10 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   const terrainHeights = useOasisStore(s => s.terrainHeights)
   const terrainHeightsRef = useRef(terrainHeights)
   const wrapperScene = useThree(s => s.scene)
+  useLayoutEffect(() => {
+    cameraWrapperChanged(wrapperScene)
+    return () => cameraWrapperChanged(wrapperScene)
+  }, [wrapperScene, id])
   const floorLandingRef = useRef(createAgentFloorLandingState())
   const placedInitWorldRef = useRef<string | null>(null)
   const placedStoredPosRef = useRef<[number, number, number] | null>(null)
@@ -688,7 +703,9 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
       <group
         ref={groupRef}
         visible={isVisible}
-        userData={{ oasisObjectId: id, oasisAnchored: Boolean(liveTransformResolver), oasisAvatarScale: avatarScale }}
+        userData={{ oasisObjectId: id, oasisAnchored: Boolean(liveTransformResolver), oasisAvatarScale: avatarScale,
+          oasisCameraMotion: Boolean(behavior?.moveTarget || (behavior?.movement && behavior.movement.type !== 'static')),
+          oasisCameraDrag: transformDraggingRef }}
         // ░▒▓ Single-click selects in all camera modes. Double-click summons the
         // Joystick (ObjectInspector) — also in all camera modes, including
         // noclip/TPS where the cursor is pointer-locked. The legacy `inspectOn`
@@ -711,6 +728,8 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
           if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
             document.activeElement.blur()
           }
+          // The floor he stands on: a plain click there picks nothing (lib/forge/world-ground.ts).
+          if (clickedGround(groupRef.current, e.ray)) return
           onSelect(id)
         }}
       >
@@ -839,6 +858,7 @@ export function ImagePlaneRenderer({
   frameStyle,
   frameThickness = 1,
   mediaOpacity = 1,
+  selfLit = false,
   buildingFrameColor = '#f97316',
   buildingFrameThickness = 0.16,
   boardAspect,
@@ -850,6 +870,7 @@ export function ImagePlaneRenderer({
   frameStyle?: string
   frameThickness?: number
   mediaOpacity?: number
+  selfLit?: boolean
   buildingFrameColor?: string
   buildingFrameThickness?: number
 }) {
@@ -862,6 +883,11 @@ export function ImagePlaneRenderer({
   // A board with its own shape (a slide: lib/slide-gallery.ts) is drawn at exactly that shape and the whole picture is fitted inside it.
   const { w, h, fitW, fitH, letterboxed } = fitPictureInBoard(aspect, boardAspect, scale)
   const isBuilding = displayMode === '3d' || (!displayMode && frameStyle === 'building')
+  // The picture's own surface: lit by the world, or (selfLit) shown at its own colours, as video screens are.
+  const seeThrough = { transparent: opacity < 1, opacity, depthWrite: opacity >= 1 }
+  const pictureSurface = selfLit
+    ? <meshBasicMaterial key="self-lit" map={texture} side={THREE.DoubleSide} toneMapped={false} {...seeThrough} />
+    : <meshStandardMaterial key="lit" map={texture} side={THREE.DoubleSide} roughness={isBuilding ? 0.85 : 0.8} metalness={0.0} {...seeThrough} />
 
   // ░▒▓ 4-SIDED BUILDING — image becomes a textured rectangular building ▓▒░
   // Footprint is a square sized to the image height. All four walls share the
@@ -872,7 +898,7 @@ export function ImagePlaneRenderer({
       <group position={[0, h / 2, 0]}>
         <mesh>
           <boxGeometry args={[wallSize, h, wallSize]} />
-          <meshStandardMaterial map={texture} side={THREE.DoubleSide} roughness={0.85} metalness={0.0} transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} />
+          {pictureSurface}
         </mesh>
         <PictureBuildingEdgeBeams
           size={wallSize}
@@ -895,7 +921,7 @@ export function ImagePlaneRenderer({
       )}
       <mesh>
         <planeGeometry args={[fitW, fitH]} />
-        <meshStandardMaterial map={texture} side={THREE.DoubleSide} roughness={0.8} metalness={0.0} transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} />
+        {pictureSurface}
       </mesh>
 
       {/* ░▒▓ FRAME — chosen and drawn in one place (PictureFrame; the frame list is frame-registry.ts) ▓▒░ */}
@@ -974,7 +1000,7 @@ function ObjectInteractionHint3D({ candidate, position }: {
         <boxGeometry args={[1.05, 1.05, 0.06]} />
         <meshBasicMaterial color="#241600" transparent opacity={0.2} depthWrite={false} />
       </mesh>
-      <Suspense fallback={null}>
+      <LettersNet font={INTERACTION_HINT_FONT} plain={<PlainLetters text="F" size={0.82} color="#ffd700" />}>
         <Center>
           <Text3D
             font={INTERACTION_HINT_FONT}
@@ -1004,7 +1030,7 @@ function ObjectInteractionHint3D({ candidate, position }: {
             />
           </Text3D>
         </Center>
-      </Suspense>
+      </LettersNet>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.44, 0]}>
         <ringGeometry args={[0.36, 0.48, 48]} />
         <meshBasicMaterial color="#ffd700" transparent opacity={0.48} depthWrite={false} />
@@ -1691,7 +1717,7 @@ const NO_CLIPS: THREE.AnimationClip[] = []
 function OnlineModelRenderer({ assetId, name, position, scale, objectId }: { assetId: string; name: string; position: [number, number, number]; scale: number; objectId: string }) {
   const camera = useThree(s => s.camera)
   const view = useOnlineModel(assetId, name, () => camera.position.distanceTo(new THREE.Vector3(...position)))
-  if (view.state === 'loading') return <PlaceholderBox />
+  if (view.state === 'loading') return <PlaceholderBox model />
   if (view.state === 'missing') return <MissingModel objectId={objectId} />
   return <PlacedModel scene={view.scene} animations={NO_CLIPS} path={null} scale={scale} objectId={objectId} imported walk={view.walk} />
 }
@@ -1898,11 +1924,12 @@ function PlacedModel({ scene, animations, path, scale, objectId, imported, walk 
       {/* Transparent bounding proxy: cheap selection target for huge GLBs. */}
       <mesh
         ref={catalogProxyRef}
-        userData={{ oasisSelectionProxy: true }}
+        userData={{ oasisSelectionProxy: true, [MODEL_BOX]: true }}
         position={[bounds.center.x * scale, bounds.center.y * scale, bounds.center.z * scale]}
         onClick={(e) => {
           if (useOasisStore.getState().placementPending) return // a pending placement takes this click (placement-surface.ts)
           e.stopPropagation()
+          if (clickedGround(e.eventObject, e.ray)) return
           if (objectId) dispatch({ type: 'SELECT_OBJECT', payload: { id: objectId } })
         }}
         onDoubleClick={(e) => {
@@ -1972,12 +1999,22 @@ export function VRMCatalogRenderer(props: Parameters<typeof VRMCatalogRendererLo
   return useWorldWalkable() ? <VRMCatalogRendererLoaded {...props} /> : null
 }
 
-function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activityAnimationId, activityOnce = false, activityFade, still = false, moving = false, lipSyncId, moodStatus, asking = false, speaking = false, combatMood = null }: { path: string; scale: number; objectId?: string; displayName?: string; activityAnimationId?: string | null; /** Play the activity clip once and hold its last frame (a death, a flinch). */ activityOnce?: boolean; /** Seconds to blend into the activity clip (a spell's quick steps); default 0.3, 0.6 between two standing clips. */ activityFade?: number; /** Hold the pose it has (the Academy's stone trainees): no mixer, blink or spring bones. */ still?: boolean; /** Its owner is moving it (a village agent following the player): play the walk clip. */ moving?: boolean; /** Lip-sync registry key for a body that is not a world object (village agents). */ lipSyncId?: string; /** Optional agent status driving dynamic mood expressions (working, done, error, waiting, idle). */ moodStatus?: string; /** Agent is waiting on an owner decision/reply (attentive curious mood + extended eye contact). */ asking?: boolean; /** Agent is currently speaking (warm engaged mood + extended eye contact). */ speaking?: boolean; /** Combat hit/KO facial override. */ combatMood?: 'hit' | 'ko' | null }) {
+function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activityAnimationId, activityOnce = false, activityFade, still = false, moving = false, lipSyncId, moodStatus, asking = false, speaking = false, combatMood = null, lifeId }: { path: string; scale: number; objectId?: string; displayName?: string; activityAnimationId?: string | null; /** Play the activity clip once and hold its last frame (a death, a flinch). */ activityOnce?: boolean; /** Seconds to blend into the activity clip (a spell's quick steps); default 0.3, 0.6 between two standing clips. */ activityFade?: number; /** Hold the pose it has (the Academy's stone trainees): no mixer, blink or spring bones. */ still?: boolean; /** Its owner is moving it (a village agent following the player): play the walk clip. */ moving?: boolean; /** Lip-sync registry key for a body that is not a world object (village agents). */ lipSyncId?: string; /** Optional agent status driving dynamic mood expressions (working, done, error, waiting, idle). */ moodStatus?: string; /** Agent is waiting on an owner decision/reply (attentive curious mood + extended eye contact). */ asking?: boolean; /** Agent is currently speaking (warm engaged mood + extended eye contact). */ speaking?: boolean; /** Combat hit/KO facial override. */ combatMood?: 'hit' | 'ko' | null; /** A village agent: its head looks about (agent-gaze.ts) and its clips run on its own clock. */ lifeId?: string }) {
   const groupRef = useRef<THREE.Group>(null)
   const vrmRef = useRef<VRM | null>(null)
   const moodStateRef = useRef<LivingFaceMoodWeights>({ happy: 0.1, angry: 0, sad: 0, surprised: 0, relaxed: 0.06 })
   const eyeStateRef = useRef(createSoftEyeContactState())
   const viewerEyeRef = useRef(new THREE.Vector3())
+  // Its own life: where its head looks, and its place in a loop, so no two bodies move in step.
+  const lifeRef = useRef<{ seed: number; gaze: GazeState; turn: HeadTurn | null; head: THREE.Vector3; facing: THREE.Vector3; look: GazeInput } | null>(null)
+  if (lifeId && !lifeRef.current) {
+    const seed = lifeSeed(lifeId)
+    const head = new THREE.Vector3()
+    // `look` is filled in again every frame: nothing new is made while the page runs.
+    lifeRef.current = { seed, gaze: createGaze(seed), turn: null, head, facing: new THREE.Vector3(),
+      look: { head, bodyYaw: 0, owner: viewerEyeRef.current, peers: agentHeads(), heading: null, engaged: false, busy: false } }
+  }
+  useEffect(() => lifeId ? () => forgetAgentPresence(lifeId) : undefined, [lifeId])
   // Feet on the ground (feet-on-ground.ts): how high its foot bones sit above its soles, and the shift it has now.
   const soleRestRef = useRef<SoleRest | null>(null)
   const groundShiftRef = useRef(0)
@@ -1998,7 +2035,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     const started = performance.now()
     const tryShow = (gate: Promise<void> | null) => {
       if (vrmRef.current?.scene !== body) return
-      if (!gate || performance.now() - started > SHADER_GATE_MAX_MS) { body.visible = true; return }
+      if (!gate || performance.now() - started > SHADER_GATE_MAX_MS) { body.userData.oasisShown = true; body.visible = true; return }
       Promise.race([gate, new Promise<void>(resolve => window.setTimeout(resolve, SHADER_GATE_MAX_MS))]).then(() => {
         // A newer gate (the IBL material swap) may have replaced the one waited on.
         tryShow(shaderGateRef.current === gate ? null : shaderGateRef.current)
@@ -2032,9 +2069,9 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     loader.register((parser) => new VRMLoaderPlugin(parser))
   })
 
-  // IBL: applied lazily in useFrame once scene.environment is ready (HDRI loads async)
-  const iblAppliedRef = useRef(false)
-  useEffect(() => { iblAppliedRef.current = false }, [vrm]) // reset when avatar changes
+  // IBL: put on as the body loads, also while the sky's light is on its way; where none was expected and one comes, in useFrame
+  const iblDoneRef = useRef<VRM | null>(null)
+  const dressedRef = useRef<VRM | null>(null) // wears the lit look, with or without the light
 
   const displayNameRef = useRef(displayName)
   displayNameRef.current = displayName
@@ -2043,19 +2080,27 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     [gltf],
   )
 
+  // A native VRM's scene is on the page from the first render (renderScene below), before the effect after this one runs.
+  // An arrival fade that started in between took the old look with it (1 arrival in 20, 28 Dec): lit here, ahead of any frame.
+  useLayoutEffect(() => {
+    const native = gltf.userData.vrm as VRM | undefined
+    if (native) dressVrmForSky(native, sceneForGate.environment, useOasisStore.getState().worldSkyBackground, iblMaterials.current)
+  }, [gltf, sceneForGate])
+
   // Extract VRM (or per-instance rigged humanoid GLB adapter) + fix non-IBL materials
   useEffect(() => {
     const nativeVrm = gltf.userData.vrm as VRM | undefined
     const createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, path.split('/').pop())
     const loadedVrm = nativeVrm ?? createdGlbVrm ?? undefined
     if (!loadedVrm) {
+      gltf.scene.userData.oasisShown = true // drawn as it is: an arrival need not wait for more
       setVrm(null)
       console.warn('[VRM:NPC] No VRM or humanoid skeleton in', path, '— rendering as static GLB fallback')
       return
     }
     VRMUtils.rotateVRM0(loadedVrm)
 
-    // MToon GI + shadows + MeshBasicMaterial swap (IBL envMap applied in useFrame once environment ready)
+    // MToon GI + shadows + MeshBasicMaterial swap (the IBL envMap comes below, or in useFrame)
     loadedVrm.scene.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         const mesh = child as THREE.Mesh
@@ -2104,15 +2149,23 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     if (rigRoot) skipMatrixPass(rigRoot)
 
     vrmRef.current = loadedVrm
+    if (lifeRef.current) lifeRef.current.turn = new HeadTurn(loadedVrm)
     eyeStateRef.current.hasPrev = false
     soleRestRef.current = measureSoleRest(loadedVrm)
     groundShiftRef.current = 0
     sitRef.current = { kind: null, clip: null, fit: null, settling: false }
-    // With an environment the first frame swaps in IBL materials and precompiles those; without, these.
-    shaderGateRef.current = sceneForGate.environment ? null : precompileObject(loadedVrm.scene)
+    // Lit before it comes on stage: changed there, a body fading in (VillageLeaveEffect) stayed unseen until the fade
+    // ended and then got its old, unlit look back for good (27 Dec).
+    const dressed = dressVrmForSky(loadedVrm, sceneForGate.environment, useOasisStore.getState().worldSkyBackground, iblMaterials.current)
+    dressedRef.current = dressed ? loadedVrm : null
+    iblDoneRef.current = dressed && sceneForGate.environment ? loadedVrm : null
+    shaderGateRef.current = precompileObject(loadedVrm.scene) // with the materials it will be seen in
+    // Out of sight before it is mounted: hidden one step later, a frame could show it whole (a late body popped, 28 Dec).
+    if (!posedVrmScenes.has(loadedVrm.scene)) loadedVrm.scene.visible = false
     setVrm(loadedVrm)
     console.log(`[VRM:NPC] ${displayNameRef.current || path.split('/').pop()} — expressions: ${Object.keys(loadedVrm.expressionManager?.expressionMap || {}).length}, spring: ${loadedVrm.springBoneManager ? 'yes' : 'no'}`)
     return () => {
+      dropPendingVrmLook(loadedVrm)
       if (createdGlbVrm) disposeHumanoidVRM(createdGlbVrm)
       if (vrmRef.current === loadedVrm) vrmRef.current = null
     }
@@ -2367,13 +2420,20 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
           posedVrmScenes.add(v.scene)
         }
       } else action.reset().fadeIn(fade).play()
+      // A group that starts one loop in the same moment would step and breathe as one: each its own place in it.
+      // Not a sit's loop: it takes over exactly where the sitting down ends.
+      const life = lifeRef.current
+      if (life && target !== 'behavior' && !(target === 'activity' && (activityOnce || sitKindOfClip(activityAnimationId)))) {
+        action.time = ((life.seed >>> 5) % 997) / 997 * clip.duration
+        if (target !== 'walk') action.timeScale = 0.94 + ((life.seed >>> 15) % 101) / 100 * 0.12
+      }
       currentActionRef.current = action
     }
 
     activeAnimRef.current = target
     activeClipRef.current = targetClip
     console.log(`[VRM:NPC] ${displayName || objectId} → anim: ${target}`)
-  }, [isMoving, walkClip, idleClip, behaviorClip, activityClip, activityOnce, activityFade, animConfig?.loop, animConfig?.speed, displayName, objectId])
+  }, [isMoving, walkClip, idleClip, behaviorClip, activityClip, activityOnce, activityFade, activityAnimationId, animConfig?.loop, animConfig?.speed, displayName, objectId])
 
   useEffect(() => {
     const mixer = mixerRef.current
@@ -2392,10 +2452,12 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
   }, [objectId])
 
   const stillForRef = useRef(0)
-  const walkPaceRef = useRef<{ has: boolean; x: number; z: number; speed: number; gait: Gait }>({ has: false, x: 0, z: 0, speed: 0, gait: 'walk' })
+  const walkPaceRef = useRef<{ has: boolean; x: number; z: number; speed: number; gait: Gait; yaw: number; turning: number }>({ has: false, x: 0, z: 0, speed: 0, gait: 'walk', yaw: 0, turning: 0 })
   // The jog and the sprint (free UAL1 loops), retargeted for this body the first time it moves that fast.
   const gaitClipsRef = useRef<Partial<Record<'run' | 'sprint', THREE.AnimationClip | 'loading'>>>({})
-  useEffect(() => { gaitClipsRef.current = {} }, [vrm])
+  // A village agent's walk and jog in step with each other: a stride for every speed (gait-blend.ts).
+  const gaitBlendRef = useRef<GaitBlend | null>(null)
+  useEffect(() => { gaitClipsRef.current = {}; gaitBlendRef.current = null }, [vrm])
   const gaitClip = (gait: 'run' | 'sprint'): THREE.AnimationClip | null => {
     const have = gaitClipsRef.current[gait]
     if (have) return have === 'loading' ? null : have
@@ -2424,20 +2486,12 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     if (!v) return
 
     // ░▒▓ IBL: swap MToon/Basic → Standard so IBL works (MToon is a ShaderMaterial, ignores scene.environment) ▓▒░
-    if (!iblAppliedRef.current && state.scene.environment) {
-      const { created, replaced, swaps } = applyVrmIblMaterials(v, state.scene.environment)
-      iblMaterials.current.push(...created)
-      iblAppliedRef.current = true
-      // Compiled with the new materials in place; a body already on screen keeps its old look until they are ready.
-      const gate = precompileObject(v.scene)
-      shaderGateRef.current = gate
-      if (v.scene.visible) {
-        for (const swap of swaps) swap.mesh.material = swap.before
-        Promise.race([gate, new Promise<void>(resolve => window.setTimeout(resolve, SHADER_GATE_MAX_MS))]).then(() => {
-          for (const swap of swaps) swap.mesh.material = swap.after
-          replaced.forEach(mat => mat.dispose())
-        })
-      } else replaced.forEach(mat => mat.dispose())
+    if (iblDoneRef.current !== v && state.scene.environment) {
+      const dressed = dressedRef.current === v
+      // A dressed body only keeps the light, once no fade holds it: until then this asks again in the next frame.
+      if (!dressed || keepSkyLight(v, state.scene.environment)) iblDoneRef.current = v
+      // Any other keeps its old look until the new one's shaders are made, and for as long as a fade holds it.
+      if (!dressed) void applyVrmIblWhenReady(v, state.scene.environment, { keep: iblMaterials.current }, body => (shaderGateRef.current = precompileObject(body)))
     }
 
     // Sitting: measured once per body, before anything else moves it (also out of view, so its chair is there when seen).
@@ -2457,6 +2511,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     } else if (!still) stillForRef.current = 0
 
     let backInView = false
+    let headInView = true
     // ░▒▓ Budget: a body out of the camera's view runs its mixer ~10x a second and nothing else
     // (src/lib/forge/vrm-update-budget.ts). In view, speaking, or mid once-clip: everything, every frame. ▓▒░
     if (isVrmBudgetEnabled()) {
@@ -2464,6 +2519,8 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
       const world = v.scene.matrixWorld.elements
       budget.center.set(world[12], world[13] + 0.85 * scale, world[14])
       const view = vrmViewOf(budget.center, 1.2 * Math.max(scale, 0.1))
+      // Nearby or talking bodies can have a full-rate mixer even behind the camera.
+      headInView = view.inView
       const speaking = lipKey ? !!getLipSync(lipKey)?.isActive : false
       // A body hidden by a group above it (VR hides village bodies further than 25 m: OasisVR, vr-perf.ts) runs like one
       // out of view: its mixer ~10x a second, no spring bones (Perf, 5 Dec, for VR's first seconds in a full village).
@@ -2473,10 +2530,12 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
         if (!budget.background) {
           budget.background = true
           budget.restAt.copy(budget.center)
+          if (lifeId) headRests(lifeId)
         }
         const xrTime = state.gl.xr.isPresenting ? state.clock.elapsedTime : undefined
         const step = budget.stepper.add(delta, xrTime)
         if (step > 0) {
+          lifeRef.current?.turn?.undo()
           mixerRef.current?.update(step)
           v.humanoid?.update()
         }
@@ -2486,6 +2545,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
         budget.background = false
         backInView = true
         const pending = budget.stepper.take()
+        lifeRef.current?.turn?.undo()
         if (pending > 0) mixerRef.current?.update(pending)
         // It moved while its hair and cloth were not simulated: start them from rest, not with a whip.
         if (budget.restAt.distanceTo(budget.center) > VRM_SPRING_RESET_M) v.springBoneManager?.reset()
@@ -2497,8 +2557,28 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     const pace = walkPaceRef.current
     const moverAction = activeAnimRef.current === 'walk' ? currentActionRef.current : null
     // One new measure per frame across the page (strideSpeedThisFrame): a body still waiting keeps its pace a frame.
-    const walkNatural = moverAction && walkClip ? strideSpeedThisFrame(v, walkClip) : null
-    if (moverAction && walkClip && walkNatural && delta > 0) {
+    const agentStride = lifeId && moverAction && walkClip ? gaitStrideThisFrame(v, walkClip) : null
+    const walkNatural = moverAction && walkClip && agentStride === null ? strideSpeedThisFrame(v, walkClip) : null
+    if (agentStride && moverAction && lifeRef.current && delta > 0) {
+      const world = v.scene.matrixWorld.elements
+      const size = Math.max(scale, 0.05)
+      const blend = gaitBlendRef.current ??= new GaitBlend()
+      const seed = lifeRef.current.seed
+      const yaw = Math.atan2(world[8], world[10])
+      if (!pace.has) { pace.has = true; pace.speed = 0; pace.turning = 0; blend.phase = ((seed >>> 7) % 2) / 2 }
+      else {
+        const quick = Math.min(1, delta * 16)
+        pace.speed += (Math.min(15, Math.hypot(world[12] - pace.x, world[14] - pace.z) / delta) - pace.speed) * quick
+        pace.turning += (Math.abs(Math.atan2(Math.sin(yaw - pace.yaw), Math.cos(yaw - pace.yaw))) / delta - pace.turning) * quick
+      }
+      pace.yaw = yaw
+      pace.x = world[12]
+      pace.z = world[14]
+      const jogClip = gaitClip('run')
+      const jogStride = jogClip ? gaitStrideThisFrame(v, jogClip) ?? null : null
+      blend.play(moverAction, agentStride, jogClip && jogStride && mixerRef.current ? mixerRef.current.clipAction(jogClip) : null, jogStride,
+        pace.speed / size, 0.96 + ((seed >>> 11) % 101) / 100 * 0.08, delta, pace.turning)
+    } else if (moverAction && walkClip && walkNatural && delta > 0) {
       const world = v.scene.matrixWorld.elements
       const size = Math.max(scale, 0.05)
       if (!pace.has) { pace.has = true; pace.speed = walkNatural * size }
@@ -2529,10 +2609,33 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     } else {
       pace.has = false
       pace.gait = 'walk'
+      if (!moverAction) gaitBlendRef.current?.rest(delta)
     }
 
     v.update(delta)
+    const life = lifeRef.current
+    life?.turn?.undo()
     mixerRef.current?.update(delta)
+    if (life?.turn && lifeId && groupRef.current && !still) {
+      const head = v.humanoid?.getRawBoneNode('head')
+      if (head) head.getWorldPosition(life.head)
+      else life.head.setFromMatrixPosition(v.scene.matrixWorld).y += 1.5
+      setAgentHead(lifeId, life.head.x, life.head.y, life.head.z)
+      groupRef.current.getWorldDirection(life.facing)
+      const bodyYaw = Math.atan2(life.facing.x, life.facing.z)
+      if (!state.gl.xr.isPresenting && readPlayerAvatarPosition(viewerEyeRef.current)) viewerEyeRef.current.y += 1.52
+      else state.camera.getWorldPosition(viewerEyeRef.current)
+      const look = life.look
+      look.bodyYaw = bodyYaw
+      look.heading = agentHeading(lifeId)
+      look.engaged = asking || speaking
+      look.busy = moodStatus === 'working'
+      // A fall, a flinch, a cast, sitting down, getting up: the clip has the whole body, the head goes softly back to it.
+      const distance = headInView ? viewerEyeRef.current.distanceTo(life.head) : Infinity
+      look.resting = !headTurns(lifeId, distance, state.clock.elapsedTime) || activityOnce || !!combatMood
+      const gaze = stepGaze(life.gaze, look, delta)
+      life.turn.lay(bodyYaw, gaze.yaw, gaze.pitch)
+    }
     // Its soles on the ground that is really under it (a village agent on the plaza, a body placed on a step): the
     // ground its parent stands on, or a crafted floor within a step of it; eased up or down (feet-on-ground.ts).
     const soleRest = soleRestRef.current
@@ -2609,12 +2712,8 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     // smoothly returning to relaxed forward idle gaze when far or behind.
     if (v.lookAt) {
       const viewerEye = viewerEyeRef.current
-      const playerPose = state.gl.xr.isPresenting ? null : getPlayerAvatarPose()
-      if (playerPose) {
-        viewerEye.set(playerPose.position[0], playerPose.position[1] + 1.52, playerPose.position[2])
-      } else {
-        state.camera.getWorldPosition(viewerEye)
-      }
+      if (!state.gl.xr.isPresenting && readPlayerAvatarPosition(viewerEye)) viewerEye.y += 1.52
+      else state.camera.getWorldPosition(viewerEye)
       applySoftEyeContact(v.lookAt, eyeStateRef.current, viewerEye, t, delta, {
         engaged: isSpeakingNow || asking,
       })
@@ -2853,6 +2952,7 @@ export function TransformKeyHandler() {
             imageFrameStyle: catalog.imageFrameStyle,
             imageFrameThickness: catalog.imageFrameThickness,
             mediaOpacity: catalog.mediaOpacity,
+            imageSelfLit: catalog.imageSelfLit,
           }
           spawnCopyToast(catalog.position || objPos as [number, number, number])
           e.preventDefault()
@@ -3292,6 +3392,7 @@ function PlacementOverlay() {
       placeImageAt(
         placementPending.name, placementPending.imageUrl, pos, placementPending.imageFrameStyle,
         placementPending.imageFrameThickness, placementPending.mediaOpacity, placementPending.imagePlacement,
+        false, placementPending.imageSelfLit,
       )
     } else if (placementPending.type === 'video' && placementPending.videoUrl) {
       placeVideoAt(placementPending.name, placementPending.videoUrl, pos, placementPending.imageFrameStyle, placementPending.imageFrameThickness, placementPending.mediaOpacity, placementPending.imagePlacement)
@@ -3470,18 +3571,19 @@ function PlacementOverlay() {
   })
 
   if (!placementPending) return null
+  const phone = isProbablyMobileDevice()
 
   return (
     <>
       {/* Ghost preview at cursor — actual transparent model */}
       <GhostPreview root={ghost} pending={placementPending} />
 
-      {/* Placement mode HUD */}
-      <Html zIndexRange={WORLD_Z_RANGE} position={[0, 3, 0]} center style={{ pointerEvents: 'none' }}>
+      {/* Placement mode HUD. A phone has neither key nor right button, and its own bar at the top (PhonePlacementBar). */}
+      {!phone && <Html zIndexRange={WORLD_Z_RANGE} position={[0, 3, 0]} center style={{ pointerEvents: 'none' }}>
         <div className="text-[11px] font-mono text-yellow-400/80 bg-black/70 px-3 py-1 rounded whitespace-nowrap select-none animate-pulse">
           Click to place {placementPending.name} | ESC or R-click to cancel
         </div>
-      </Html>
+      </Html>}
     </>
   )
 }
@@ -3606,6 +3708,13 @@ function LightHelperOrb({ light }: { light: WorldLight }) {
   const orbRef = useRef<THREE.Mesh>(null)
   const ringRef = useRef<THREE.Mesh>(null)
   const [hovered, setHovered] = useState(false)
+  // The orb, ring and cone are a builder's handle. The spell in hand is the mode (the owner, 29 Nov): with a
+  // combat spell armed, or in a world one can only visit, nobody is building, so only the light is drawn.
+  const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
+  const { effectiveRp1Mode } = useContext(SettingsContext)
+  const building = !isReadOnly && !effectiveRp1Mode
+  // A helper removed under the pointer gets no pointer-out: without this its label would come back with it.
+  useEffect(() => { if (!building) setHovered(false) }, [building])
 
   // ░▒▓ Subtle pulse animation — light orbs breathe ▓▒░
   useFrame((_, delta) => {
@@ -3665,7 +3774,7 @@ function LightHelperOrb({ light }: { light: WorldLight }) {
       )}
 
       {/* Visual helper — cone for spot (shows direction), sphere for others */}
-      {light.type === 'spot' ? (() => {
+      {!building ? null : light.type === 'spot' ? (() => {
         // Cone points along -Y by default. We need to rotate it to face the target direction.
         const tgt = light.target || [0, -1, 0]
         const dir = new THREE.Vector3(tgt[0], tgt[1], tgt[2]).normalize()
@@ -3702,7 +3811,7 @@ function LightHelperOrb({ light }: { light: WorldLight }) {
         </>
       )}
       {/* Light type label — hover-only, styled to match Forge aesthetic */}
-      {hovered && (
+      {building && hovered && (
         <Html zIndexRange={WORLD_Z_RANGE} position={[0, orbSize + 0.4, 0]} center style={{ pointerEvents: 'none' }}>
           <div
             className="text-[10px] font-mono px-2 py-1 rounded-md whitespace-nowrap select-none"
@@ -3767,6 +3876,9 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
   const roomWorld = useOasisStore(s => s._worldFromRoom)
   const committedWorldReady = useOasisStore(s => s._worldReady)
   useEffect(() => { if (committedWorldReady) markWorldObjectsCommitted(committedWorldId) }, [committedWorldId, committedWorldReady])
+  const shownWorldId = useOasisStore(s => s.isViewMode ? s.viewingWorldId : s.activeWorldId)
+  const shownWorldThere = useOasisStore(worldIsThere)
+  useEffect(() => shownWorldThere ? worldThingsMounted() : undefined, [shownWorldId, shownWorldThere])
 
   // Per-world filtering: only show conjured assets placed in THIS world
   const worldAssets = allConjuredAssets.filter(a => worldConjuredAssetIds.includes(a.id))
@@ -3954,12 +4066,13 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       raycaster.setFromCamera(resolvePointerNdc(event), camera)
       const hits = raycaster.intersectObjects(scene.children, true)
       for (const hit of hits) {
-        const objectId = findOasisObjectId(hit.object)
-        if (!objectId) continue
+        const target = touchTarget(hit.object)
+        if (!target) continue
         if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
           document.activeElement.blur()
         }
-        selectObject(objectId)
+        if (typeof target === 'function') target()
+        else if (!clickedGround(hit.object, raycaster.ray)) selectObject(target)
         return
       }
       selectObject(null)
@@ -4019,7 +4132,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
             initialRotation={t?.rotation || asset.rotation}
             initialScale={t?.scale}
           >
-            <Suspense fallback={<PlaceholderBox />}>
+            <Suspense fallback={<PlaceholderBox model />}>
               <ConjuredObjectSafe asset={asset} />
               <SpatialAudioFromBehavior objectId={asset.id} />
             </Suspense>
@@ -4073,7 +4186,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
             {/* A Studio station whose skill is not had yet draws semi-transparent (StationFadedScene); others as before.
                 Its own boundaries: a scene still loading (a font, a texture) or broken hides only itself, never the world. */}
             <CatalogModelErrorBoundary path={scene.id} name={scene.name}>
-              <Suspense fallback={null}>
+              <Suspense fallback={<StillLoading />}>
                 <StationFadedScene scene={scene} onDelete={removeCraftedScene} />
               </Suspense>
             </CatalogModelErrorBoundary>
@@ -4107,7 +4220,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
             initialScale={t?.scale}
           >
             <CatalogModelErrorBoundary path={renderAsset.imageUrl || renderAsset.glbPath} name={renderAsset.name}>
-              <Suspense fallback={<PlaceholderBox />}>
+              <Suspense fallback={<PlaceholderBox model={!renderAsset.imageUrl && !renderAsset.videoUrl} />}>
                 {renderAsset.onlineAssetId
                   ? <OnlineModelRenderer assetId={renderAsset.onlineAssetId} name={renderAsset.name} position={t?.position || renderAsset.position} scale={renderAsset.scale} objectId={renderAsset.id} />
                   : renderAsset.videoUrl
@@ -4122,6 +4235,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
                         frameThickness={renderAsset.imageFrameThickness}
                         boardAspect={renderAsset.imageBoardAspect}
                         mediaOpacity={renderAsset.mediaOpacity}
+                        selfLit={renderAsset.imageSelfLit === true}
                         buildingFrameColor={renderAsset.imageBuildingFrameColor}
                         buildingFrameThickness={renderAsset.imageBuildingFrameThickness}
                       />

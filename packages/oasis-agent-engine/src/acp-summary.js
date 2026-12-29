@@ -9,7 +9,8 @@ import path from 'node:path';
 import { poolOf, quotaRefusal } from './agy-quota.js';
 import { envFor } from './child-env.js';
 import { hermesCommand } from './hermes.js';
-import { SUMMARY_SYSTEM, SUMMARY_TIMEOUT_MS } from './move-summary.js';
+import { SUMMARY_SYSTEM, SUMMARY_TIMEOUT_MS, wholeSummary } from './move-summary.js';
+import { planRefusal } from './plan-limit.js';
 import { planTargets } from './plan-move.js';
 
 /** ACP harnesses that can write a fallback move summary (never Pi, which needs its own endpoint; never Hermes, which bills by use). */
@@ -111,7 +112,7 @@ function killTree(proc) {
  * Run one tool-less ACP summary prompt on `runtime` ('gemini' | 'codex' | 'grok'). -> text or null.
  * command / env are injectable for tests; in production uses summaryCommand(runtime) (no bypass flags) and summaryChildEnv().
  */
-export function runAcpSummary(runtime, prompt, { timeoutMs = SUMMARY_TIMEOUT_MS, signal = null, command = null, env = null } = {}) {
+export function runAcpSummary(runtime, prompt, { timeoutMs = SUMMARY_TIMEOUT_MS, signal = null, command = null, env = null, onRefusal = null } = {}) {
   if (!command && !SUMMARY_HARNESSES.includes(runtime)) return Promise.resolve(null);
   if (signal?.aborted || !(timeoutMs > 0)) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -183,7 +184,7 @@ export function runAcpSummary(runtime, prompt, { timeoutMs = SUMMARY_TIMEOUT_MS,
           const p = pending.get(m.id);
           if (!p) continue;
           pending.delete(m.id);
-          if (m.error) p.reject(new Error(m.error.message || 'acp error'));
+          if (m.error) p.reject(Object.assign(new Error((typeof m.error.data === 'string' ? m.error.data : m.error.data?.details) || m.error.message || 'acp error'), { data: m.error.data }));
           else p.resolve(m.result);
         } else if (m.method === 'session/request_permission' && m.id != null) {
           // Tool-less summary: never allow any tool call.
@@ -226,12 +227,33 @@ export function runAcpSummary(runtime, prompt, { timeoutMs = SUMMARY_TIMEOUT_MS,
       if (effort) {
         await call('session/set_config_option', { sessionId, configId: effort.configId, value: effort.value }).catch(() => {});
       }
-      await call('session/prompt', {
-        sessionId,
-        prompt: [{ type: 'text', text: `${SUMMARY_SYSTEM}\nDo not use any tools, read files, or run commands.\n\n${prompt}` }],
-      });
+      let promptErr = null;
+      try {
+        await call('session/prompt', {
+          sessionId,
+          prompt: [{ type: 'text', text: `${SUMMARY_SYSTEM}\nDo not use any tools, read files, or run commands.\n\n${prompt}` }],
+        });
+      } catch (err) {
+        promptErr = err;
+      }
+      if (done) return;
+      if (promptErr) {
+        if (runtime === 'gemini') {
+          const errText = [promptErr?.message, promptErr?.data?.message, promptErr?.data?.additionalDetails].filter((s) => typeof s === 'string' && s).join('\n');
+          const q = quotaRefusal(errText, { fromError: true });
+          if (q) { try { onRefusal?.({ kind: 'window', resetMs: q.resetMs, agy: q }); } catch { /* ignore */ } }
+        } else {
+          const p = planRefusal({ runtime, error: promptErr?.message, data: promptErr?.data });
+          if (p) { try { onRefusal?.(p); } catch { /* ignore */ } }
+        }
+        return finish(null, 0);
+      }
       const out = text.trim();
-      if (!out || (runtime === 'gemini' && quotaRefusal(out))) return finish(null, 0);
+      const gemRefusal = runtime === 'gemini' && !wholeSummary(out) ? quotaRefusal(out) : null;
+      if (!out || gemRefusal) {
+        if (gemRefusal) { try { onRefusal?.({ kind: 'window', resetMs: gemRefusal.resetMs, agy: gemRefusal }); } catch { /* ignore */ } }
+        return finish(null, 0);
+      }
       finish(out);
     })().catch(() => finish(null, 0));
   });

@@ -3,7 +3,8 @@
 // 127.0.0.1:4531; it takes restarts only with the key it writes to data/oasis-supervisor.local.json, which this
 // route reads, and never from a browser. Agents must not restart the servers (the owner's rule).
 //   GET  -> { supervisor: boolean, services: [{ name, label, state, managed, since, restarts, lastExit, log }] }
-//   POST { service: 'engine' | 'world' } -> 202 (the page server's own restart ends this request's server)
+//   POST { service: 'engine' | 'world' } -> 202 (the page server's own restart ends this request's server); 403 from a
+//        copy of the Oasis on another port (oasis-own-page.ts)
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
 import net from 'node:net'
@@ -11,6 +12,7 @@ import path from 'node:path'
 import { NextRequest, NextResponse } from 'next/server'
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { engineHttpBase } from '@/lib/agent-engine-http'
+import { notOwnPage } from '@/lib/oasis-own-page'
 
 export const dynamic = 'force-dynamic'
 
@@ -65,6 +67,8 @@ export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null) as { service?: unknown } | null
   const service = body?.service
   if (service !== 'engine' && service !== 'world') return NextResponse.json({ error: 'service: engine or world' }, { status: 400 })
+  const copy = await notOwnPage()
+  if (copy) return NextResponse.json({ error: copy }, { status: 403 })
   if (service === 'engine' && !engineHttpBase('management')) return NextResponse.json({ error: 'Agent engine offline' }, { status: 409 })
   let key: string | null = null
   try { key = JSON.parse(fs.readFileSync(KEY_FILE, 'utf8')).key || null } catch { key = null }

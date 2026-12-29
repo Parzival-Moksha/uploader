@@ -8,8 +8,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useFrameOnClose } from '../useFrameOnClose'
 import { showNotice } from '../GlobalNotice'
+import { showCraftDone } from '@/lib/forge/craft-done'
 import { SpellTabFrame } from './SpellTabFrame'
 import { useCraftSpellContent } from './bodies/CraftSpellBody'
 
@@ -17,15 +17,19 @@ const SPELL_ID = 'text-to-3d'
 
 export function CraftSpellTab({ initialOpen = false }: { initialOpen?: boolean } = {}) {
   const [isOpen, setIsOpen] = useState(initialOpen)
-  const frameOnClose = useFrameOnClose(isOpen, 'craft')
   const content = useCraftSpellContent({
     active: isOpen,
-    onCraftStarted([x, y, z]) {
-      frameOnClose([x, y + 1.5, z])
+    onCraftStarted() {
       setIsOpen(false)
+      showNotice('Building it now, piece by piece.', 'info', { from: 'Text to 3D LLM', hint: true })
+    },
+    onCraftDone(name, at) {
+      showNotice(showCraftDone(name, at), 'info', { from: 'Text to 3D LLM', hint: true })
+    },
+    onCraftPartial(message) {
+      showNotice(message, 'info', { from: 'Text to 3D LLM', hint: true })
     },
     onCraftFailed(message) {
-      frameOnClose(null)
       showNotice(message, 'warn', { from: 'Text to 3D LLM' })
     },
   })

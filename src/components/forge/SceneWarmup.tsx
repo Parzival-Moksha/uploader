@@ -10,9 +10,10 @@ import { useEffect, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import type { PerspectiveCamera } from 'three'
 
-import { SceneWarmer, setActiveWarmer, WARM_BUDGET_MS, WARM_IDLE_MS } from '../../lib/forge/scene-warmup'
+import { SceneWarmer, setActiveWarmer, WARM_BUDGET_MS, WARM_ARRIVAL_IDLE_MS, WARM_IDLE_MS } from '../../lib/forge/scene-warmup'
 import { reportWarm } from '../../lib/load-tracker'
-import { farFor, nearForHeight } from '../../lib/forge/camera-range'
+import { farFor } from '../../lib/forge/camera-range'
+import { nearForView } from '../../lib/forge/room-camera'
 import { getAwayState } from '../../lib/away-mode'
 import { useSavedGraphicsPrefs } from '../../lib/use-graphics-prefs'
 import { useFlopCaps } from '../../lib/use-flop-caps'
@@ -26,6 +27,9 @@ export function SceneWarmup() {
     const warmer = new SceneWarmer(gl, scene, camera)
     const unwatch = warmer.watchTarget()
     const unwatchEnvironment = warmer.watchEnvironment()
+    const closeGate = warmer.openGate()
+    const onPlayable = () => warmer.worldPlayable()
+    window.addEventListener('oasis:world-playable', onPlayable)
     setActiveWarmer(warmer)
     // The loading bar's "warming up the scene: done/total": the most waiting seen since it was last empty.
     let warmTotal = 0
@@ -43,9 +47,9 @@ export function SceneWarmup() {
       }
       // Right after the next frame while there is more, else a second from now.
       if (more) frame = requestAnimationFrame(() => { timer = window.setTimeout(run, 0) })
-      else timer = window.setTimeout(run, WARM_IDLE_MS)
+      else timer = window.setTimeout(run, warmer.gateStats()?.open ? WARM_ARRIVAL_IDLE_MS : WARM_IDLE_MS)
     }
-    timer = window.setTimeout(run, WARM_IDLE_MS)
+    timer = window.setTimeout(run, WARM_ARRIVAL_IDLE_MS)
     const host = window as unknown as { __oasisWarmup?: unknown }
     if (process.env.NODE_ENV !== 'production') {
       host.__oasisWarmup = { stats: () => warmer.getStats(), setEnabled: (on: boolean) => warmer.setEnabled(on) }
@@ -56,6 +60,8 @@ export function SceneWarmup() {
       cancelAnimationFrame(frame)
       unwatch()
       unwatchEnvironment()
+      closeGate()
+      window.removeEventListener('oasis:world-playable', onPlayable)
       setActiveWarmer(null)
       reportWarm(0, 0)
       warmer.dispose()
@@ -76,7 +82,7 @@ export function CameraRange() {
   useFrame(({ camera }) => {
     const cam = camera as PerspectiveCamera
     if (!cam.isPerspectiveCamera) return
-    const near = nearForHeight(cam.position.y)
+    const near = nearForView(cam)
     if (cam.near === near && cam.far === farRef.current) return
     cam.near = near
     cam.far = farRef.current

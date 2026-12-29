@@ -349,6 +349,13 @@ function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: nu
 // No remount on tile count change = no white flash, no texture reload.
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// The sand texture embedded in the demo's Sun's Keyhole model. Only the raised
+// mesh borrows it. Never set a ground preset or paint over the visitor's tiles.
+const reliefSand: GroundPreset = {
+  id: 'keyhole-sand', name: 'Sand', icon: '', color: '#d9ac77',
+  assetName: '', customTextureUrl: '/ground/keyhole-sand.webp', tileRepeat: 16,
+}
+
 function ReliefGround({ preset, heights, scale = null }: { preset: GroundPreset; heights: number[]; scale?: number | null }) {
   const gl = useThree(s => s.gl)
   const matRef = useRef<THREE.MeshStandardMaterial>(null)
@@ -358,6 +365,7 @@ function ReliefGround({ preset, heights, scale = null }: { preset: GroundPreset;
   const { groundSharpness } = useGraphicsPrefs()
   useGroundDetail(matRef, groundSharpness)
 
+  const sand = preset === reliefSand
   const geometry = useMemo(() => buildReliefGroundGeometry(heights), [heights])
 
   useEffect(() => () => geometry.dispose(), [geometry])
@@ -391,13 +399,13 @@ function ReliefGround({ preset, heights, scale = null }: { preset: GroundPreset;
     if (!mat) return
     if (diffuse) {
       mat.map = diffuse
-      mat.color.set('#ffffff')
+      mat.color.set(sand ? '#e5b982' : '#ffffff')
     } else {
       mat.map = getPlaceholderTexture()
       mat.color.set(preset.color)
     }
     mat.needsUpdate = true
-  }, [diffuse, preset.color])
+  }, [diffuse, preset.color, sand])
 
   return (
     <mesh ref={markVrBootstrap} geometry={geometry} receiveShadow>
@@ -405,9 +413,9 @@ function ReliefGround({ preset, heights, scale = null }: { preset: GroundPreset;
         ref={matRef}
         color={preset.color}
         map={getPlaceholderTexture()}
-        roughness={0.95}
+        roughness={sand ? 1 : 0.95}
         metalness={0}
-        envMapIntensity={0.2}
+        envMapIntensity={sand ? 0.08 : 0.2}
         toneMapped
         side={THREE.DoubleSide}
       />
@@ -578,6 +586,9 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
   const [hoverPos, setHoverPos] = useState<[number, number, number] | null>(null)
   const isPainting = useRef(false)
   const isSculpting = useRef(false)
+  // Every Raise/Lower stamp changes terrainHeights and rebinds the crosshair
+  // listeners. The same stroke must still be active when the finger lifts.
+  const sculptStrokeActive = useRef(false)
   const lastSculptPoint = useRef<THREE.Vector3 | null>(null)
   const crosshairRaycasterRef = useRef(new THREE.Raycaster())
   const crosshairPlaneRef = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0))
@@ -724,7 +735,6 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
   useEffect(() => {
     if (!texturePaintActive && !sculptActive) return
     const paintStrokeActive = { current: false }
-    const sculptStrokeActive = { current: false }
 
     const handlePaintAtCrosshair = (event: Event) => {
       if (!texturePaintActive) return
@@ -869,7 +879,7 @@ export function GroundPlane({ preset, groundTiles, paintMode, customGroundPreset
   return (
     <group>
       {/* ░▒▓ Base ground — the default texture for unpainted areas ▓▒░ */}
-      {reliefActive ? <ReliefGround preset={preset} heights={terrainHeights} scale={groundScale} /> : showBase && <BaseGround preset={preset} scale={groundScale} />}
+      {reliefActive ? <ReliefGround preset={showBase ? preset : reliefSand} heights={terrainHeights} scale={showBase ? groundScale : null} /> : showBase && <BaseGround preset={preset} scale={groundScale} />}
 
       {/* ░▒▓ Painted ground — one mesh per (texture, scale), on the height map ▓▒░ */}
       {Object.entries(tileGroups).map(([groupKey, { presetId, stretch, cells }]) => {

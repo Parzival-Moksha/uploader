@@ -10,7 +10,10 @@ import { useMindcraftLook } from '@/components/village/mindcraft-look'
 import { useOasisStore } from '@/store/oasisStore'
 import { useAudioManager } from '@/lib/audio-manager'
 import { useUILayer } from '@/lib/input-manager'
-import { exportWorld, importWorld, type WorldMeta } from '@/lib/forge/world-persistence'
+import { exportWorld, getWorldRegistry, importWorld, noteWorldCode, setWorldVisibility, type WorldMeta } from '@/lib/forge/world-persistence'
+import { normalizeWorldKind, visibilityBothAllow } from '@/lib/forge/world-access'
+import { addressBarCode } from '@/lib/world-code-format'
+import { worldQrImage } from '@/lib/collab/qr'
 import { newestWorldsFirst } from '@/lib/forge/world-list-order'
 import { SettingsContext } from '@/components/scene-lib'
 import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
@@ -20,6 +23,7 @@ import { WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { travelToWorld } from '@/lib/world-travel-exit'
 
 import { GameMenuButton } from './GameMenuButton'
+import { showNotice } from './GlobalNotice'
 import { GoOnlinePanel } from './GoOnlinePanel'
 import { ONLINE_WORLDS_EVENT, useOnlineUI } from '../online/online-ui'
 import { WorldMenuContents } from '../online/OnlineWorlds'
@@ -99,8 +103,9 @@ function formatVisibility(visibility?: string): string {
     case 'only-with-link':
     case 'unlisted':
       return 'Unlisted'
+    case 'link-ffa':
     case 'unlisted_edit':
-      return 'Unlisted Sandbox'
+      return 'Full-access link'
     case 'core':
       return 'Core'
     case 'template':
@@ -181,6 +186,71 @@ function formatWizardSeenAt(updatedAt: number): string {
 }
 
 /**
+ * What the menu says after a visibility change: always how the world stands now (`held`), never only what was wished for.
+ * `held` undefined: that could not be read either. `tone`: also shown as a notice, red while the world is more open than wanted.
+ */
+export function visibilityMessage(wish: string, held: string | undefined, answered: boolean): { text: string; tone?: 'warn' | 'error' } {
+  if (!held) return { text: 'No answer to the visibility change, and who can open this world now could not be checked. Reload the page to see it.', tone: 'error' }
+  const kind = normalizeWorldKind(held)
+  if (kind === normalizeWorldKind(wish)) return { text: `Visibility set to ${formatVisibility(held)}.` }
+  if (visibilityBothAllow(wish, held)) {
+    const link = kind === 'only-with-link' || kind === 'link-ffa'
+    const build = kind === 'ffa' || kind === 'link-ffa'
+    const still = normalizeWorldKind(wish) === 'private' ? 'open' : 'more open than you wanted'
+    return { text: `This world is still ${still}. It is ${formatVisibility(held)}, not ${formatVisibility(wish)}: ${link ? 'everyone with the link' : 'everyone'} can come in${build ? ' and build' : ''}. Press ${formatVisibility(wish)} again.`, tone: 'error' }
+  }
+  return {
+    text: answered
+      ? `This world changed just now. It is ${formatVisibility(held)} now. Press ${formatVisibility(wish)} again if you still want it.`
+      : `Could not change visibility. This world is ${formatVisibility(held)} now.`,
+    tone: 'warn',
+  }
+}
+
+/** Asks for the change and says how the world stands afterwards. No answer: it may have gone through all the same, so look again. */
+export async function changeVisibility(id: string, wish: WorldMeta['visibility'], shown?: WorldMeta['visibility'], shownRevision?: string) {
+  const answer = await setWorldVisibility(id, wish, shown, shownRevision)
+  const held = answer ?? (await getWorldRegistry({ failures: 'throw' }).catch(() => [])).find(world => world.id === id)
+  return { held, ...visibilityMessage(wish, held?.visibility, Boolean(answer)) }
+}
+
+// Other tabs, devices and agents can all change access. The store discards out-of-order reads.
+export function watchWorldMenu(read: () => Promise<void>) {
+  let pending = 0
+  const refresh = () => {
+    pending++
+    void read().finally(() => { pending-- })
+  }
+  const visible = () => { if (document.visibilityState === 'visible') refresh() }
+  refresh()
+  window.addEventListener('focus', refresh)
+  document.addEventListener('visibilitychange', visible)
+  const timer = setInterval(() => { if (!pending) refresh() }, 1500)
+  return () => {
+    clearInterval(timer)
+    window.removeEventListener('focus', refresh)
+    document.removeEventListener('visibilitychange', visible)
+  }
+}
+
+type VisibilityFeedback = Pick<WorldMeta, 'id' | 'visibility' | 'shortCode'> & { text: string }
+
+export function currentMenuMessage(message: VisibilityFeedback | string | null, world?: Pick<WorldMeta, 'id' | 'visibility' | 'shortCode'>) {
+  if (!message || typeof message === 'string') return message
+  if (message.id !== world?.id) return null
+  if (message.visibility !== world.visibility || message.shortCode !== world.shortCode) {
+    return `Visibility is now ${formatVisibility(world.visibility)}.`
+  }
+  return message.text
+}
+
+export function worldDeleteWarning(isCurrentWorld: boolean): string {
+  return isCurrentWorld
+    ? 'You are standing in this world. Deleting it removes it for everyone who has the link, its snapshots too, and there is no way back.'
+    : 'Deleting this world removes it for everyone who has the link, its snapshots too, and there is no way back.'
+}
+
+/**
  * The World menu (the owner, 27 Nov). Local Oasis: a world selector at the top of the screen: New World big, Import
  * and Export (this world) small beside it, the list of his worlds; no stats, visibility, wizards or PvP (it is just
  * him). Multiplayer (the deployed Oasis, the Innkeeper's): two tabs, World info (what This World showed) and Worlds
@@ -205,7 +275,7 @@ export function WorldMenu({
   const [editName, setEditName] = useState('')
   const [editIcon, setEditIcon] = useState('')
   const [busyLabel, setBusyLabel] = useState<string | null>(null)
-  const [menuMessage, setMenuMessage] = useState<string | null>(null)
+  const [feedback, setMenuMessage] = useState<VisibilityFeedback | string | null>(null)
   const [snapshotsOpen, setSnapshotsOpen] = useState(false)
   const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([])
   const [snapshotsLoading, setSnapshotsLoading] = useState(false)
@@ -225,7 +295,6 @@ export function WorldMenu({
   const roomChipRoomId = useRoomChip(s => s.roomId)
   const roomChipSessionId = useRoomChip(s => s.sessionId)
   const requestRoomMove = useRoomChip(s => s.requestMove)
-  const [shortCodeOverride, setShortCodeOverride] = useState<{ worldId: string; shortCode: string } | null>(null)
   const [qrExpanded, setQrExpanded] = useState(false)
   // ░▒▓ 3-tab world menu: This World / My Worlds / Public Worlds ▓▒░
   // Multiplayer opens on Worlds (the owner, 28 Nov: World info "is not the one we need to show by default"); local ignores it.
@@ -348,6 +417,7 @@ export function WorldMenu({
   }, [multiplayer, collabSite, isOpen, activeCopy, worldId, roomChipWorldId, roomChipRoomId, roomChipSessionId])
   const ownedMeta = worldRegistry.find(world => world.id === activeWorldId)
   const meta = isViewMode && viewingWorldMeta ? viewingWorldMeta : ownedMeta
+  const menuMessage = currentMenuMessage(feedback, isViewMode ? undefined : ownedMeta)
   const worldName = meta?.name || 'Current world'
   const displayWorldName = worldName.length > 100 ? `${worldName.slice(0, 100).trimEnd()}...` : worldName
   const worldIcon = meta?.icon || DEFAULT_WORLD_ICON
@@ -371,24 +441,17 @@ export function WorldMenu({
     [canUseCoreVisibility],
   )
   const canCopyLink = Boolean(worldId && (SHAREABLE_VISIBILITIES.has(visibility || '') || meta?.canEditSettings || meta?.canWrite))
-  const shortCode = shortCodeOverride?.worldId === worldId ? shortCodeOverride.shortCode : meta?.shortCode
-  // Not on the hosted Oasis for now: its short codes redirect through the page server's origin, which is being fixed
-  // (Merge Goat, 28 Nov: /2776 went to 127.0.0.1, and /demo loops). The direct /w/<id> link and its QR land fine.
-  const shortLinkEligible = Boolean(worldId && visibility && SHAREABLE_VISIBILITIES.has(visibility) && capabilities.mode === 'local')
+  const shortCode = meta?.shortCode
+  // Show the code returned by the server everywhere. Only local mode mints missing codes just by opening the menu.
+  const requestMissingCode = Boolean(worldId && visibility && SHAREABLE_VISIBILITIES.has(visibility) && capabilities.mode === 'local')
 
+  const linkCode = addressBarCode({ visibility, shortCode })
   const worldUrl = useMemo(() => {
     if (typeof window === 'undefined' || !worldId) return ''
-    if (shortLinkEligible && shortCode) return `${window.location.origin}${OASIS_BASE}/${encodeURIComponent(shortCode)}`
+    if (linkCode) return `${window.location.origin}${OASIS_BASE}/${encodeURIComponent(linkCode)}`
     return `${window.location.origin}${OASIS_BASE}/w/${encodeURIComponent(worldId)}`
-  }, [shortCode, shortLinkEligible, worldId])
-  const qrCodeUrl = useMemo(() => {
-    if (!worldUrl) return ''
-    return `https://api.qrserver.com/v1/create-qr-code/?size=132x132&margin=10&data=${encodeURIComponent(worldUrl)}`
-  }, [worldUrl])
-  const qrCodeLargeUrl = useMemo(() => {
-    if (!worldUrl) return ''
-    return `https://api.qrserver.com/v1/create-qr-code/?size=720x720&margin=18&data=${encodeURIComponent(worldUrl)}`
-  }, [worldUrl])
+  }, [linkCode, worldId])
+  const qrCodeUrl = useMemo(() => isOpen && canCopyLink ? worldQrImage(worldUrl) : undefined, [isOpen, canCopyLink, worldUrl])
 
   useEffect(() => {
     if (!isOpen) return
@@ -402,7 +465,7 @@ export function WorldMenu({
 
   useEffect(() => {
     if (isOpen) {
-      void refreshWorldRegistry()
+      return watchWorldMenu(refreshWorldRegistry)
     } else {
       setQrExpanded(false)
       setDeleteTarget(null)
@@ -410,7 +473,11 @@ export function WorldMenu({
   }, [isOpen, refreshWorldRegistry])
 
   useEffect(() => {
-    if (!isOpen || tab !== 'this' || !worldId || !shortLinkEligible || shortCode) return
+    if (isOpen && !isViewMode && worldId && visibility) noteWorldCode({ id: worldId, visibility, shortCode })
+  }, [isOpen, isViewMode, worldId, visibility, shortCode])
+
+  useEffect(() => {
+    if (!isOpen || tab !== 'this' || !worldId || !requestMissingCode || shortCode) return
     let cancelled = false
     void fetch(`${OASIS_BASE}/api/worlds/${encodeURIComponent(worldId)}/short-code`, {
       method: 'POST',
@@ -422,20 +489,14 @@ export function WorldMenu({
       })
       .then(json => {
         if (cancelled || !json?.shortCode) return
-        setShortCodeOverride({ worldId, shortCode: json.shortCode })
-        window.__oasisWorldShortCodes = { ...(window.__oasisWorldShortCodes || {}), [worldId]: json.shortCode }
-        const longPath = `${OASIS_BASE}/w/${encodeURIComponent(worldId)}`
-        const shortPath = `${OASIS_BASE}/${encodeURIComponent(json.shortCode)}`
-        if (window.location.pathname === longPath && typeof window.history?.replaceState === 'function') {
-          try { window.history.replaceState({}, '', shortPath + window.location.search + window.location.hash) } catch {}
-        }
+        if (visibility) noteWorldCode({ id: worldId, visibility, shortCode: json.shortCode })
         refreshWorldRegistry()
       })
       .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [isOpen, refreshWorldRegistry, shortCode, shortLinkEligible, worldId, worldTab])
+  }, [isOpen, refreshWorldRegistry, shortCode, requestMissingCode, visibility, worldId, worldTab])
 
   useEffect(() => {
     let cancelled = false
@@ -555,17 +616,20 @@ export function WorldMenu({
     setBusyLabel('Sharing')
     setMenuMessage(null)
     try {
-      const response = await fetch(`${OASIS_BASE}/api/worlds/${encodeURIComponent(worldId)}/visibility`, {
-        method: 'PATCH',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ visibility: nextVisibility }),
-      })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      refreshWorldRegistry()
-      setMenuMessage(`Visibility set to ${formatVisibility(nextVisibility)}.`)
-    } catch {
-      setMenuMessage('Could not change visibility.')
+      const { held, text, tone } = await changeVisibility(worldId, nextVisibility, visibility, meta?.visibilityRevision ?? '')
+      if (held) {
+        // Change the link, its QR and the address bar together, even before the registry refresh finishes.
+        const updated = { id: worldId, visibility: held.visibility, shortCode: held.shortCode }
+        noteWorldCode(updated)
+        useOasisStore.setState(state => ({
+          worldRegistry: state.worldRegistry.map(world => world.id === worldId ? { ...world, ...updated } : world),
+        }))
+        setMenuMessage({ ...updated, text: !tone && shortCode && held.shortCode && shortCode !== held.shortCode
+          ? 'The old short link has stopped working. Share the new link.'
+          : text })
+      } else setMenuMessage(text)
+      if (tone) showNotice(text, tone)
+      await refreshWorldRegistry()
     } finally {
       setBusyLabel(null)
     }
@@ -665,11 +729,12 @@ export function WorldMenu({
     if (deleting || !worldId || worldId !== deleteTarget || !canEditSettings) return
     setDeleting(true)
     setMenuMessage(null)
-    const deleted = await deleteWorldById(worldId)
+    let why = 'Could not delete the world. Please try again.'
+    const deleted = await deleteWorldById(worldId, said => { why = said })
     setDeleting(false)
     setDeleteTarget(null)
     if (deleted) setIsOpen(false)
-    else setMenuMessage('Could not delete the world. Please try again.')
+    else setMenuMessage(why)
   }
 
   const handleSwitchWorld = (nextWorldId: string) => {
@@ -1220,7 +1285,7 @@ export function WorldMenu({
               </KitButton>
               <KitButton
                 onClick={() => setQrExpanded(true)}
-                disabled={!canCopyLink || !worldUrl}
+                disabled={!qrCodeUrl}
               >
                 QR
               </KitButton>
@@ -1295,7 +1360,7 @@ export function WorldMenu({
                 Delete world
               </KitChip>
             )}
-            {menuMessage && <div className="kit-hint !mt-0 min-w-0 flex-1 truncate">{menuMessage}</div>}
+            {menuMessage && <div className="kit-hint !mt-0 min-w-0 flex-1">{menuMessage}</div>}
             {busyLabel && <div className="kit-hint !mt-0 uppercase tracking-[0.12em]">{busyLabel}...</div>}
           </div>
           )}
@@ -1316,7 +1381,7 @@ export function WorldMenu({
         </div>
       )}
 
-      {qrExpanded && worldUrl && (
+      {qrExpanded && qrCodeUrl && worldUrl && (
         <div
           className="fixed inset-0 z-[calc(var(--z-dialog)_+_20)] flex items-center justify-center bg-black/90 p-4 backdrop-blur-md"
           onClick={() => setQrExpanded(false)}
@@ -1335,15 +1400,15 @@ export function WorldMenu({
             >
               ✕
             </button>
-            {qrCodeLargeUrl && (
-              <img
-                src={qrCodeLargeUrl}
-                alt="World link QR code"
-                className="mt-10 aspect-square w-full max-w-[min(68vh,640px)] rounded-lg border border-[color-mix(in_srgb,currentColor_15%,transparent)] bg-white p-3"
-              />
-            )}
-            <KitCard className="mt-4 w-full break-all text-center font-mono text-2xl font-black leading-tight sm:text-4xl">
-              {worldUrl}
+            <img
+              src={qrCodeUrl}
+              alt="World link QR code"
+              className="mt-10 aspect-square w-full max-w-[min(68vh,640px)] rounded-lg border border-[color-mix(in_srgb,currentColor_15%,transparent)] bg-white p-3"
+            />
+            <KitCard className="mt-4 w-full break-normal [overflow-wrap:anywhere] text-center font-mono text-2xl font-black leading-tight sm:text-4xl">
+              {linkCode ? (
+                <>{worldUrl.slice(0, -linkCode.length)}<wbr /><span className="inline-block whitespace-nowrap">{linkCode}</span></>
+              ) : worldUrl}
             </KitCard>
             <div className="mt-3 flex w-full max-w-md gap-2">
               <KitButton
@@ -1369,7 +1434,7 @@ export function WorldMenu({
           <div data-kit-style={menuStyle} className="kit-panel w-full max-w-sm p-5 shadow-2xl">
             <div className="kit-panel-title text-sm">Delete {worldName}?</div>
             <p className="kit-hint mt-2 text-xs leading-relaxed">
-              Are you sure you wanna delete this world? This removes its saved state and snapshots from this Oasis.
+              {worldDeleteWarning(deleteTarget === worldId)}
             </p>
             <div className="mt-4 flex gap-2">
               <KitButton

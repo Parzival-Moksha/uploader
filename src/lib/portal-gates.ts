@@ -41,6 +41,11 @@ export type PortalAction =
   | { type: 'external_url'; url: string; label?: string; returnUrl?: string; requiresConfirm?: boolean }
   | { type: 'locked_message'; message: string }
 
+/** The roll out of a gate carries a player this far ahead of the arrival (PlayerAvatar). */
+export const PORTAL_ROLL_M = 3
+/** Where an arrival has to begin so that the roll ends at `end`. */
+export const beforeTheRoll = (end: Vec3Tuple, yaw: number): Vec3Tuple => [end[0] - Math.sin(yaw) * PORTAL_ROLL_M, end[1], end[2] - Math.cos(yaw) * PORTAL_ROLL_M]
+
 export interface PortalSpawnPose {
   position: Vec3Tuple
   rotationY?: number
@@ -386,6 +391,24 @@ export function getPortalGateLabel(gate: PortalGate): string {
     default:
       return gate.variant.replace(/-/g, ' ')
   }
+}
+
+/** The welcome copy is stored under the name Oasis 1. A gate that carries its own words keeps those. */
+function isGenericOasisOne(name: string | undefined): boolean {
+  return !!name && /^oasis 1$/i.test(name.trim())
+}
+
+export function portalDisplayLabel(gate: PortalGate, registryName: string | null | undefined): string {
+  const action = resolvePortalGateAction(gate)
+  if (action.type === 'load_world') {
+    const listed = registryName?.trim() || ''
+    const signed = gate.label?.trim()
+    if (isGenericOasisOne(listed) && signed && !isGenericOasisOne(signed)) return signed
+    return listed || action.worldName || gate.targetWorldName || signed || 'Portal'
+  }
+  if (action.type === 'external_url') return action.label || gate.label?.trim() || 'Portal'
+  if (action.type === 'create_world') return action.name || gate.label?.trim() || 'New World'
+  return gate.label?.trim() || 'Portal'
 }
 
 export function getSafePortalTargetWorlds(worlds: WorldMeta[], activeWorldId: string): WorldMeta[] {

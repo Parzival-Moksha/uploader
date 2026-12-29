@@ -19,7 +19,7 @@ import { FAMILY_COLOR, FAMILY_LABEL, FAMILY_ORDER, TokenDailyChart, type ChartDa
 interface Counts { input: number; cacheWrite: number; cacheRead: number; output: number }
 /** A runtime's parts: null where it does not record that part (a dash, never a guess: lib/agent-usage.ts). */
 interface Parts { input: number | null; cacheWrite: number | null; cacheRead: number | null; output: number | null }
-interface Runtime { runtime: string; label: string; source: string; today: Parts; week: Parts; allTime: Parts; firstDay: string | null; note?: string; limits?: RuntimeLimits; absent?: boolean; days?: Record<string, Parts> }
+interface Runtime { runtime: string; label: string; source: string; today: Parts; week: Parts; allTime: Parts; firstDay: string | null; note?: string; limits?: RuntimeLimits; absent?: boolean; counting?: { done: number; total: number }; unread?: number; days?: Record<string, Parts> }
 
 /** Codex, Grok and Hermes added into Claude's chart days, each as its own colour: one bar of every agent per day. */
 function withRuntimes(days: ChartDay[], runtimes: Runtime[]): ChartDay[] {
@@ -87,9 +87,10 @@ function DayPanel({ d, onClose }: { d: ChartDay; onClose: () => void }) {
 
 /** One agent: its all-time tokens beside its name, today's, and its four parts (a dash where it records none). */
 function RuntimeRow({ r }: { r: Runtime }) {
+  if (r.counting) return <div className="text-[12px] text-white/50" data-token-counting={r.runtime}><span className="text-[13px] text-cyan-200/85">{r.label}</span> · counting{r.counting.total ? ` ${r.counting.done}/${r.counting.total}` : ''}…</div>
   if (r.absent) return <div className="text-[12px] text-white/40"><span className="text-white/60">{r.label}</span> · not on this machine</div>
   return (
-    <div title={`From ${r.source}`}>
+    <div title={`From ${r.source}${r.unread ? `. ${r.unread} of its files could not be read, so the count may be short` : ''}`}>
       <div className="flex items-baseline gap-2">
         <span className="text-[13px] text-cyan-200/85">{r.label}</span>
         <span className="font-mono text-[15px] font-bold text-white">{formatTokenCount(partsAll(r.allTime))}</span>
@@ -136,11 +137,12 @@ export function ClaudeTokenScore() {
   // Kept for the page's life (src/lib/cached-json.ts): the Character menu opens on the last count at once.
   const summary = useCachedJson<Summary>(USAGE_URL, 60_000) || null
   // The first count on a new machine reads all transcripts: show it grow.
+  const counting = Boolean(summary?.runtimes?.some(r => r.counting))
   useEffect(() => {
-    if (!summary?.indexing) return
+    if (!summary?.indexing && !counting) return
     const timer = setTimeout(() => { void loadCachedJson(USAGE_URL) }, 2500)
     return () => clearTimeout(timer)
-  }, [summary])
+  }, [summary, counting])
 
   // The monthly chart flips back through the months counted (the owner, 2 Dec: "back to November"); null: this month.
   const [monthAt, setMonthAt] = useState<number | null>(null)
@@ -150,7 +152,7 @@ export function ClaudeTokenScore() {
   // Show plan readings even with no Claude transcript history.
   const runtimes = summary?.runtimes || []
   const plans = <ClaudePlanLimits runtimes={runtimes} />
-  if (!summary || (!anything(summary.allTime) && !summary.indexing && !runtimes.some(r => partsAll(r.allTime)))) return plans
+  if (!summary || (!anything(summary.allTime) && !summary.indexing && !counting && !runtimes.some(r => partsAll(r.allTime)))) return plans
   const everyAgent = runtimes.length > 1
   const totals = everyAgent
     ? { today: sumParts(runtimes.map(r => r.today)), week: sumParts(runtimes.map(r => r.week)), allTime: sumParts(runtimes.map(r => r.allTime)) }
@@ -166,13 +168,14 @@ export function ClaudeTokenScore() {
         <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">{everyAgent ? 'Tokens · every agent' : 'Tokens · Claude Code'}</p>
         {summary.indexing && <span className="text-[10px] text-white/45">counting {summary.progress.done}/{summary.progress.total}…</span>}
       </div>
-      <div className="mt-1 flex items-baseline gap-2" title={`${headline(totals.allTime).toLocaleString()} tokens, every part once`}>
-        <span data-token-score className="text-[34px] font-black leading-none text-white" style={{ textShadow: '0 0 18px rgba(251,191,36,0.45)' }}>
-          {formatTokenCount(headline(totals.allTime))}
+      {/* An agent whose first count still runs is missing from every sum: no sum is shown until it is in. */}
+      <div className="mt-1 flex items-baseline gap-2" title={counting ? 'The first count of every agent is still running' : `${headline(totals.allTime).toLocaleString()} tokens, every part once`}>
+        <span data-token-score className={`${counting ? 'text-[22px]' : 'text-[34px]'} font-black leading-none text-white`} style={{ textShadow: '0 0 18px rgba(251,191,36,0.45)' }}>
+          {counting ? 'counting…' : formatTokenCount(headline(totals.allTime))}
         </span>
-        <span className="text-[13px] text-white/60">tokens{since ? ` since ${since}` : ''}</span>
+        {!counting && <span className="text-[13px] text-white/60">tokens{since ? ` since ${since}` : ''}</span>}
       </div>
-      <div className="mt-3 space-y-2">
+      {!counting && <div className="mt-3 space-y-2">
         {([['Today', totals.today], ['7 days', totals.week], ['All time', totals.allTime]] as const).map(([label, c]) => (
           <div key={label}>
             <div className="flex items-baseline gap-2">
@@ -182,17 +185,17 @@ export function ClaudeTokenScore() {
             <Breakdown c={c} />
           </div>
         ))}
-      </div>
+      </div>}
       {everyAgent && (
         <div className="mt-3 space-y-2 border-t border-white/10 pt-2">
           <p className="text-[11px] font-bold uppercase tracking-wider text-cyan-300/80">By agent, all time</p>
           {runtimes.map(r => <RuntimeRow key={r.runtime} r={r} />)}
         </div>
       )}
-      {summary.days7 && <TokenDailyChart title={everyAgent ? 'Every agent · last 7 days' : 'Last 7 days'} days={withRuntimes(summary.days7, runtimes)} style="week" onPickDay={setPickedDay} picked={pickedDay} />}
+      {!counting && summary.days7 && <TokenDailyChart title={everyAgent ? 'Every agent · last 7 days' : 'Last 7 days'} days={withRuntimes(summary.days7, runtimes)} style="week" onPickDay={setPickedDay} picked={pickedDay} />}
       {(() => {
         const months = summary.months && summary.months.length ? summary.months : summary.month ? [{ key: summary.month.key || 'this', label: summary.month.label, days: summary.month.days }] : []
-        if (!months.length) return null
+        if (counting || !months.length) return null
         const at = monthAt === null ? months.length - 1 : Math.max(0, Math.min(months.length - 1, monthAt))
         const shown = months[at]
         return (
@@ -208,7 +211,7 @@ export function ClaudeTokenScore() {
         )
       })()}
       {(() => {
-        if (!pickedDay) return null
+        if (counting || !pickedDay) return null
         const all = [...(summary.days7 || []), ...(summary.months || []).flatMap(m => m.days), ...(summary.month?.days || [])]
         const found = all.find(x => x.day === pickedDay && !x.future)
         const d = found ? withRuntimes([found], runtimes)[0] : null

@@ -22,6 +22,7 @@ import { readProfile } from '@/lib/profile-client'
 import { FIRST_MINUTE_TAP_MS, firstMinuteEnabled, firstMinuteTapsCast } from '@/lib/first-minute'
 import { bindTouchLook, selectAtTouchPoint } from '@/lib/touch-look'
 import { EmoteDanceButton } from './EmoteDanceButton'
+import { swallowDismissPress } from '@/lib/spell-dock'
 import { ACTION_BUTTON_CSS } from './action-button-css'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
 import { clamp } from '@/lib/math'
@@ -598,6 +599,9 @@ function MobilePrimaryActionButton({
             }, 70)
             return
           }
+          // Place removes its button on pointerdown. On a short phone the same finger then lifts over
+          // Emote. Consume only this press, so its click cannot activate the control that takes its place.
+          if (placementPending && event.button === 0) swallowDismissPress(event.nativeEvent)
           onTap()
         }}
         onPointerUp={event => {

@@ -3,7 +3,7 @@
 // of the map, I cannot place anything on top of that. It should be allowed."). The ray is cast into the scene; the first
 // hit on a visible mesh whose face points up enough to stand on is the spot (the plaza disc, a table top, raised
 // terrain). Skipped: the placement ghost and click plane, invisible selection proxies, hidden things, lines and points,
-// walls and undersides. Nothing fit: the ground plane at y = 0, as before.
+// walls and undersides, see-through pieces named nosolid (light, glow, painted shadow). Nothing fit: the ground plane at y = 0, as before.
 
 import * as THREE from 'three'
 import { raycastPlacementMesh } from './placement-mesh-index'
@@ -66,6 +66,15 @@ export function isPlacementSurface(object: THREE.Object3D): boolean {
   return true
 }
 
+/** A painted sunbeam: the maker says it is walked through (the walk's own nosolid marker, walk-model.ts) and it is seen
+ *  through. In The Sun's Keyhole a newcomer's first thing stood on one, two metres up in the camera's face (27 Dec).
+ *  Only for landing: isPlacementSurface also says what a hand can grab, and such a piece can still be grabbed. */
+function paintedLight(object: THREE.Object3D): boolean {
+  if (![(object as THREE.Mesh).material].flat().every(item => item?.transparent)) return false
+  for (let node: THREE.Object3D | null = object; node; node = node.parent) if (/^nosolid/i.test(node.name)) return true
+  return false
+}
+
 const normal = new THREE.Vector3()
 
 /** The meshes a placement could stand on, hidden and flagged branches pruned, skinned bodies left out (testing a
@@ -97,7 +106,7 @@ export function placementSurfacePoint(raycaster: THREE.Raycaster, root: THREE.Ob
   }
   for (const hit of hits) {
     if (hit.distance > MAX_DISTANCE) break
-    if (!isPlacementSurface(hit.object)) continue
+    if (!isPlacementSurface(hit.object) || paintedLight(hit.object)) continue
     if (!hit.face) continue
     normal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld)
     // A double-sided face seen from below counts by its side facing the ray.

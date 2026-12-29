@@ -34,6 +34,7 @@ import type { ElevenLabsAlignment } from '../../lib/lip-sync-lab'
 import { buildVisemeTimeline, createVisemeLipSync } from '../../lib/village/village-visemes'
 import { FACE_MAX, faceHeightFrom } from '../../lib/village/village-layout'
 import { noteCameraEvent } from '../../lib/camera-blackbox'
+import { bodyRadiusFromSpan } from './village-body-heights'
 import { parseFollowPrefs, wantsCome, wantsFollow, withComeChoice, withFollowChoice, type FollowPrefs, type VisitSpot } from '../../lib/village/village-follow'
 import { SPOKEN_MAX_CHARS, cleanSpoken } from '../../lib/village/village-spoken'
 import { mayMakeLines, speaksByItself, voiceModeFrom, type VoiceMode } from '../../lib/village/voice-mode'
@@ -355,7 +356,7 @@ export function measureVillageFace(agentId: string): number {
  * (the name tag goes just above it), `face` (eye height, for the F view and its portrait), `rigged`: a skeleton
  * was found, so this is the body itself and not the stand-in shown while it loads. null: nothing is there yet.
  */
-export function measureVillageBody(agentId: string): { top: number; face: number; rigged: boolean; tallest?: { top: number; path: string } } | null {
+export function measureVillageBody(agentId: string): { top: number; face: number; radius: number; rigged: boolean; tallest?: { top: number; path: string } } | null {
   const spot = heads.get(agentId)
   const root = spot?.parent
   if (!root) return null
@@ -383,7 +384,8 @@ export function measureVillageBody(agentId: string): { top: number; face: number
   })
   if (_faceBox.isEmpty()) return null
   const top = _faceBox.max.y - feet
-  return { top, face: faceHeightFrom(joint, top), rigged: joint !== null, ...(tallest ? { tallest } : {}) }
+  const radius = bodyRadiusFromSpan(_faceBox.max.x - _faceBox.min.x, _faceBox.max.z - _faceBox.min.z)
+  return { top, face: faceHeightFrom(joint, top), radius, rigged: joint !== null, ...(tallest ? { tallest } : {}) }
 }
 
 /** The avatar's eye height above its feet: as last measured, else measured now. */

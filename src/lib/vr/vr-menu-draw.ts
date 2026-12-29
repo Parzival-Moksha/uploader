@@ -8,8 +8,8 @@
 // pressable thing is (canvas pixels, ids below); OasisVR owns the input, the raycast, the state and what a press does.
 // Pages that exist only as desktop panels (Mindcraft, Character, the full Settings) say so plainly: no page pretends.
 
-import { HOSTED_MENU_TILES, MENU_TILES, type MenuTileDef, type MenuTileId } from '@/components/game-menu/GameMenuTileArt'
-import { INVITE_TEXT } from '@/lib/game-menu/invite-text'
+import { HOSTED_MENU_TILES, MENU_TILES, menuTilePainting, type MenuTileDef, type MenuTileId } from '@/components/game-menu/GameMenuTileArt'
+import { FULL_OASIS_AGENT_SENTENCE, INVITE_TEXT, OWN_OASIS_TEXT } from '@/lib/game-menu/invite-text'
 import {
   FORGED,
   drawCover,
@@ -29,10 +29,10 @@ import {
 import { VR_CONFIG_PAGES, VR_CONFIG_PAGE_LABEL, VR_VOLUME_KEYS, VR_VOLUME_LABEL, shadowsLabel, viewDistanceLabel, volumeLabel, type VrConfigPage, type VrVolumeKey, type VrVolumes } from './vr-settings'
 import type { ShadowMode } from '@/lib/graphics-prefs'
 
-export type VrMenuView = 'tiles' | 'mindcraft' | 'character' | 'config' | 'help' | 'invite' | 'feedback'
+export type VrMenuView = 'tiles' | 'mindcraft' | 'character' | 'config' | 'help' | 'invite' | 'feedback' | 'own'
 
 /** Every id a press can carry: the tiles' own ids, then the menu's buttons. */
-export type VrMenuHitId = MenuTileId | 'menu-back' | 'vr-sharpness' | 'vr-fps' | 'vr-always-sprint' | 'vr-dom-test' | 'vr-turning' | 'vr-shadows' | 'vr-view-distance' | VrConfigTabId | VrVolumeHitId | 'agent-panel' | 'exit-vr' | 'copy-invite'
+export type VrMenuHitId = MenuTileId | 'menu-back' | 'vr-sharpness' | 'vr-fps' | 'vr-always-sprint' | 'vr-dom-test' | 'vr-turning' | 'vr-shadows' | 'vr-view-distance' | VrConfigTabId | VrVolumeHitId | 'agent-panel' | 'exit-vr' | 'copy-invite' | 'copy-own'
 
 export type VrConfigTabId = `cfg-${VrConfigPage}`
 export type VrVolumeHitId = `vol-${VrVolumeKey}-${'down' | 'up'}`
@@ -71,7 +71,7 @@ export interface VrMenuState {
 export const VR_MENU_SIZE = { width: 1536, height: 1024 } as const
 
 /** The tile paintings (the desktop menu's, public/ui/menu/tiles; Feedback shows Help's). */
-export const vrMenuPainting = (id: MenuTileId) => `/ui/menu/tiles/${id === 'feedback' ? 'help' : id}.webp`
+export const vrMenuPainting = (id: MenuTileId) => menuTilePainting(id === 'feedback' ? 'help' : id)
 
 /** The tiles a menu shows: the desktop's, in its order. */
 export const vrMenuTiles = (hosted = false): MenuTileDef[] => (hosted ? HOSTED_MENU_TILES : MENU_TILES)
@@ -125,6 +125,7 @@ const PAGE_TITLES: Record<Exclude<VrMenuView, 'tiles'>, string> = {
   config: 'Settings',
   help: 'Help',
   invite: 'Invite a friend',
+  own: 'Your own Oasis',
   feedback: 'Feedback',
 }
 
@@ -299,6 +300,14 @@ function drawPage(ctx: CanvasRenderingContext2D, state: VrMenuState, body: { x: 
   if (view === 'feedback') {
     heading(ctx, 'Not in VR yet', x, y, u); y += 26 * u
     paragraph(ctx, 'Feedback needs typing. Exit VR and write it from the desktop menu: what broke, what you loved.', x, y, w, u)
+    return
+  }
+
+  if (view === 'own') {
+    heading(ctx, 'On your computer', x, y, u); y += 26 * u
+    y = paragraph(ctx, OWN_OASIS_TEXT, x, y, w, u)
+    y = paragraph(ctx, FULL_OASIS_AGENT_SENTENCE, x, y + 10 * u, w, u)
+    plate('copy-own', 'gold', 'Copy the sentence', x, Math.min(y + 8 * u, body.y + body.h - 34 * u), 210 * u, 32 * u)
     return
   }
 

@@ -66,6 +66,12 @@
       "id": "world-demo-mosslight",
       "file": "mosslight.world.json",
       "name": "Mosslight"
+    },
+    {
+      "slug": "plaza",
+      "id": "world-demo-plaza",
+      "file": "plaza.world.json",
+      "name": "The Plaza"
     }
   ]
 }

@@ -26,6 +26,8 @@ import type { ConjuredAsset } from '../../lib/conjure/types'
 import { useOasisStore } from '../../store/oasisStore'
 import { extractModelStats } from './ModelPreview'
 import { isLibraryAnimation, getLibraryAnimId, loadAnimationClip, getCachedClip, retargetClip } from '../../lib/forge/animation-library'
+import { clickedGround } from '../../lib/forge/ground-click'
+import { MODEL_BOX } from '../../lib/click-first'
 import { useInputManager } from '../../lib/input-manager'
 import { dispatch } from '../../lib/event-bus'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
@@ -424,8 +426,9 @@ export function ConjuredObject({ asset }: ConjuredObjectProps) {
   // double-click summons the inspector in every camera mode. Bubbling to the
   // outer SelectableWrapper was unreliable for dynamically-discovered children,
   // so we re-implement the gesture pair here directly.
-  const handleProxySelect = useCallback((e: { stopPropagation: () => void }) => {
+  const handleProxySelect = useCallback((e: { stopPropagation: () => void; eventObject: THREE.Object3D; ray: THREE.Ray }) => {
     e.stopPropagation()
+    if (clickedGround(e.eventObject, e.ray)) return
     dispatch({ type: 'SELECT_OBJECT', payload: { id: asset.id } })
   }, [asset.id])
 
@@ -476,6 +479,7 @@ export function ConjuredObject({ asset }: ConjuredObjectProps) {
       {/* SelectableWrapper. Bubbling was unreliable for dynamically-discovered children. */}
       <mesh
         ref={proxyRef}
+        userData={{ [MODEL_BOX]: true }}
         position={[bounds.center.x, bounds.center.y, bounds.center.z]}
         onClick={handleProxySelect}
         onDoubleClick={handleProxyInspect}

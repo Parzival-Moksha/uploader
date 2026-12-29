@@ -6,6 +6,7 @@
 // 2. Follows the body up: twin helical energy ribbons & wake sparks tracking the jumper's live feet (local or remote).
 // 3. On landing: kinetic ground shockwave ring + radial impact sparks, scaled by impact speed.
 // Pooled, zero per-frame React state, flop-saver aware, and shader-warmed before first cast (BoltWarmup pattern).
+import { DRAWN_AT_ONCE } from '@/lib/forge/scene-warmup-parts'
 import { memo, useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
@@ -691,7 +692,7 @@ export function SkyLeapBurst() {
   })
 
   return (
-    <group ref={root} name="powerjump-vfx-layer">
+    <group ref={root} name="powerjump-vfx-layer" userData={DRAWN_AT_ONCE}>
       <PowerjumpWarmup
         shockGeo={shared.shockGeo}
         coneGeo={shared.coneGeo}

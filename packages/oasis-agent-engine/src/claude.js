@@ -17,6 +17,7 @@ import { claudeKnownDirs, isDesktopAppClaude } from './signin.js';
 import { claudePayer, hasApiKey, hasLogin, paysChoice } from './api-key.js';
 import { envFor } from './child-env.js';
 import { ownProcesses } from './session-holders.js';
+import { claudeStarts } from './start-pace.js';
 
 const KEEP = new Set([
   'CLAUDE_CONFIG_DIR',
@@ -116,7 +117,8 @@ export function resolveClaude() {
  * @param {string[]} args
  * @param {{cwd: string, env?: Record<string,string>}} opts
  */
-export function spawnClaude(args, { cwd, env = {} }) {
+/** startFor: whose place in the pace of starts it takes (start-pace.js): the agent's id, or nobody's. */
+export function spawnClaude(args, { cwd, env = {}, startFor = 'engine' }) {
   const r = resolveClaude();
   // Through cmd.exe (the claude.cmd fallback) an empty argument would vanish (--setting-sources '' then eats the next
   // flag): there it is written as "" for the shell to pass on as empty.
@@ -128,6 +130,7 @@ export function spawnClaude(args, { cwd, env = {} }) {
     windowsHide: true,
     shell: !!r.shell,
   });
+  claudeStarts.started(startFor);
   child.stdin?.on('error', () => { /* it ended without reading */ });
   ownProcesses.started(child); // never a stranger on its own session (session-holders.js)
   return child;

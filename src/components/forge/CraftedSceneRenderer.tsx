@@ -18,6 +18,7 @@ import { FlameShader, FlagShader, CrystalShader, WaterShader, ParticleEmitterSha
 import { getCraftTexturePreset, computeAutoTiling, canHaveTexture } from '../../lib/forge/craft-textures'
 import { createCraftTextureCache, loadCraftAfterWalkable } from '../../lib/forge/craft-texture-startup'
 import { clampText3DInput } from '../../lib/forge/text-3d-object'
+import { LettersNet, PlainLetters } from './LettersNet'
 import { applyCraftAnimation } from '../../lib/forge/craft-animation'
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { craftedGeometrySettled } from '../../lib/forge/ground-guard'
@@ -173,6 +174,7 @@ function CraftedTextMesh({ primitive }: { primitive: CraftedPrimitive }) {
       rotation={primitive.rotation || [0, 0, 0]}
       scale={primitive.scale}
     >
+      <LettersNet font={TEXT3D_FONT} plain={<PlainLetters text={safeText} size={fontSize} color={primitive.color} opacity={primitive.opacity ?? 1} />}>
       <Center>
         <Text3D
           font={TEXT3D_FONT}
@@ -199,6 +201,7 @@ function CraftedTextMesh({ primitive }: { primitive: CraftedPrimitive }) {
           />
         </Text3D>
       </Center>
+      </LettersNet>
     </group>
   )
 }
@@ -320,7 +323,9 @@ export function CraftedSceneRenderer({ scene, onDelete: _onDelete }: CraftedScen
   const [hovered, setHovered] = useState(false)
   const spawnProgress = useRef(0)
   const spawnDone = useRef(false)
-  const [spawning, setSpawning] = useState(true)
+  // A fast reply or a peer's first update can bring geometry on the very first frame.
+  // A streamed building must already be full size when that happens.
+  const [spawning, setSpawning] = useState(() => !scene.id.startsWith('craft_'))
 
   // Still, solid primitives that share a material draw as one mesh; the rest as before.
   const mergeEnabled = useSyncExternalStore(subscribeCraftMerge, isCraftMergeEnabled, isCraftMergeEnabled)

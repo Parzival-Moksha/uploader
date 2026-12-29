@@ -14,6 +14,7 @@ import {
   advanceEnvironmentSyncState,
   applyEnvironmentIntensityToScene,
   createEnvironmentSyncState,
+  forgetWorldSkyLight,
 } from '../../lib/forge/environment-intensity-sync'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
@@ -50,6 +51,7 @@ import type { WorldLight } from '../../lib/conjure/types'
 
 function EnvironmentIntensitySync({ lights }: { lights: WorldLight[] }) {
   const syncStateRef = useRef(createEnvironmentSyncState())
+  useEffect(() => forgetWorldSkyLight, [])
 
   useFrame(({ scene }) => {
     const env = lights.find(l => l.type === 'environment')

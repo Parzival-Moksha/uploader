@@ -228,7 +228,7 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
               {busy ? <p role="status" style={{ margin: '10px 0 0', opacity: 0.85 }}>Building your hall…</p> : null}
               <button type="submit" hidden aria-hidden tabIndex={-1} />
               <p style={{ opacity: 0.6, fontSize: 11.5, margin: '12px 0 0' }}>
-                We keep only the questions and choices, as an unlisted world, so your link keeps working. Answers to your own form go straight to your Google Form. The QR picture is drawn by api.qrserver.com, which sees your world link.
+                We keep only the questions and choices, as an unlisted world, so your link keeps working. Answers to your own form go straight to your Google Form. The Oasis draws the QR code without sharing your link with a QR service.
               </p>
             </form>
           )}

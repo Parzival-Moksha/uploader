@@ -5,9 +5,10 @@
 
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
-import { isPlacementSurface, collectPlacementSurfaces, placementSurfacePoint, PlacementRaycaster } from './placement-surface'
+import { collectPlacementSurfaces, placementSurfacePoint, PlacementRaycaster } from './placement-surface'
 import { sampleTerrainHeightAt } from './terrain-brush'
 import { aimedObject, holdObject, holdStands, letGo, type ObjectHold } from './object-grab'
+import { drawnBounds, FLOOR_WIDE, pointsAtGround, widthOf } from './world-ground'
 
 /** Degrees a second at full speed, and the seconds it takes to get there, in a straight line. */
 export const TURN_SPEED = 90
@@ -27,23 +28,7 @@ const wrap = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
 const UP = new THREE.Vector3(0, 1, 0)
 const DOWN = new THREE.Vector3(0, -1, 0)
 
-/** The box round everything drawn in a thing, in the world. Its unseen pick boxes and selection ring do not count. */
-export function drawnBounds(node: THREE.Object3D): THREE.Box3 {
-  const box = new THREE.Box3()
-  const one = new THREE.Box3()
-  node.traverseVisible(child => {
-    const mesh = child as THREE.Mesh
-    if (!mesh.isMesh || !isPlacementSurface(mesh)) return
-    const instanced = (mesh as THREE.InstancedMesh).isInstancedMesh ? mesh as THREE.InstancedMesh : null
-    if (instanced) instanced.computeBoundingBox()
-    else if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox()
-    const own = instanced ? instanced.boundingBox : mesh.geometry.boundingBox
-    if (own && !own.isEmpty()) box.union(one.copy(own).applyMatrix4(mesh.matrixWorld))
-  })
-  return box
-}
-
-/** The nearest thing beside him that can be held: agents stay free to walk. */
+/** The nearest thing beside him that can be held: agents stay free to walk, and the floor he stands on stays put. */
 function nearestObject(scene: THREE.Object3D, from: readonly [number, number, number]): THREE.Object3D | null {
   let best: THREE.Object3D | null = null
   let nearest = NEAR
@@ -51,7 +36,7 @@ function nearestObject(scene: THREE.Object3D, from: readonly [number, number, nu
   scene.traverseVisible(node => {
     if (!node.userData.oasisObjectId || node.userData.oasisAnchored || isAgent(node)) return
     const box = drawnBounds(node)
-    if (box.isEmpty()) return
+    if (box.isEmpty() || widthOf(box) >= FLOOR_WIDE) return
     box.getCenter(at)
     const distance = Math.hypot(at.x - from[0], at.z - from[2])
     if (distance < nearest) { nearest = distance; best = node }
@@ -142,7 +127,10 @@ export function createUltrahand() {
       if (hold) return 'held'
       const caster = new PlacementRaycaster(aim.ray.origin, aim.ray.direction, 0, REACH)
       const hit = aimedObject(scene, caster, aim.body)
-      let node = hit && !isAgent(hit.node) ? hit.node : null
+      // The ground of a world comes only when he selected it before, on purpose.
+      const underfoot = hit && hit.node.userData.oasisObjectId !== useOasisStore.getState().selectedObjectId &&
+        pointsAtGround(hit.node, aim.ray, aim.player ? aim.player[1] : null)
+      let node = hit && !underfoot && !isAgent(hit.node) ? hit.node : null
       const beside = !node && aim.player ? nearestObject(scene, aim.player) : null
       node ??= beside
       if (!node) return 'nothing'

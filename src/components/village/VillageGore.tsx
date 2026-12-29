@@ -5,6 +5,7 @@
 // mist puff; a knockout adds a bigger spray and a pool spreading under the body. Splats and pools dry
 // up after a while. One instanced mesh per kind, capped, and no work at all while nothing is flying.
 
+import { DRAWN_AT_ONCE } from '@/lib/forge/scene-warmup-parts'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
@@ -299,7 +300,7 @@ export function VillageGore() {
   })
 
   return (
-    <group name="village-gore">
+    <group name="village-gore" userData={DRAWN_AT_ONCE}>
       <instancedMesh ref={dropsRef} args={[geometries.drop, materials.drop, MAX_DROPS]} frustumCulled={false} renderOrder={2} />
       <instancedMesh ref={splatsRef} args={[geometries.blob, materials.splat, MAX_SPLATS]} frustumCulled={false} renderOrder={1} />
       <instancedMesh ref={poolsRef} args={[geometries.blob, materials.pool, MAX_POOLS]} frustumCulled={false} renderOrder={1} />

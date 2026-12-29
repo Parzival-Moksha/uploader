@@ -48,7 +48,8 @@ export interface SpatialWebOption {
 
 export interface SpatialWebAction {
   // pick_clip and studio_make_video: the Studio's shrine and Make Video button (lib/studio; local Oasis only).
-  type: 'none' | 'submit_form' | 'set_value' | 'spawn_vfx' | 'world_tool' | 'create_world_from_google_form' | 'pick_clip' | 'studio_make_video'
+  // gift: a button that puts a copy of the crafted thing targetObjectId into the presser's hands; the world is not changed.
+  type: 'none' | 'submit_form' | 'set_value' | 'spawn_vfx' | 'world_tool' | 'create_world_from_google_form' | 'pick_clip' | 'studio_make_video' | 'gift'
   endpoint?: string
   successMessage?: string
   testMode?: boolean

@@ -34,7 +34,7 @@ export const MODE_MEANING: Record<string, string> = {
 /** A Hermes agent's modes (ACP session/set_mode): ask before edits, allow workspace edits, allow edits except sensitive paths. */
 export const HERMES_MODES = ['default', 'accept_edits', 'dont_ask']
 /** Grok Build's own modes (the owner, 18 Dec: Auto and Don't ask are both real, not one renamed). */
-export const GROK_MODES = ['default', 'accept_edits', 'auto', 'dont_ask']
+export const GROK_MODES = ['default', 'auto', 'dont_ask']
 
 /** Codex's own modes (codex-acp, as passed to permissionMode; Hermes builder 28 Nov), in its words. */
 export const CODEX_MODES = ['read-only', 'workspace-write', 'agent', 'agent-full-access']
@@ -62,9 +62,11 @@ export function acpModesFor(runtime: string, modes: readonly string[]): string[]
  * What an ACP agent's Mode list shows (the runtime trial, 6 Dec: Academy on Codex showed 'settings (agent)', Animator on
  * Grok 'settings (?)', because the stored mode was still Claude's 'bypassPermissions'). The line selected is the mode the
  * runtime reports in effect when it is one of its own, else the stored one when it is; never a Claude name. The empty
- * line says what is known in plain words.
+ * line says what is known in plain words. note: the engine says the asking mode does not hold; then it is never the one
+ * selected (Anorakdev, 25 Dec: a panel that says it asks, when it does not, is worse than one that says it asks nothing).
  */
-export function acpModeChoice(modes: readonly string[], stored: string | null | undefined, effective: string | null | undefined): { value: string; emptyLabel: string } {
+export function acpModeChoice(modes: readonly string[], stored: string | null | undefined, effective: string | null | undefined, note: string | null = null): { value: string; emptyLabel: string } {
+  if (note && !effective) return { value: '', emptyLabel: 'May not ask: see below' }
   if (effective && modes.includes(effective)) return { value: effective, emptyLabel: 'Pick a mode' }
   if (stored && modes.includes(stored)) return { value: stored, emptyLabel: 'Pick a mode' }
   if (effective) return { value: '', emptyLabel: `In effect: ${ACP_MODE_LABEL[effective] || effective}` }

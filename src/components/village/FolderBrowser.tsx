@@ -1,24 +1,32 @@
 'use client'
 
-// ░▒▓ FOLDER BROWSER — "Browse…" for a new agent's working folder ▓▒░
+// ░▒▓ FOLDER BROWSER — "change" for a new agent's working folder ▓▒░
 // Walks the folders of the machine the agents run on (GET /api/local/dirs), from any device: a desktop
-// browser, an iPad or a phone. Tap a folder to open it, tap the path to jump back up, "Use this folder"
-// to pick. Recent folders (from your sessions) are one tap away at the top level.
+// browser, an iPad or a phone. Paste a path into the field, tap a folder to open it, tap the path to jump back up,
+// "Use this folder" to pick. A new folder, or a pasted one that is not there yet, is made when the agent is summoned.
+// Recent folders (from your sessions) are one tap away at the top level.
 
-import { useCallback, useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { KitButton, KitChip, KitDialog, KitTextField, KitToggle } from '@/components/ui-kit'
 import { useUILayer } from '@/lib/input-manager'
 import type { DirListing } from '@/lib/local-dirs'
-import { pathCrumbs } from '@/lib/path-crumbs'
+import { folderInside, folderNameProblem, isWholePath, pastedPath, pathCrumbs } from '@/lib/path-crumbs'
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
+/** Lines and quiet plates in the menu's own ink, so every theme draws them (SessionPicker's rows do the same). */
+const ink = (percent: number) => `color-mix(in srgb, currentColor ${percent}%, transparent)`
+const ROW = 'flex min-h-[40px] min-w-0 items-center gap-2 rounded px-2 text-left text-[14px] font-semibold hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)]'
+/** The list scrolls by itself; on a phone held sideways there is no room for that, and the whole window scrolls instead. */
+const LIST = 'min-h-[180px] max-h-[min(400px,48vh)] flex-1 overflow-y-auto rounded [scrollbar-width:thin] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:flex-none [@media(max-height:500px)]:overflow-visible'
+const HEAD = 'kit-label px-2 pt-2'
 
 export function FolderBrowser({ initialPath, recent, onPick, onClose }: {
   initialPath: string
   /** Folders your sessions ran in, newest first. */
   recent: string[]
-  onPick: (path: string) => void
+  /** isNew: nothing is there yet; it is made when the agent is summoned. */
+  onPick: (path: string, isNew?: boolean) => void
   onClose: () => void
 }) {
   useUILayer('folder-browser', true)
@@ -26,132 +34,156 @@ export function FolderBrowser({ initialPath, recent, onPick, onClose }: {
   const [loading, setLoading] = useState(false)
   const [showHidden, setShowHidden] = useState(false)
   const [error, setError] = useState('')
+  const [typed, setTypedState] = useState(initialPath)
+  const typedRef = useRef(initialPath)
+  const setTyped = (text: string) => { typedRef.current = text; setTypedState(text) }
+  /** The name of a folder being made, or null. */
+  const [newName, setNewName] = useState<string | null>(null)
+  const askedRef = useRef(0)
+  // A finger taps folders: no keyboard over them until the field is touched.
+  const [byTouch] = useState(() => typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches)
 
-  const open = useCallback(async (dir: string, hidden = showHidden) => {
+  /** Shows a folder; what came back, or null when there was no answer (or a newer question overtook it). */
+  const open = useCallback(async (dir: string, hidden: boolean): Promise<DirListing | null> => {
+    const asked = ++askedRef.current
+    const before = typedRef.current
     setLoading(true)
     setError('')
+    setNewName(null)
     try {
       const response = await fetch(`${BASE}/api/local/dirs?path=${encodeURIComponent(dir)}${hidden ? '&hidden=1' : ''}`)
       const data = await response.json().catch(() => null) as DirListing | { error?: string } | null
+      if (asked !== askedRef.current) return null
       if (!response.ok || !data || !('entries' in data)) {
         setError((data && 'error' in data && data.error) || `Could not list folders (HTTP ${response.status}).`)
-        return
+        return null
       }
       setListing(data)
-      if (data.error) setError(data.error)
+      // Words typed while it was on its way stay.
+      if (typedRef.current === before) setTyped(data.path)
+      if (data.error && !data.missing) setError(data.error)
+      return data
     } catch {
-      setError('Could not reach the Oasis server.')
+      if (asked === askedRef.current) setError('Could not reach the Oasis server.')
+      return null
     } finally {
-      setLoading(false)
+      if (asked === askedRef.current) setLoading(false)
     }
-  }, [showHidden])
+  }, [])
 
-  useEffect(() => { void open(initialPath) }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Esc closes; keys never reach the world while browsing.
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKey, { capture: true })
-    return () => window.removeEventListener('keydown', onKey, { capture: true })
-  }, [onClose])
+  useEffect(() => { void open(initialPath, false) }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const here = listing?.path || ''
   const crumbs = pathCrumbs(here)
   const atTop = !here
+  const missing = Boolean(listing?.missing)
+  const go = (dir: string) => void open(dir, showHidden)
+  /** The field says another folder than the one shown: it has not been opened yet. */
+  const wanted = pastedPath(typed)
+  const ahead = wanted !== here
+  const whole = (dir: string) => {
+    if (!dir || isWholePath(dir)) return true
+    setError('Give the whole path, from the drive (C:\\…) or from /.')
+    return false
+  }
+  const openTyped = () => { if (whole(wanted)) go(wanted) }
+  /** "Use this folder" means what the field says, also when it was pasted and not opened first. */
+  const use = async () => {
+    if (!ahead) { if (here) onPick(here, missing); return }
+    if (!whole(wanted)) return
+    const data = await open(wanted, showHidden)
+    // Not there yet: the window says so, and the button now offers to make it. One more press, never a typo's folder.
+    if (data?.path && !data.error) onPick(data.path)
+  }
+  const makeNew = () => {
+    const problem = folderNameProblem(newName || '')
+    if (problem) setError(problem)
+    else onPick(folderInside(here, newName || ''), true)
+  }
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
-      onPointerDown={event => { event.stopPropagation(); if (event.target === event.currentTarget) onClose() }}
-      onKeyDown={event => event.stopPropagation()}
-      onWheel={event => event.stopPropagation()}
+  return (
+    <KitDialog
+      open
+      wide
+      title="Working folder"
+      onClose={onClose}
+      actions={
+        <>
+          <KitToggle checked={showHidden} onChange={next => { setShowHidden(next); void open(here, next) }} label={<span className="text-[12px] opacity-80">Hidden folders{listing?.hidden ? ` (${listing.hidden})` : ''}</span>} data-folder-hidden="" />
+          <span className="ml-auto" />
+          <KitButton onClick={onClose}>Cancel</KitButton>
+          <KitButton variant="primary" data-folder-use disabled={loading || !wanted || (!ahead && Boolean(listing?.error) && !missing)} onClick={() => void use()} title={wanted}>
+            {missing && !ahead ? 'Make and use' : 'Use this folder'}
+          </KitButton>
+        </>
+      }
     >
-      <div className="flex max-h-[min(640px,calc(100vh-24px))] w-full max-w-[560px] flex-col overflow-hidden rounded-xl border border-emerald-300/30 bg-slate-950/95 text-white shadow-[0_20px_60px_rgba(0,0,0,0.7)]">
-        <div className="flex items-center gap-2 border-b border-white/10 px-3 py-2.5">
-          <span className="text-[13px] font-black uppercase tracking-[0.14em] text-emerald-200">Working folder</span>
-          <span className="ml-auto text-[10.5px] text-white/45">on this machine</span>
-          <button type="button" onClick={onClose} className="rounded-md px-2 py-1 text-[13px] text-white/70 hover:bg-white/10" aria-label="Close">✕</button>
-        </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-2" data-folder-browser onWheel={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
+        <form className="flex shrink-0 items-end gap-2" onSubmit={event => { event.preventDefault(); openTyped() }}>
+          <div className="min-w-0 flex-1">
+            <KitTextField label="Folder on this machine" {...(byTouch ? {} : { 'data-kit-autofocus': '' })} data-folder-path="" value={typed} onChange={event => { setTyped(event.target.value); setError('') }} onFocus={event => event.target.select()} placeholder="Paste or type a path" spellCheck={false} autoCapitalize="off" autoCorrect="off" autoComplete="off" />
+          </div>
+          <KitButton type="submit" disabled={!ahead || loading}>Open</KitButton>
+        </form>
 
         {/* where you are: tap a piece to go back up */}
-        <div className="flex flex-wrap items-center gap-1 border-b border-white/10 px-3 py-2 text-[12px]">
-          <button type="button" onClick={() => void open('')} className={`rounded px-1.5 py-1 font-bold ${atTop ? 'bg-emerald-400/20 text-emerald-100' : 'text-white/70 hover:bg-white/10'}`}>⌂ Drives</button>
+        <div className="flex shrink-0 flex-wrap items-center gap-1 text-[12px]" data-folder-crumbs>
+          <KitChip pressed={atTop} onClick={() => go('')}>Drives</KitChip>
           {crumbs.map((crumb, index) => (
-            <span key={crumb.path} className="flex items-center gap-1">
-              <span className="text-white/30">›</span>
-              <button type="button" onClick={() => void open(crumb.path)} className={`max-w-[180px] truncate rounded px-1.5 py-1 ${index === crumbs.length - 1 ? 'bg-white/10 font-bold text-white' : 'text-white/70 hover:bg-white/10'}`}>
-                {crumb.label}
-              </button>
+            <span key={crumb.path} className="flex min-w-0 items-center gap-1">
+              <span className="opacity-40" aria-hidden>›</span>
+              <KitChip pressed={index === crumbs.length - 1} onClick={() => go(crumb.path)} className="max-w-[180px]"><span className="truncate">{crumb.label}</span></KitChip>
             </span>
           ))}
+          <span className="ml-auto" />
+          {!atTop && !listing?.error && <KitChip pressed={newName !== null} onClick={() => { setError(''); setNewName(newName === null ? '' : null) }} data-folder-new>＋ New folder</KitChip>}
         </div>
 
-        <div className="min-h-[200px] flex-1 overflow-y-auto overscroll-contain px-1.5 py-1.5 [scrollbar-width:thin]">
-          {atTop && recent.length > 0 && (
-            <div className="mb-2">
-              <div className="px-2 pb-1 pt-1 text-[10px] font-bold uppercase tracking-[0.14em] text-white/45">Recent</div>
-              {recent.slice(0, 6).map(dir => (
-                <FolderRow key={`r-${dir}`} label={dir} git={false} onOpen={() => void open(dir)} onPick={() => onPick(dir)} />
-              ))}
-              <div className="px-2 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.14em] text-white/45">Drives</div>
+        {newName !== null && (
+          <form className="flex shrink-0 items-end gap-2" onSubmit={event => { event.preventDefault(); makeNew() }}>
+            <div className="min-w-0 flex-1">
+              <KitTextField label="Name of the new folder" data-folder-new-name="" autoFocus value={newName} onChange={event => { setNewName(event.target.value); setError('') }} spellCheck={false} autoComplete="off" hint="It is made when you summon the agent." />
             </div>
+            <KitButton type="submit" disabled={!newName.trim()} className="mb-[17px]">Use it</KitButton>
+          </form>
+        )}
+
+        {error && <div role="alert" className="shrink-0 rounded px-2.5 py-2 text-[12.5px]" style={{ border: `1px solid ${ink(35)}`, background: ink(8) }}>{error}</div>}
+
+        <div className={LIST} style={{ border: `1px solid ${ink(14)}` }} aria-busy={loading}>
+          {atTop && recent.length > 0 && (
+            <>
+              <div className={HEAD}>Recent</div>
+              {recent.slice(0, 6).map(dir => <FolderRow key={`r-${dir}`} label={dir} git={false} onOpen={() => go(dir)} onPick={() => onPick(dir)} />)}
+              <div className={HEAD}>Drives</div>
+            </>
           )}
           {listing?.parent !== null && listing?.parent !== undefined && !atTop && (
-            <button type="button" onClick={() => void open(listing.parent || '')} className="flex min-h-[40px] w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-white/70 hover:bg-white/10">
-              <span className="w-5 text-center">↰</span> ..
+            <button type="button" onClick={() => go(listing.parent || '')} className={`${ROW} w-full`} aria-label="Up one folder">
+              <span className="w-5 text-center opacity-60" aria-hidden>↰</span> ..
             </button>
           )}
           {listing?.entries.map(entry => (
-            <FolderRow key={entry.path} label={entry.name} git={entry.git} onOpen={() => void open(entry.path)} onPick={atTop ? undefined : () => onPick(entry.path)} />
+            <FolderRow key={entry.path} label={entry.name} git={entry.git} onOpen={() => go(entry.path)} onPick={atTop ? undefined : () => onPick(entry.path)} />
           ))}
-          {listing && !listing.entries.length && !error && <div className="px-3 py-6 text-center text-[12px] text-white/45">No folders in here.</div>}
-          {error && <div className="mx-2 my-2 rounded-md border border-amber-300/30 bg-amber-400/10 px-2.5 py-2 text-[12px] text-amber-100">{error}</div>}
-          {listing?.truncated && <div className="px-3 py-2 text-[11px] text-white/45">Showing the first 1500 folders.</div>}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 border-t border-white/10 px-3 py-2.5">
-          <label className="flex items-center gap-1.5 text-[11px] text-white/60">
-            <input type="checkbox" checked={showHidden} onChange={event => { setShowHidden(event.target.checked); void open(here, event.target.checked) }} />
-            hidden{listing?.hidden ? ` (${listing.hidden})` : ''}
-          </label>
-          {loading && <span className="text-[11px] text-white/45">…</span>}
-          <span className="ml-auto" />
-          <button type="button" onClick={onClose} className="rounded-md border border-white/15 px-3 py-2 text-[12px] text-white/75 hover:bg-white/10">Cancel</button>
-          <button
-            type="button"
-            disabled={atTop || Boolean(listing?.error)}
-            onClick={() => here && onPick(here)}
-            className="max-w-[260px] truncate rounded-md border border-emerald-300/50 bg-emerald-400/20 px-3 py-2 text-[12px] font-bold text-emerald-50 hover:bg-emerald-400/35 disabled:opacity-40"
-            title={here}
-          >
-            Use this folder{crumbs.length ? `: ${crumbs[crumbs.length - 1].label}` : ''}
-          </button>
+          {missing && <div className="px-3 py-6 text-center text-[12.5px] opacity-75" data-folder-missing>This folder does not exist yet. Use it, and it is made when you summon the agent.</div>}
+          {listing && !listing.entries.length && !listing.error && <div className="px-3 py-6 text-center text-[12.5px] opacity-60">No folders in here.</div>}
+          {listing?.truncated && <div className="px-3 py-2 text-[11.5px] opacity-60">Showing the first 1500 folders.</div>}
         </div>
       </div>
-    </div>,
-    document.body,
+    </KitDialog>
   )
 }
 
 function FolderRow({ label, git, onOpen, onPick }: { label: string; git: boolean; onOpen: () => void; onPick?: () => void }) {
   return (
-    <div className="group flex min-h-[40px] items-center gap-1 rounded-md hover:bg-white/[0.07]">
-      <button type="button" onClick={onOpen} className="flex min-h-[40px] min-w-0 flex-1 items-center gap-2 px-2 text-left text-[13px] text-white/90">
-        <span className="w-5 shrink-0 text-center text-amber-200/80">▸</span>
+    <div className="flex items-center gap-1 pr-1.5" data-folder-row>
+      <button type="button" onClick={onOpen} className={`${ROW} flex-1`}>
+        <span className="w-5 shrink-0 text-center opacity-60" aria-hidden>▸</span>
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {git && <span className="shrink-0 rounded bg-emerald-400/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.1em] text-emerald-200">git</span>}
+        {git && <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold opacity-75" style={{ border: `1px solid ${ink(30)}` }} title="A git project">git</span>}
       </button>
-      {onPick && (
-        <button type="button" onClick={onPick} className="mr-1 shrink-0 rounded-md border border-white/10 px-2 py-1.5 text-[11px] text-white/60 opacity-100 hover:border-emerald-300/50 hover:text-emerald-100 sm:opacity-0 sm:group-hover:opacity-100">
-          use
-        </button>
-      )}
+      {onPick && <KitChip onClick={onPick} title={`Use ${label}`}>use</KitChip>}
     </div>
   )
 }

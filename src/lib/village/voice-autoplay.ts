@@ -132,15 +132,19 @@ export function shouldAutoSpeakOnOpen(input: {
 
 /**
  * Has a following agent actually reached the owner? True only while in `follow` mode, standing settled (not
- * walking, stepping aside or moving behind), within follow range of the owner, and not held back because the owner
- * is talking to another agent.
+ * walking or stepping aside), beside the owner, and not held back because the owner is talking to another agent.
+ * Where it stands planted is not enough: a wall may have stopped it 8 m away. `already`: it had arrived; then it still
+ * counts for as long as it stays standing while he moves about in its calm zone.
  */
 export function isFollowerArrived(
-  state: Pick<FollowState, 'mode' | 'act' | 'x' | 'z'>,
+  state: Pick<FollowState, 'mode' | 'act' | 'x' | 'z' | 'going' | 'leash' | 'walled'>,
   target: Pick<FollowTarget, 'x' | 'z'> | null,
   hold: boolean,
+  already = false,
 ): boolean {
   if (state.mode !== 'follow' || !target || hold) return false
-  if (state.act !== 'stand') return false
-  return Math.hypot(target.x - state.x, target.z - state.z) <= FOLLOW.startDistance
+  if (state.act !== 'stand' || state.going) return false
+  const distance = Math.hypot(target.x - state.x, target.z - state.z)
+  if (!already && state.walled && distance > FOLLOW.stopDistance + 0.5) return false
+  return distance <= (already ? Math.max(FOLLOW.startDistance, state.leash) : FOLLOW.startDistance)
 }

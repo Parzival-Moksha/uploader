@@ -6,6 +6,7 @@
 // muzzle flash, a synthesized shot, sparks or dust where it lands. Village agents take 8 damage a
 // round (cosmetic HP, village-combat.ts: blood, K.O., respawn). No mana and no server call per round.
 
+import { DRAWN_AT_ONCE } from '@/lib/forge/scene-warmup-parts'
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
@@ -382,7 +383,7 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
   })
 
   return (
-    <group name="machine-gun">
+    <group name="machine-gun" userData={DRAWN_AT_ONCE}>
       {assets.tracerMaterials.map((material, i) => (
         <mesh key={`t${i}`} ref={el => { tracerRefs.current[i] = el }} geometry={assets.tracerGeometry} material={material} visible={false} frustumCulled={false} renderOrder={5} />
       ))}

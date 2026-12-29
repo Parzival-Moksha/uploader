@@ -18,6 +18,9 @@ export function cleanBooking(b) {
     ...(typeof b.sessionId === 'string' && b.sessionId ? { sessionId: b.sessionId.slice(0, 100) } : {}),
     at: Number.isFinite(b.at) ? b.at : Date.now(),
     ...(typeof b.by === 'string' && b.by ? { by: b.by.slice(0, 100) } : {}),
+    // Who asked, by the channel it came on and never read from a name or a text; and what the menu said it does there.
+    ...(['person', 'other'].includes(b.asker) ? { asker: b.asker } : {}),
+    ...(typeof b.promised === 'string' && b.promised ? { promised: b.promised.slice(0, 20) } : {}),
   };
 }
 
@@ -35,12 +38,14 @@ export const failedLine = (label, why) => `The booked move to ${label} did not h
  * What the tick does with a booking of an agent at a pause (Merge Goat's HOLD on b154c1c1). Pure.
  * - wait: its session is still being restored after an engine restart (the cut-off turn is finished first), a message is
  *   queued for it, a subagent runs, or a helper program runs and has not yet run for graceMs (the restart's own 15 min).
- * - drop: its mode changed since he booked, so the booking is not run (it would start it in a mode he did not choose).
+ * - drop: its mode changed since he booked, so the booking is not run (it would start it in a mode he did not choose); or
+ *   it carries a picked mode and does not say who asked (booked before an update): nobody can tell whose pick that was.
  * - move: with stopped = the helper programs that will die with the old process (named in the thread).
  * input: { booking, mode, helpers: ['subagent "x"', 'node render.js'], helpersFor: ms they have run, graceMs, restoring, queued }
  */
 export function bookingDecision({ booking, mode = null, helpers = [], helpersFor = 0, graceMs = 15 * 60_000, restoring = false, queued = 0 }) {
   if (restoring || queued > 0) return { do: 'wait' };
+  if (booking?.mode && !booking.asker) return { do: 'drop', why: 'it was booked before the Oasis was updated: book it again' };
   if (booking && 'fromMode' in booking && (mode || null) !== (booking.fromMode || null)) return { do: 'drop', why: `its mode changed from ${booking.fromMode || 'none'} to ${mode || 'none'} after you booked the move: book it again` };
   if (helpers.some((h) => String(h).startsWith('subagent '))) return { do: 'wait' };
   if (helpers.length) return helpersFor < graceMs ? { do: 'wait' } : { do: 'move', stopped: helpers };

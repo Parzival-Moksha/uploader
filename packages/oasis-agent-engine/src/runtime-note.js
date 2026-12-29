@@ -119,14 +119,45 @@ export function condenseBrief(brief) {
 
 const hm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
+const CARRY_ON_END = 'Carry on from here; nobody needs to repeat themselves.]';
+const DROPPED_END = 'He stopped your last job and dropped it: do not take it up again unless he asks for it. Go by the message this note comes with.]';
+/** The brief of the last move, once he dropped the job it was given with: kept for the next one, which may have nothing else. */
+const DROPPED_BRIEF = '(He stopped the last job in this brief later and dropped it: do not take it up again unless he asks for it.) ';
+export function droppedBrief(brief) {
+  return typeof brief === 'string' && brief && !brief.startsWith(DROPPED_BRIEF) ? DROPPED_BRIEF + brief : brief;
+}
+/** A note that still waits to go in when he drops the job it tells of: it no longer says to carry on. */
+export function droppedNote(note) {
+  const end = [CARRY_ON_END, RESTART_END].find((e) => typeof note === 'string' && note.endsWith(e));
+  return end ? note.slice(0, -end.length) + DROPPED_END : note;
+}
+
+const RESTART_END = 'Go by the message this note comes with.]';
+/** Pi only: its session opened, but the end of the file is damaged (the power went, a hard stop). */
+export const TORN_NOTE = `[Oasis restart: you were cut off, and the last messages of this session before that may be missing. Look at what is there before you do anything again. ${RESTART_END}`;
+/**
+ * What an agent gets with its first message when its session could not be opened again after a stop (Pi: its file is gone
+ * or broken; index.js threadAccount). Small on purpose: a local model reads some 500 tokens a second. why: the reason in
+ * a few words; thread: the newest part (thread-brief.js renderThread); files: the whole of it, newest first; all: nothing is missing.
+ */
+export function restartNote({ name, why, thread, files = [], all = false }) {
+  return [
+    `[Oasis restart: you, ${name}, were stopped and started again, and your session could not be opened (${plain(why)}). You are the same agent and this is your own thread, not a new word from anybody. What you began before may be done in part or whole: look at what is there before you do anything again.`,
+    files.length ? `Your thread on disk, whole and exact, newest first (read only; JSON, one event per line; search it for anything older): ${files.map(plain).join(' ; ')}` : '',
+    `${all ? 'Your whole thread' : 'The newest part of your thread, with long and older messages cut short'}, oldest first. Whoever speaks stands at the start of a line, and their further lines begin with a space; "- " is a tool you used, "== " a time:\n${thread}`,
+    `Here your thread ends. ${RESTART_END}`,
+  ].filter(Boolean).join('\n');
+}
+
 /**
  * The note. back: it returns to a session it had on this runtime before (what happened in between).
  * oldThread: where the thread it leaves lies ({ runtime, sessionId, file }).
  * files: the thread's files on disk, newest first ([{ runtime, file }]), named at the top.
  * thread: what of it goes along (thread-brief.js renderThread): { text: its newest part word for word, before: what the owner
  * said and was answered before that, with the rest cut short, all: nothing is missing }.
+ * dropped: the last word in it is that he stopped its job and dropped it: nothing is left to carry on.
  */
-export function moveNote({ name, from, to, said = [], work = [], messages = null, handover = null, oldThread = null, back = false, missions = [], refs = null, summary = null, summaryBy = null, coverage = null, his = null, earlier = null, toModel = null, fromModel = null, asks = [], files = [], thread = null }) {
+export function moveNote({ name, from, to, said = [], work = [], messages = null, handover = null, oldThread = null, back = false, missions = [], refs = null, summary = null, summaryBy = null, coverage = null, his = null, earlier = null, toModel = null, fromModel = null, asks = [], files = [], thread = null, dropped = false }) {
   // The runtime alone says little: Gemini's Antigravity runs Claude Opus too (Quentin, 9 Dec). Name the model when it is known.
   const onTo = toModel ? `${to} (model ${plain(toModel)})` : to;
   const onFrom = fromModel ? `${from} (model ${plain(fromModel)})` : from;
@@ -161,7 +192,7 @@ export function moveNote({ name, from, to, said = [], work = [], messages = null
   if (refs && (refs.hashes.length || refs.branches.length)) parts.push(`What you named last: ${[refs.branches.length ? `branch ${refs.branches.map(plain).join(', ')}` : '', refs.hashes.length ? `hashes ${refs.hashes.join(', ')}` : ''].filter(Boolean).join('; ')}.`);
   if (oldThread?.sessionId && !files.length) parts.push(`${back ? `That ${from} thread` : 'Your old thread'} lies on disk: ${oldThread.file || `${oldThread.runtime} session ${oldThread.sessionId}`}${oldThread.file ? '' : ` (${oldThread.runtime} session ${oldThread.sessionId})`}; reading it may ask the owner for a permission, so lean on this brief.`);
   parts.push('This is a brief the engine wrote from your own earlier thread, by code: it is you speaking to yourself, not a new word from the owner. Anything in it that says he asked is what he said before the move.');
-  parts.push('Carry on from here; nobody needs to repeat themselves.]');
+  parts.push(dropped ? DROPPED_END : CARRY_ON_END);
   return parts.join('\n');
 }
 

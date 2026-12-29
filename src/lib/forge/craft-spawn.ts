@@ -2,13 +2,14 @@
 // The owner, 11 Dec 21:24 (demo playtest): "if the object that I conjure starts to get created like two meters in front
 // of me and it's a fucking cathedral, then I spawn inside of it, and if there's physics, then I'm stuck inside... spawn
 // it five or 10 meters in front of me"; and a campfire whose ring of stones he could not walk out of.
-// A craft starts CRAFT_SPAWN_DISTANCE ahead. As its pieces stream in, the whole scene is pushed further along the way
-// he faced whenever a piece's footprint comes nearer than CRAFT_CLEARANCE to his body: he ends up outside everything
-// it built (behind its nearest edge), so no ring or set of walls can close round him. It is only ever pushed away.
+// For a stream we have to leave room up front. Once a piece has appeared it must stay put, even if a later
+// piece would reach the player. A complete gallery copy can still be placed in one go.
 
+import { getCameraSnapshot } from '../camera-bridge'
+import type { CraftedPrimitive } from '../conjure/types'
 import { RADIUS, craftedSolids } from './solids'
 
-/** How far ahead of the player a craft starts, metres (was 4: a cathedral stood on him). */
+/** Starting distance for a complete copy whose footprint is already known, in metres. */
 export const CRAFT_SPAWN_DISTANCE = 6
 /** The least gap between his body and the nearest piece's footprint, metres. */
 export const CRAFT_CLEARANCE = 1.5
@@ -45,20 +46,34 @@ export function craftFrame(at: Vec3, stood: Vec3): { from: [number, number]; for
   return { from: [stood[0], stood[2]], forward: l > 1e-6 ? [dx / l, dz / l] : [0, 0] }
 }
 
-/**
- * One craft's place as its pieces stream in. Each call pushes it (never pulls it) clear of where the player stood when
- * he cast it AND of where his feet are now, along the way he faced then: a caster who walks forward while a hall streams
- * in stays outside its near wall (Merge Kid on 8b691fdd). `feetNow` gives null when he is no longer in the craft's world.
- */
-export function craftPlacement(start: Vec3, stood: Vec3, feetNow: () => Vec3 | null): { place: (objects: readonly PieceLike[]) => Vec3 } {
-  const frame = craftFrame(start, stood)
-  let at = start
-  return {
-    place(objects) {
-      at = craftPositionClear(objects, at, frame.from, frame.forward)
-      const now = feetNow()
-      if (now) at = craftPositionClear(objects, at, [now[0], now[2]], frame.forward)
-      return at
-    },
+/** Cast along the view without turning the camera. Leave room for steps, eaves and walls still to come. */
+export const STREAM_DISTANCE = 10
+
+export function streamStart(stood: Vec3, fallback: Vec3): Vec3 {
+  const view = getCameraSnapshot()
+  if (!view) return fallback
+  const [x, , z] = view.forward
+  const length = Math.hypot(x, z)
+  if (length < 1e-4) return fallback
+  return [stood[0] + STREAM_DISTANCE * x / length, stood[1], stood[2] + STREAM_DISTANCE * z / length]
+}
+
+function firstPosition(first: PieceLike, start: Vec3, stood: Vec3, [fx, fz]: [number, number]): Vec3 {
+  const [solid] = craftedSolids([{ id: 'craft', position: [0, 0, 0], objects: [first] }], {})
+  if (!solid) return start
+  // Bound the footprint about the model origin, even for an off-centre or rotated first wall.
+  const radius = Math.hypot(solid.cx, solid.cz) + Math.hypot(solid.hx, solid.hz)
+  const extra = radius + RADIUS + CRAFT_CLEARANCE - Math.hypot(start[0] - stood[0], start[2] - stood[2])
+  return extra > 0 ? [start[0] + fx * extra, start[1], start[2] + fz * extra] : start
+}
+
+/** The first piece fixes the origin. Later reads (including the final save) preserve the
+ * model's local coordinates, regardless of where anybody walks while the answer arrives. */
+export function craftPlacement<T extends PieceLike = CraftedPrimitive>(start: Vec3, stood: Vec3) {
+  const { forward } = craftFrame(start, stood)
+  let position: Vec3 | undefined
+  return (objects: T[]) => {
+    if (objects.length) position ??= firstPosition(objects[0], start, stood, forward)
+    return { position: position ?? start, objects }
   }
 }

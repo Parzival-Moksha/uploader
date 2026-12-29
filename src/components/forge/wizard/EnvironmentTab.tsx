@@ -176,7 +176,7 @@ function BackgroundSection() {
   return (
     <div className="grid grid-cols-3 gap-1.5">
       {SKY_BACKGROUNDS.filter(sky => !isWorldOnlySky(sky.id)).map(sky => {
-        const picture = sky.path && sky.path.endsWith('.jpg') ? sky.path : skyPlaceholder('preset' in sky ? '🏙️' : sky.path ? '🌌' : '✨')
+        const picture = sky.path && sky.path.endsWith('.jpg') ? sky.path : skyPlaceholder('backgroundPath' in sky ? '🏙️' : sky.path ? '🌌' : '✨')
         return <KitPickTile key={sky.id} picture={picture} label={sky.name} selected={skyId === sky.id} accent="#818cf8" title={sky.name} onClick={() => setSky(sky.id)} />
       })}
     </div>

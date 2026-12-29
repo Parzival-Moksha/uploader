@@ -17,14 +17,15 @@
 // world, which scene), sends the change at once and waits for that world's answer: saved finishes it, refused undoes
 // it, and no answer keeps the marker, so the next G checks that world before it places or takes anything again.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Component, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
 import type { CraftedScene } from '../../lib/conjure/types'
 import { collabRoomInView } from '../../lib/collab/collab-session'
 import {
-  CARRY_MAX_SIZE, CARRY_STORAGE_KEY, clearCarried, readCarried, sanitizeCarried, scaleFactor, writeCarried,
+  beganAsGift, CARRY_MAX_SIZE, CARRY_STORAGE_KEY, clearCarried, drawnSceneSize, giftFromPattern, isGift, isGiftOf, pickedUpId,
+  readCarried, sanitizeCarried, scaleFactor, setDownId, withArticle, writeCarried,
   type CarriedObject, type CarryPending, type CarryStorage, type Vec3,
 } from '../../lib/forge/carried-object'
 import { getPlayerAvatarPose, getPlayerCinematic } from '../../lib/player-avatar-runtime'
@@ -36,6 +37,9 @@ import { savedWorldHasCraftedScene } from '../../lib/forge/world-persistence'
 import { keyShort, controlCode, matchesControl } from '../../lib/controls/keybindings'
 import { isTypingTarget } from '../village/village-actions'
 import { toggleUltrahand } from '../../lib/forge/ultrahand-bridge'
+import { setGiftGiver } from '../../lib/forge/gift-bridge'
+import { isProbablyMobileDevice } from '../../lib/mobile-controls'
+import { useOasisVR } from '../../lib/vr-state'
 import { showNotice } from './GlobalNotice'
 import { CraftedSceneRenderer } from './CraftedSceneRenderer'
 
@@ -187,9 +191,11 @@ function nearestCarryable(): { scene: CraftedScene; distance: number } | null {
   const pose = getPlayerAvatarPose()
   if (!pose) return null
   const state = useOasisStore.getState()
+  // What a gift button gives copies of stays: a coin put down beside its chest is taken along again, not the chest's own.
+  const patterns = new Set((state.spatialWebObjects ?? []).filter(o => o.action?.type === 'gift').map(o => o.action?.targetObjectId))
   let best: { scene: CraftedScene; distance: number } | null = null
   for (const scene of state.craftedScenes) {
-    if (!scene.objects?.length) continue
+    if (!scene.objects?.length || patterns.has(scene.id)) continue
     const t = state.transforms[scene.id]
     const factor = scaleFactor(t?.scale)
     const { center, size } = sceneBounds(scene)
@@ -228,7 +234,7 @@ export async function pickUp(visit?: WorldVisit): Promise<void> {
   const pose = getPlayerAvatarPose()
   const worldId = mediaWorldNow(state)
   const carried = sanitizeCarried({
-    scene: near.scene,
+    scene: { ...near.scene, id: pickedUpId(near.scene.id) },
     rotation: t?.rotation || [0, 0, 0],
     scale: t?.scale ?? 1,
     pickupYaw: pose?.yaw ?? 0,
@@ -268,7 +274,7 @@ export async function pickUp(visit?: WorldVisit): Promise<void> {
       // The world kept it (someone else saved first): it stays there, and not in his hands.
       if (now) clearCarried(storage)
       if (own.here() && !useOasisStore.getState().craftedScenes.some(scene => scene.id === near.scene.id)) {
-        useOasisStore.getState().addCraftedScene(near.scene, { library: false })
+        useOasisStore.getState().addCraftedScene(near.scene, { library: false, restore: true })
         if (t) useOasisStore.getState().setObjectTransform(near.scene.id, { ...t, position: t.position ?? near.scene.position })
       }
       showNotice('It could not be picked up: someone else changed this world at the same moment. Try again.', 'warn', { hint: true })
@@ -279,6 +285,75 @@ export async function pickUp(visit?: WorldVisit): Promise<void> {
     if (!visit) own.stop()
     notify()
   }
+}
+
+/**
+ * A gift button (Anorakdev, 27 Dec): a copy of the crafted thing `patternId` goes straight into his hands. The world
+ * is only read, never changed, so it works where he may not build; what he does with it afterwards is the carry's.
+ */
+export function takeGift(patternId: string): boolean {
+  if (collabRefuses() || travelRefuses(busyNow())) return false
+  const refuse = (why: string) => { showNotice(why, 'warn', { hint: true }); return false }
+  // A phone or a headset has no key that sets a thing down: it would stay in his hands for good.
+  if (isProbablyMobileDevice()) return refuse('This gift needs a keyboard: on a phone you could not put it down.')
+  if (useOasisVR.getState().active) return refuse('This gift needs a keyboard: in VR you could not put it down.')
+  if (carryInFlight) return refuse('Still waiting for the world to answer. Try again in a moment.')
+  const state = useOasisStore.getState()
+  const worldId = mediaWorldNow(state)
+  if (!worldId) return false
+  const g = keyShort(controlCode('carry'))
+  const inHand = (name: string) => showNotice(
+    `You have ${withArticle(name)}. ${g} puts it down${state.canWriteCurrentWorld() ? '' : ' in a world where you may build'}.`, 'info', { hint: true })
+  const storage = carryStorage()
+  // Read fresh: another tab may hold something. What he holds is never replaced.
+  const { held } = readCarried(storage)
+  if (held && isGiftOf(held, patternId, worldId)) { inHand(held.scene.name); return true }
+  if (held) return refuse(`Your hands are full: you carry "${held.scene.name}". Put it down with ${g} first.`)
+  const pattern = state.craftedScenes.find(scene => scene.id === patternId)
+  if (!pattern) return refuse('There is no gift here any more.')
+  const gift = giftFromPattern(pattern, state.transforms[patternId], worldId, getPlayerAvatarPose()?.yaw ?? 0)
+  if (!gift) return refuse('This gift is too big to carry.')
+  if (!writeCarried(storage, gift)) return refuse('You could not take it: this browser would not keep it (storage full or off).')
+  notify()
+  inHand(gift.scene.name)
+  return true
+}
+
+/** How long the carry key is held to let a gift go. */
+export const LET_GO_MS = 1000
+/** The key a press is still holding down, and what ends the wait when it comes up. */
+let downKey: string | null = null
+let onKeyUp: (() => void) | null = null
+/** The carry key came up, or (no event) the window lost the keyboard and will never hear it. */
+export function onCarryKeyUp(event?: Pick<KeyboardEvent, 'code'>) {
+  if (event && event.code !== downKey) return
+  downKey = null
+  onKeyUp?.()
+}
+
+const cannotPutDownHere = () => collabRoomInView() || !useOasisStore.getState().canWriteCurrentWorld()
+
+/**
+ * Whatever a stranger's button put into his hands he can be rid of anywhere (Anorakdev, 27 Dec): where a gift cannot be
+ * set down, a tap says so and keeps it, and the key held for LET_GO_MS lets it go for good.
+ */
+async function holdToLetGo(held: CarriedObject, visit: WorldVisit): Promise<void> {
+  const g = keyShort(controlCode('carry'))
+  showNotice(`You can't put it down here. Hold ${g} to let it go.`, 'info', { hint: true })
+  if (!downKey) return
+  const heldLong = await new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => resolve(true), LET_GO_MS)
+    onKeyUp = () => { clearTimeout(timer); resolve(false) }
+  })
+  onKeyUp = null
+  if (!heldLong || !visit.here() || !cannotPutDownHere()) return
+  // Another tab may have set it down or taken something else meanwhile: only this very gift goes.
+  const storage = carryStorage()
+  const now = readCarried(storage).held
+  if (!now || now.pending || now.scene.id !== held.scene.id || now.fromWorldId !== held.fromWorldId) return
+  const gone = clearCarried(storage)
+  notify()
+  showNotice(gone ? `You let the ${held.scene.name.replace(/^(an?|the)\s+/i, '')} go. It is gone.` : 'This browser would not let go of it (storage off).', gone ? 'info' : 'warn', { hint: true })
 }
 
 export async function setDown(carried: CarriedObject, visit?: WorldVisit): Promise<void> {
@@ -312,7 +387,8 @@ export async function setDown(carried: CarriedObject, visit?: WorldVisit): Promi
     pose.position[2] + fz * ahead - offset.z,
   ]
   // A new id: the old one may come back in the world he took it from (an undo there).
-  const id = `crafted-carried-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const id = setDownId(held)
+  const gift = beganAsGift(held)
   const marker: CarryPending = { kind: 'placing', sceneId: id, worldId, at: Date.now() }
   // The marker first: without it a lost answer could not be told from a refused one, and the next G would set down a
   // second copy. A browser that will not note it places nothing.
@@ -321,7 +397,7 @@ export async function setDown(carried: CarriedObject, visit?: WorldVisit): Promi
     return
   }
   const scene: CraftedScene = { ...held.scene, id, position }
-  state.addCraftedScene(scene, { library: false })
+  state.addCraftedScene(scene, gift ? { library: false, effect: false } : { library: false })
   if (!useOasisStore.getState().craftedScenes.some(existing => existing.id === id)) {
     writeCarried(storage, held)
     notify()
@@ -340,7 +416,7 @@ export async function setDown(carried: CarriedObject, visit?: WorldVisit): Promi
       if (now && !clearCarried(storage)) {
         showNotice('Set down, but this browser still lists it as held. Press ' + keyShort(controlCode('carry')) + ' to finish.', 'warn', { hint: true })
       } else {
-        showNotice(`Set down "${held.scene.name}".`, 'info', { hint: true })
+        showNotice(`Set down "${held.scene.name}".${gift ? ` Shift+${keyShort(controlCode('carry'))} takes it along again.` : ''}`, 'info', { hint: true })
       }
     } else if (answer === 'refused') {
       // Not in the world (someone else saved first): back in his hands, and the copy on screen goes, so no later save
@@ -426,7 +502,9 @@ export async function checkPending(held: CarriedObject, visit?: WorldVisit): Pro
 
 function HeldThing({ carried }: { carried: CarriedObject }) {
   const group = useRef<THREE.Group>(null)
-  const { center, size } = useMemo(() => sceneBounds(carried.scene), [carried.scene])
+  const center = useMemo(() => sceneBounds(carried.scene).center, [carried.scene])
+  // As drawn, letters and movement too: whatever it is, in the hand it is at most HELD_SIZE.
+  const size = useMemo(() => drawnSceneSize(carried.scene.objects), [carried.scene])
   const factor = scaleFactor(carried.scale)
   const shrink = Math.min(1, HELD_SIZE / Math.max(0.001, size * factor)) * factor
   const scene = useMemo(() => ({ ...carried.scene, position: [0, 0, 0] as Vec3 }), [carried.scene])
@@ -466,6 +544,7 @@ export function onCarryKey(event: KeyboardEvent) {
   const pressed = busyNow()
   const visit = watchWorldVisit()
   const along = event.shiftKey
+  downKey = event.code
   window.setTimeout(() => {
     const act = (): Promise<void> => {
       if (event.defaultPrevented) return Promise.resolve()
@@ -477,6 +556,7 @@ export function onCarryKey(event: KeyboardEvent) {
       // Storage is read again on every G: another tab may have set it down or picked something up meanwhile.
       const now = readHeld()
       if (now?.pending) return checkPending(now, visit)
+      if (now && isGift(now) && cannotPutDownHere()) return holdToLetGo(now, visit)
       if (now) return setDown(now, visit)
       if (along) return pickUp(visit)
       // Only in the visit it was pressed in, as above.
@@ -490,14 +570,37 @@ export function onCarryKey(event: KeyboardEvent) {
   }, 0)
 }
 
+/** A held thing that cannot be drawn hides only itself: it comes back with every reload, and must not take the world along. */
+class HeldGuard extends Component<{ children: ReactNode }, { broken: boolean }> {
+  state = { broken: false }
+  static getDerivedStateFromError() { return { broken: true } }
+  componentDidCatch(error: Error) { console.warn('[Carry] cannot draw what is held:', error.message) }
+  render() { return this.state.broken ? null : this.props.children }
+}
+
 export function CarryObject() {
   const carried = useHeld()
 
   useEffect(() => {
+    const onBlur = () => onCarryKeyUp()
     window.addEventListener('keydown', onCarryKey)
-    return () => window.removeEventListener('keydown', onCarryKey)
+    // Capture: a text field that keeps its keys to itself (a browser window's address, a call) must not hide the release.
+    window.addEventListener('keyup', onCarryKeyUp, true)
+    window.addEventListener('blur', onBlur)
+    setGiftGiver(takeGift)
+    return () => {
+      window.removeEventListener('keydown', onCarryKey)
+      window.removeEventListener('keyup', onCarryKeyUp, true)
+      window.removeEventListener('blur', onBlur)
+      onBlur()
+      setGiftGiver(null)
+    }
   }, [])
 
   if (!carried) return null
-  return <HeldThing carried={carried} />
+  return (
+    <HeldGuard key={carried.scene.id}>
+      <Suspense fallback={null}><HeldThing carried={carried} /></Suspense>
+    </HeldGuard>
+  )
 }

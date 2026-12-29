@@ -10,8 +10,8 @@
       "what": "What an agent is, in four short cards: a spirit, a body, a keychain and a home. Then a mini quiz.",
       "prompt": "Explain to me in plain words what an AI agent is. Use four parts: the model (I call it the spirit), the harness (the body), the keys it holds (the keychain) and the machine it runs on (its home). Its soul isn't a fifth part: it lives in the body's files, SOUL.md, USER.md and MEMORY.md. Use my own setup as the example: I use [ChatGPT, Claude, Codex...]. Then ask me four questions, one at a time, to check that I got it: one on each part.",
       "proof": "Read the four cards, then get every answer in the mini quiz right. No mentor needed.",
-      "xp": 0,
-      "mins": 20,
+      "xp": 10,
+      "mins": 1,
       "keys": [],
       "way": null,
       "needs": [],
@@ -47,7 +47,7 @@
       "prompt": "Hi! I want to raise you into my co-founder, one skill at a time. First tell me which model you are, what you're good at, and what you can't do on my plan. Five lines, no more.",
       "proof": "Show your plan, then ask it something and get a good answer.",
       "xp": 10,
-      "mins": 10,
+      "mins": 3,
       "keys": [
         "chatgpt",
         "claude",
@@ -79,7 +79,7 @@
       "prompt": "I'm starting with you on my laptop. Show me in five lines what you can do on my machine that a chat app can't. Then make a folder called my-agent where we keep everything we build together, with a short README that says what's in it.",
       "proof": "Show where you talk to it: the app, or the terminal on your laptop.",
       "xp": 10,
-      "mins": 10,
+      "mins": 5,
       "keys": [
         "chatgpt",
         "claude",
@@ -501,7 +501,7 @@
       "lane": "reach",
       "what": "It sends and reads email. Your Gmail, connected, counts too, for less XP.",
       "prompt": "Give my agent its own inbox: a free AgentMail address, or a mailbox on my own domain. Only my own email address may write to it at first. Then send it a test email and check that the reply arrives.",
-      "proof": "If your agent can provably send Levi an email, it counts. Then email it, and it replies.",
+      "proof": "If your agent can provably send you an email, it counts. Then email it, and it replies.",
       "xp": 60,
       "mins": 45,
       "keys": [
@@ -632,9 +632,9 @@
       "name": "Agent to agent",
       "tier": 4,
       "lane": "reach",
-      "what": "Your agent emails Levi's agent and handles the reply on its own.",
-      "prompt": "Let's practise talking to other agents. Save a short rule to your memory for that: say who you work for, ask one clear question, answer at most twice, and never share my private details. Then email Levi's agent (the address is on the board tonight), ask for one tip for my project, and send me a two-line summary.",
-      "proof": "Your agent writes to Levi's agent, gets an answer, and tells you what was agreed.",
+      "what": "Your agent emails a friend's agent and handles the reply on its own.",
+      "prompt": "Let's practise talking to other agents. Save a short rule to your memory for that: say who you work for, ask one clear question, answer at most twice, and never share my private details. Then ask me for the email address of a friend's agent, and wait until I give it to you: never guess one. Email that agent, ask for one tip for my project, and send me a two-line summary.",
+      "proof": "Your agent writes to your friend's agent, gets an answer, and tells you what was agreed.",
       "xp": 120,
       "mins": 90,
       "keys": [],
@@ -814,7 +814,7 @@
       "tier": 2,
       "lane": "initiative",
       "what": "A scheduled job, like a morning brief at 7:00.",
-      "prompt": "Every day at 7:00, send me a morning brief: the weather in Vienna, my three priorities and one idea for the day. Then show me when the job runs next.",
+      "prompt": "Every day at 7:00, send me a morning brief: the weather where I live, my three priorities and one idea for the day. Then show me when the job runs next.",
       "proof": "Show the job in its list. At 7:00 the brief arrives on its own.",
       "xp": 50,
       "mins": 30,
@@ -1008,6 +1008,30 @@
     },
     {
       "order": 30,
+      "id": "firstmatch",
+      "name": "Night market",
+      "tier": 1,
+      "lane": "sales",
+      "what": "Find the one stall that needs a lamp. Show the seller how it helps.",
+      "prompt": "Play the owners of three fictional market stalls with me. I have a solar lamp. Let me hear one request from each stall, pick the right person and try a line. Reply as that person. Contact nobody.",
+      "proof": "Choose the stall with no power and offer a way to pack up after dark.",
+      "xp": 20,
+      "mins": 2,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Night market",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M3 9l2-6h14l2 6-3 3-3-3-3 3-3-3-3 3zM5 11v10h14V11M10 21v-6h4v6"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 31,
       "id": "leads",
       "name": "Leads",
       "tier": 3,
@@ -1042,7 +1066,7 @@
       ]
     },
     {
-      "order": 31,
+      "order": 32,
       "id": "outreach",
       "name": "Outreach",
       "tier": 3,
@@ -1075,7 +1099,7 @@
       ]
     },
     {
-      "order": 32,
+      "order": 33,
       "id": "pipeline",
       "name": "Pipeline",
       "tier": 4,
@@ -1108,7 +1132,41 @@
       ]
     },
     {
-      "order": 33,
+      "order": 34,
+      "id": "firstapp",
+      "name": "First app",
+      "tier": 1,
+      "lane": "builder",
+      "what": "You say what it is and who it is for. Your agent builds it, and you play with it.",
+      "prompt": "Build me a little game I can play for half a minute, with points. It is for my best friend, so make it look and feel like that. One web page, all in one file, that works by tapping. No questions first, just build it and show it to me.",
+      "proof": "Tap it: it plays, it spins or it makes a sound.",
+      "xp": 20,
+      "mins": 3,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "First app",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "5",
+            "y": "2.5",
+            "width": "14",
+            "height": "19",
+            "rx": "3"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M10 8.8v6.4l5-3.2z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 35,
       "id": "website",
       "name": "Website",
       "tier": 1,
@@ -1144,7 +1202,7 @@
       ]
     },
     {
-      "order": 34,
+      "order": 36,
       "id": "domain",
       "name": "Domain",
       "tier": 2,
@@ -1181,7 +1239,7 @@
       ]
     },
     {
-      "order": 35,
+      "order": 37,
       "id": "users",
       "name": "Users",
       "tier": 3,
@@ -1231,14 +1289,14 @@
       ]
     },
     {
-      "order": 36,
+      "order": 38,
       "id": "payments",
       "name": "Payments in",
       "tier": 3,
       "lane": "builder",
-      "what": "A payment link on your site. Levi pays €1 and it lands in your account.",
+      "what": "A payment link on your site. A friend pays €1 and it lands in your account.",
       "prompt": "Add a payment link for a €1 test product to my website. Set up the payment account in test mode first, then switch to live once it works.",
-      "proof": "Levi pays €1 through your link, and you show it arriving in your account.",
+      "proof": "A friend pays €1 through your link, and you show it arriving in your account.",
       "xp": 100,
       "mins": 60,
       "keys": [
@@ -1267,7 +1325,7 @@
       ]
     },
     {
-      "order": 37,
+      "order": 39,
       "id": "appchat",
       "name": "Chat in your app",
       "tier": 4,
@@ -1309,7 +1367,7 @@
       ]
     },
     {
-      "order": 38,
+      "order": 40,
       "id": "mobile",
       "name": "Mobile app",
       "tier": 4,
@@ -1345,7 +1403,7 @@
       ]
     },
     {
-      "order": 39,
+      "order": 41,
       "id": "desktop",
       "name": "Desktop app",
       "tier": 4,
@@ -1381,7 +1439,7 @@
       ]
     },
     {
-      "order": 40,
+      "order": 42,
       "id": "ships",
       "name": "Ship it",
       "tier": 2,
@@ -1433,7 +1491,7 @@
       ]
     },
     {
-      "order": 41,
+      "order": 43,
       "id": "clouddev",
       "name": "Works in the cloud",
       "tier": 2,
@@ -1468,7 +1526,7 @@
       ]
     },
     {
-      "order": 42,
+      "order": 44,
       "id": "sitemail",
       "name": "Site mail",
       "tier": 3,
@@ -1507,7 +1565,7 @@
       ]
     },
     {
-      "order": 43,
+      "order": 45,
       "id": "safetynet",
       "name": "Safety net",
       "tier": 4,
@@ -1543,7 +1601,7 @@
       ]
     },
     {
-      "order": 44,
+      "order": 46,
       "id": "wallet",
       "name": "Wallet",
       "tier": 3,
@@ -1578,7 +1636,7 @@
       ]
     },
     {
-      "order": 45,
+      "order": 47,
       "id": "sends",
       "name": "Sends money",
       "tier": 4,
@@ -1618,7 +1676,7 @@
       ]
     },
     {
-      "order": 46,
+      "order": 48,
       "id": "buys",
       "name": "Buys for you",
       "tier": 4,
@@ -1661,7 +1719,7 @@
       ]
     },
     {
-      "order": 47,
+      "order": 49,
       "id": "trades",
       "name": "Trades",
       "tier": 5,
@@ -1694,7 +1752,31 @@
       "perk": true
     },
     {
-      "order": 48,
+      "order": 50,
+      "id": "firstaudit",
+      "name": "Double scan",
+      "tier": 1,
+      "lane": "sally",
+      "what": "Find a receipt that was scanned twice and fix the total.",
+      "prompt": "Help me check four pretend receipts. Give two copies the same number. Let me find the duplicate and show what changes in the total. Ask before filing.",
+      "proof": "Spot the matching receipt numbers and watch the total fall.",
+      "xp": 20,
+      "mins": 2,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Double scan",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M5 3l2 2 3-2 2 2 2-2 3 2 2-2v18l-3-2-2 2-2-2-2 2-2-2-3 2zM8 9h8M8 13h5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 51,
       "id": "receipts",
       "name": "Receipts",
       "tier": 1,
@@ -1724,7 +1806,7 @@
       ]
     },
     {
-      "order": 49,
+      "order": 52,
       "id": "books",
       "name": "Keeps the books",
       "tier": 2,
@@ -1756,7 +1838,7 @@
       ]
     },
     {
-      "order": 50,
+      "order": 53,
       "id": "legalpages",
       "name": "Legal pages",
       "tier": 2,
@@ -1788,7 +1870,7 @@
       ]
     },
     {
-      "order": 51,
+      "order": 54,
       "id": "invoices",
       "name": "Invoices",
       "tier": 3,
@@ -1820,7 +1902,7 @@
       ]
     },
     {
-      "order": 52,
+      "order": 55,
       "id": "contracts",
       "name": "Reads contracts",
       "tier": 3,
@@ -1844,7 +1926,7 @@
       ]
     },
     {
-      "order": 53,
+      "order": 56,
       "id": "taxes",
       "name": "Tax prep",
       "tier": 4,
@@ -1880,7 +1962,7 @@
       ]
     },
     {
-      "order": 54,
+      "order": 57,
       "id": "sally",
       "name": "Sally does it all",
       "tier": 5,
@@ -1918,7 +2000,41 @@
       ]
     },
     {
-      "order": 55,
+      "order": 58,
+      "id": "firstfilm",
+      "name": "First film",
+      "tier": 1,
+      "lane": "tyler",
+      "what": "Set the scene, cast a rescuer and watch a tiny film on this device.",
+      "prompt": "Help me direct a seven-second silent rescue scene. Let me pick the setting and who arrives. Show a distress signal, a rescue and a flight home. Keep the camera still.",
+      "proof": "Watch the robot get a lift home. Change one choice and watch again.",
+      "xp": 20,
+      "mins": 2,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "First film",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "4",
+            "width": "18",
+            "height": "16",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M3 9h18M8 4 5 9m9-5-3 5m9-5-3 5M10 12l5 2.5L10 17Z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 59,
       "id": "draw",
       "name": "Image gen",
       "tier": 1,
@@ -1968,7 +2084,7 @@
       ]
     },
     {
-      "order": 56,
+      "order": 60,
       "id": "films",
       "name": "Video gen",
       "tier": 2,
@@ -2009,7 +2125,41 @@
       ]
     },
     {
-      "order": 57,
+      "order": 61,
+      "id": "firstposter",
+      "name": "First poster",
+      "tier": 1,
+      "lane": "creator",
+      "what": "Name a moon race. Pick a time and see the invitation change.",
+      "prompt": "Help me design an invitation to a race on the moon. Ask for the name and the time. Change the words, colors and scene to suit the time I chose. Show me the poster here and leave it to me to share it.",
+      "proof": "Switch between sunrise and night. Both the sky and the words should change.",
+      "xp": 20,
+      "mins": 2,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "First poster",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "4",
+            "y": "2",
+            "width": "16",
+            "height": "20",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M7 6h10M7 10h5M4 19l7-6 4 3 2-2 3 2"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 62,
       "id": "music",
       "name": "Music",
       "tier": 2,
@@ -2074,7 +2224,7 @@
       ]
     },
     {
-      "order": 58,
+      "order": 63,
       "id": "face",
       "name": "Knows your face",
       "tier": 3,
@@ -2114,7 +2264,7 @@
       "perk": true
     },
     {
-      "order": 59,
+      "order": 64,
       "id": "linkedin",
       "name": "Posts on LinkedIn",
       "tier": 3,
@@ -2150,7 +2300,7 @@
       ]
     },
     {
-      "order": 60,
+      "order": 65,
       "id": "instagram",
       "name": "Posts on Instagram",
       "tier": 3,
@@ -2194,7 +2344,7 @@
       ]
     },
     {
-      "order": 61,
+      "order": 66,
       "id": "youtube",
       "name": "YouTube upload",
       "tier": 3,
@@ -2230,7 +2380,7 @@
       ]
     },
     {
-      "order": 62,
+      "order": 67,
       "id": "adammo",
       "name": "Ad ammo",
       "tier": 4,
@@ -2274,7 +2424,7 @@
       ]
     },
     {
-      "order": 63,
+      "order": 68,
       "id": "runsad",
       "name": "Runs an ad",
       "tier": 5,
@@ -2309,7 +2459,7 @@
       "perk": true
     },
     {
-      "order": 64,
+      "order": 69,
       "id": "studio",
       "name": "Tyler's studio",
       "tier": 1,
@@ -2344,7 +2494,7 @@
       "perk": true
     },
     {
-      "order": 65,
+      "order": 70,
       "id": "vidprompt",
       "name": "Video as a prompt",
       "tier": 2,
@@ -2380,7 +2530,7 @@
       ]
     },
     {
-      "order": 66,
+      "order": 71,
       "id": "cleancut",
       "name": "Clean cut",
       "tier": 2,
@@ -2422,7 +2572,7 @@
       ]
     },
     {
-      "order": 67,
+      "order": 72,
       "id": "podsound",
       "name": "Podcast sound",
       "tier": 2,
@@ -2452,7 +2602,7 @@
       ]
     },
     {
-      "order": 68,
+      "order": 73,
       "id": "captions",
       "name": "Captions",
       "tier": 2,
@@ -2488,7 +2638,7 @@
       ]
     },
     {
-      "order": 69,
+      "order": 74,
       "id": "broll",
       "name": "B-roll",
       "tier": 2,
@@ -2526,7 +2676,7 @@
       ]
     },
     {
-      "order": 70,
+      "order": 75,
       "id": "sfx",
       "name": "Sound effects",
       "tier": 2,
@@ -2560,7 +2710,7 @@
       ]
     },
     {
-      "order": 71,
+      "order": 76,
       "id": "vfx",
       "name": "Transitions",
       "tier": 3,
@@ -2596,7 +2746,7 @@
       ]
     },
     {
-      "order": 72,
+      "order": 77,
       "id": "overlays",
       "name": "Overlays and filters",
       "tier": 3,
@@ -2626,7 +2776,7 @@
       ]
     },
     {
-      "order": 73,
+      "order": 78,
       "id": "gifs",
       "name": "GIFs and memes",
       "tier": 3,
@@ -2662,7 +2812,7 @@
       ]
     },
     {
-      "order": 74,
+      "order": 79,
       "id": "shorts",
       "name": "Shorts",
       "tier": 3,
@@ -2725,7 +2875,7 @@
       ]
     },
     {
-      "order": 75,
+      "order": 80,
       "id": "thumbs",
       "name": "Thumbnails",
       "tier": 3,
@@ -2769,7 +2919,7 @@
       ]
     },
     {
-      "order": 76,
+      "order": 81,
       "id": "anim",
       "name": "Animation",
       "tier": 3,
@@ -2799,7 +2949,7 @@
       ]
     },
     {
-      "order": 77,
+      "order": 82,
       "id": "threed",
       "name": "3D",
       "tier": 4,
@@ -2831,7 +2981,7 @@
       ]
     },
     {
-      "order": 78,
+      "order": 83,
       "id": "tyler",
       "name": "Tyler does it all",
       "tier": 5,
@@ -2860,7 +3010,7 @@
       ]
     },
     {
-      "order": 79,
+      "order": 84,
       "id": "browser",
       "name": "Uses a browser",
       "tier": 3,

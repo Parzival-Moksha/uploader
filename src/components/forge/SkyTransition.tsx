@@ -8,7 +8,7 @@
 // Cost: one comparison a frame while nothing happens. During a transition, one sphere drawn first (it writes no
 // depth, so the world draws over it as usual) with one texture read and a little noise per pixel.
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { playSoundMoment } from '@/lib/sound-moments'
 import * as THREE from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
@@ -129,13 +129,33 @@ void main() {
 }
 `
 
+type Sky = THREE.Texture | THREE.Color | null
+/** Is the page's first full sky in? Scene.tsx says so ('oasis:sky-preview' with `full`). */
+let firstSkyIn = false
+
+/**
+ * Tells a change of sky, asked once a frame. The first sky of a page is no change: before it there is only a stand-in
+ * colour and a tiny preview of the same sky, and since the loading picture leaves earlier the melt's glowing loops stood
+ * in the sky at every start (27 Dec). From then on every change counts.
+ */
+export function watchSky(): (sky: Sky, firstIn: boolean) => { previous: Sky } | null {
+  let last: Sky = null
+  let watching = false
+  return (sky, firstIn) => {
+    const previous = last
+    last = sky
+    if (!watching) { watching = firstIn; return null }
+    return sky === previous ? null : { previous }
+  }
+}
+
 interface Run { old: THREE.Texture | null; start: number; style: Exclude<SkyTransitionStyle, 'off'> }
 
 export function SkyTransition() {
   const scene = useThree(s => s.scene)
   const camera = useThree(s => s.camera)
   const style = useSkyTransitionStyle()
-  const last = useRef<THREE.Texture | THREE.Color | null | undefined>(undefined)
+  const watch = useRef<ReturnType<typeof watchSky>>()
   const [run, setRun] = useState<Run | null>(null)
   const mesh = useRef<THREE.Mesh>(null)
   const material = useMemo(() => new THREE.ShaderMaterial({
@@ -158,13 +178,18 @@ export function SkyTransition() {
   }), [])
   useEffect(() => () => material.dispose(), [material])
 
+  useLayoutEffect(() => {
+    const onSky = (event: Event) => { if ((event as CustomEvent<{ full?: boolean } | null>).detail?.full) firstSkyIn = true }
+    window.addEventListener('oasis:sky-preview', onSky)
+    return () => window.removeEventListener('oasis:sky-preview', onSky)
+  }, [])
+
   // Notice the background changing (one comparison a frame).
   useFrame(() => {
-    const bg = scene.background as THREE.Texture | THREE.Color | null
-    if (last.current === undefined) { last.current = bg; return }
-    if (bg === last.current) return
-    const previous = last.current
-    last.current = bg
+    watch.current ??= watchSky()
+    const change = watch.current(scene.background as Sky, firstSkyIn)
+    if (!change) return
+    const { previous } = change
     // The sky change's sound (the shipped 'sky-change' pick), also when its visual is off.
     playSoundMoment('sky-change')
     if (style === 'off') return

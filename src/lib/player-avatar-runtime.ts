@@ -81,6 +81,14 @@ export function setPlayerAvatarPose(pose: PlayerAvatarPose | null): void {
     : null
 }
 
+/** Only where the avatar stands, into `out`: for what runs every frame for every body (no copy is made). False: no avatar. */
+export function readPlayerAvatarPosition(out: { set(x: number, y: number, z: number): unknown }): boolean {
+  const at = latestPlayerAvatarPose?.position
+  if (!at) return false
+  out.set(at[0], at[1], at[2])
+  return true
+}
+
 export function getPlayerAvatarPose(): PlayerAvatarPlacement | null {
   if (!latestPlayerAvatarPose) return null
   return {
@@ -204,7 +212,22 @@ export function markPlayerWorldPlayable(worldId: string): void {
   if (initialArrival.playableFor !== worldId || initialArrival.placedFor !== null) initialArrival.closed = true
 }
 
-export function requestPlayerAvatarWorldSpawn(worldId: string, pose: PlayerAvatarPose): void {
+/**
+ * Where a trip through a gate puts the player in a world. The world's own spawn is meant to come before it, but on a slow
+ * line it comes later (the trip waits 1.8 s for the world): it used to win then, and the roll out of the gate began there,
+ * facing another way (27 Dec, a world 2.5 s late). A late spawn of the same world now lands them at the gate's place.
+ */
+let gateArrival: { worldId: string; pose: PlayerAvatarPose } | null = null
+export function requestPlayerAvatarGateArrival(worldId: string, pose: PlayerAvatarPose): void {
+  requestPlayerAvatarTeleport(pose)
+  gateArrival = { worldId, pose }
+}
+/** The trip is over and its world stands: from now on that world's spawn is a new arrival. */
+export function endPlayerAvatarGateArrival(): void { gateArrival = null }
+
+export function requestPlayerAvatarWorldSpawn(worldId: string, spawn: PlayerAvatarPose): void {
+  const pose = gateArrival?.worldId === worldId ? gateArrival.pose : spawn
+  gateArrival = null
   const keepHeldMovement = !initialArrival.closed
     && (initialArrival.placedFor === null || initialArrival.placedFor === worldId)
     && (initialArrival.playableFor === null || initialArrival.playableFor === worldId)
@@ -214,6 +237,7 @@ export function requestPlayerAvatarWorldSpawn(worldId: string, pose: PlayerAvata
 }
 
 export function requestPlayerAvatarTeleport(pose: PlayerAvatarPose): void {
+  gateArrival = null
   initialArrival.closed = true
   publishPlayerAvatarTeleport(pose, false)
 }

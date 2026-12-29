@@ -116,6 +116,40 @@ export interface PartialCraftResult {
   objects: CraftedPrimitive[]
 }
 
+// Claude Code may split a single scene across several fenced blocks.
+function craftSource(raw: string): string {
+  const fencePattern = /```(?:json)?\s*\n?([\s\S]*?)\n?```/g
+  let fenceMatch: RegExpExecArray | null
+  let stripped = ''
+  while ((fenceMatch = fencePattern.exec(raw)) !== null) stripped += fenceMatch[1]
+  return stripped || raw
+}
+
+/** Call once at EOF. A provider can close normally after delivering only part of the outer object. */
+export function isCompleteCraftResponse(raw: string): boolean {
+  const source = craftSource(raw)
+  const field = /"objects"\s*:\s*\[/.exec(source)
+  if (!field || source.lastIndexOf('{', field.index) < 0) return false
+
+  // The piece extractor skips malformed values. Even in those values, quoted
+  // brackets are text. Count the real closes of the array and the scene at EOF.
+  const expected = ['}', ']']
+  let quoted = false
+  for (let i = field.index + field[0].length; i < source.length; i++) {
+    const ch = source[i]
+    if (quoted && ch === '\\') { i++; continue }
+    if (ch === '"') { quoted = !quoted; continue }
+    if (quoted) continue
+    if (ch === '{') expected.push('}')
+    else if (ch === '[') expected.push(']')
+    else if (ch === '}' || ch === ']') {
+      if (expected.pop() !== ch) return false
+      if (!expected.length) return extractPartialCraftData(raw).objects.length > 0
+    }
+  }
+  return false
+}
+
 /**
  * Extract scene name and all COMPLETE objects from a partial JSON stream.
  *
@@ -129,16 +163,7 @@ export interface PartialCraftResult {
  * 4. Validates each complete object and returns all valid ones
  */
 export function extractPartialCraftData(rawAccumulated: string): PartialCraftResult {
-  // Strip ALL markdown code fences — Claude Code models may wrap JSON in ```json ... ```
-  // Uses global regex to handle multiple fence blocks (concatenates their contents)
-  let accumulated = rawAccumulated
-  const fencePattern = /```(?:json)?\s*\n?([\s\S]*?)\n?```/g
-  let fenceMatch: RegExpExecArray | null
-  let stripped = ''
-  while ((fenceMatch = fencePattern.exec(accumulated)) !== null) {
-    stripped += fenceMatch[1]
-  }
-  if (stripped) accumulated = stripped
+  const accumulated = craftSource(rawAccumulated)
 
   // Extract name — appears before objects array
   const nameMatch = accumulated.match(/"name"\s*:\s*"([^"]*)"/)

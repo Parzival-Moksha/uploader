@@ -9,7 +9,8 @@
 
 import { useEffect, useState } from 'react'
 
-import { getLatestPlayers, onPlayerHit, onRespawn } from '@/lib/pvp-bridge'
+import { getLatestPlayers, getPvpEnabled, onPlayerHit, onRespawn } from '@/lib/pvp-bridge'
+import { noteIceHit } from '@/lib/forge/ice-chill'
 import { clearRoomDown, showRoomHit } from '@/lib/village/village-combat'
 import { VillageGore } from '@/components/village/VillageGore'
 
@@ -18,6 +19,8 @@ export function PartyCombatLayer() {
 
   useEffect(() => {
     const offHit = onPlayerHit(event => {
+      // Only a hit the room already decided, and only an ice bolt. Fighting off never gets here.
+      if (event.weapon === 'ice-bolt') noteIceHit(event.victimId, Date.now(), getPvpEnabled())
       const feet = getLatestPlayers().find(player => player.sessionId === event.victimId)?.position
       showRoomHit(`pvp:${event.victimId}`, {
         amount: event.damage,

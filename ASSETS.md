@@ -71,6 +71,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 
 | Folder | Files | Source | Licence |
 |---|---|---|---|
+| `public/academy-door.html` | 1 | the Oasis | Academy preview frame, MIT with the code |
 | `public/animations/ual/` | 4 | Quaternius, Universal Animation Library (Standard and Pro; both CC0 1.0 per their License.txt) | CC0 1.0 |
 | `public/audio/ambience/` | 2 | Adam Clark, "Nightingale song May 2012" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis. Details in manifest.json beside the file | CC0 1.0 (the edits too) |
 | `public/audio/kenney` | 474 | Kenney (kenney.nl) | CC0 1.0 |
@@ -79,6 +80,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/conjured/anorak-solstice-observatory.glb` | 1 | the Oasis | The owner's own (built in the Oasis by Gemini 4 Neon writing the code, for his 3D world benchmark); MIT with the code |
 | `public/conjured/debugger-amethyst-choir-2.glb` | 1 | the Oasis | The owner's own (built in the Oasis by Claude Opus 5.5 writing the code, for his 3D world benchmark); MIT with the code |
 | `public/conjured/demo-mosslight.glb` | 1 | the Oasis | The owner's own (built in the Oasis by GPT-6.3 Astra writing the code, for his 3D world benchmark; the light build); MIT with the code |
+| `public/conjured/demo-plaza-` | 7 | the Oasis | Made by us: built from code (scripts/collab-plaza/, no outside files); MIT with the code |
 | `public/conjured/demo-sea-above.glb` | 1 | the Oasis | The owner's own (built in the Oasis by GPT-6.3 Astra writing the code, for his 3D world benchmark; the light build); MIT with the code |
 | `public/crafted-starter/` | 29 | the Oasis | Made by us: the owner's own Text to 3D crafts (primitive shapes written by language models on his own keys and plans), their pictures rendered by the Oasis itself; MIT with the code |
 | `public/crafted-thumbs/` | 6 | the Oasis | Made for the Oasis (pictures it took of the owner's own crafted scenes, named by the worlds that ship them); MIT with the code |
@@ -89,10 +91,10 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/fonts/helvetiker_` | 2 | Magenta Ltd, MgOpen Moderna as "helvetiker" (three.js typeface files) | MgOpen licence (free to use, copy and distribute) |
 | `public/fonts/inter-` | 1 | Rasmus Andersson, Inter | SIL Open Font License 1.1 |
 | `public/fonts/ui/` | 23 | Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono (their project authors) | SIL Open Font License 1.1 (OFL.txt beside the files) |
-| `public/ground/` | 37 | Poly Haven (polyhaven.com) | CC0 1.0 |
+| `public/ground/` | 38 | Poly Haven (polyhaven.com) | CC0 1.0 |
 | `public/ground/sbs1/` | 125 | Screaming Brain Studios, Tiny Texture Pack | CC0 1.0 |
 | `public/ground/sbs2/` | 160 | Screaming Brain Studios, Tiny Texture Pack 2 | CC0 1.0 |
-| `public/hdri/` | 29 | Poly Haven (polyhaven.com) and ambientCG night skies | CC0 1.0 |
+| `public/hdri/` | 39 | Poly Haven (polyhaven.com) and ambientCG night skies | CC0 1.0 |
 | `public/icons/` | 6 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/lipsync/wlipsync/` | 4 | mrxz, wLipSync (browser runtime and starter profile) | MIT |
 | `public/media-library/audio/nightingale-evening.mp3` | 1 | Adam Clark, "Nightingale song May 2012" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis | CC0 1.0 (the edits too) |
@@ -144,7 +146,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/studio-pack/thumbnails-demo/4_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/thumbnails-demo/5_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/vfx-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (the Daily Pill of 29 Nov 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
-| `public/thumbs/` | 2099 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
+| `public/thumbs/` | 2100 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
 | `public/ui/` | 243 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/ui/keys-open/` | 32 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
 | `public/vendor/draco/` | 5 | Google Draco glTF decoder (unmodified, from three.js 0.162.0; its licence beside it) | Apache-2.0 |

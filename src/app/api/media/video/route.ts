@@ -13,6 +13,10 @@ const TEXT_TO_VIDEO = 'https://queue.fal.run/fal-ai/ltx-2.3/text-to-video'
 const IMG_TO_VIDEO = 'https://queue.fal.run/fal-ai/ltx-2.3/image-to-video'
 const IMG_TO_VIDEO_FAST = 'https://queue.fal.run/fal-ai/ltx-2.3/image-to-video/fast'
 
+// The only addresses the key goes to, and the shape of a job's id (fal.ai gives UUIDs).
+const ENDPOINTS = new Set([TEXT_TO_VIDEO, IMG_TO_VIDEO, IMG_TO_VIDEO_FAST])
+const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/
+
 const VIDEO_DIR = path.join(process.cwd(), 'public', 'generated-videos')
 const MAX_FILES = 50
 
@@ -133,6 +137,9 @@ export async function GET(request: NextRequest) {
   const endpoint = request.nextUrl.searchParams.get('endpoint') || TEXT_TO_VIDEO
   if (!requestId) {
     return NextResponse.json({ error: 'requestId param required' }, { status: 400 })
+  }
+  if (!ENDPOINTS.has(endpoint) || !JOB_ID.test(requestId)) {
+    return NextResponse.json({ error: 'Unknown video job' }, { status: 400 })
   }
 
   const apiKey = process.env.FAL_KEY

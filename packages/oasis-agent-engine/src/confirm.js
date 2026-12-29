@@ -21,7 +21,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomInt } from 'node:crypto';
 
 export const CODE_TTL_MS = 10 * 60_000;
-export const NOTICE_GROUP_MS = 60_000;
+export const NOTICE_GROUP_MS = Number(process.env.OASIS_NOTICE_GROUP_MS) || 60_000; // the name is for tests: nobody waits a minute there
 /** A request on his page he never answered leaves after this long. */
 export const ASK_TTL_MS = 7 * 24 * 3600_000;
 
@@ -30,7 +30,9 @@ export const ASK_TTL_MS = 7 * 24 * 3600_000;
 // The other runtimes' own ids too: Gemini's accept-edits, Hermes's accept_edits and dont_ask ("Asks nothing"), Codex's.
 const RANK = { plan: 0, 'read-only': 1, default: 1, dontAsk: 1, acceptEdits: 2, 'accept-edits': 2, accept_edits: 2, agent: 2.5, auto: 2.5, bypassPermissions: 3, dont_ask: 3, 'agent-full-access': 3 };
 // Claude's dontAsk refuses what it would ask about; Hermes takes the same name as its own "Asks nothing".
-const rank = (mode, runtime) => RANK[runtime === 'hermes' && mode === 'dontAsk' ? 'dont_ask' : mode];
+// So do OpenCode and Pi, and Grok asks nothing in its "auto" too (move-mode.js landsIn).
+const FREE = { hermes: ['dontAsk'], opencode: ['dontAsk'], pi: ['dontAsk'], grok: ['dontAsk', 'auto'] };
+const rank = (mode, runtime) => (FREE[runtime]?.includes(mode) ? RANK.dont_ask : RANK[mode]);
 /** Does this mode ask for nothing at all? The confirmation says so in those words. */
 export const asksNothing = (mode, runtime) => rank(mode, runtime) === 3;
 /**

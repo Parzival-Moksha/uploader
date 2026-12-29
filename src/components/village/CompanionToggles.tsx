@@ -58,7 +58,7 @@ export function FollowToggle({ agent }: { agent: Pick<EngineAgentState, 'id' | '
     : view === 'council'
       ? "Follow me is on; it stands in the Council's circle until the Council ends, then it follows you again."
       : on
-        ? 'Follow me on: this agent walks beside you (it comes along when you are more than 7 m away and steps aside when you get close). Click to send it back to its desk (it goes once this panel is closed).'
+        ? 'Follow me on: this agent walks beside you (it stays put while you stand or take a few steps, and comes along when you walk off). Click to send it back to its desk (it goes once this panel is closed).'
         : 'Follow me off: it stays at its desk. Click to have this agent walk beside you.'
   const held = view === 'parked' || view === 'council'
   return (

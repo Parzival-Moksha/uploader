@@ -2,6 +2,8 @@
 // tree per file, transformed for each placement. Keep the lower box for
 // unsupported models, failed workers and the explicit compatibility switch.
 import * as THREE from 'three'
+import { craftedGeometrySettled } from './ground-guard'
+import { CameraPlacements, cameraWrapperRevision, RoomWalls } from './room-camera'
 import { WalkSurfaces } from './model-surfaces'
 import { walkModel, walkRevision } from './walk-model'
 import { SolidIndex, craftedSolids, type Solid } from './solids'
@@ -121,44 +123,118 @@ export function shouldRebuild(prev: RebuildState | null, structure: string, tran
 /** Each model's box, kept while its group and its transform entry are the same objects. */
 const perModel = new WeakMap<THREE.Object3D, { t: TransformLike | undefined; meshes: string; solid: Solid | null }>()
 
-function useWalkModels() {
+function walkModelsOn() {
   try { return typeof window === 'undefined' || window.localStorage?.getItem('oasis-model-solids') !== 'boxes' }
   catch { return true }
 }
 
-let state: (RebuildState & { craftedKey: string; crafted: Solid[]; index: SolidIndex }) | null = null
+interface WorldIndex extends RebuildState {
+  craftedKey: string
+  crafted: { id: string; solids: Solid[] }[]
+  authoredWalls: RoomWalls
+  rendered: Set<string>
+  hidden: Set<string>
+  walls: RoomWalls
+  viewTransforms: WorldSolidsInput['transforms']
+  viewKey: string
+  placements: CameraPlacements
+  index: SolidIndex
+}
+// A player inside a newly arrived piece temporarily has a different grid from the rest of the world.
+export interface WorldSolidCache { current: WorldIndex | null }
+const shared: WorldSolidCache = { current: null }
+
+// Match SelectableWrapper's local position, Euler angles and scale. On
+// rebuild the gizmo can already be mid-drag or back at its starting point.
+function matchesAuthored(o: THREE.Object3D, scene: WorldSolidsInput['craftedScenes'][number], t?: TransformLike) {
+  const [x, y, z] = t?.position ?? scene.position
+  const [rx, ry, rz] = t?.rotation ?? [0, 0, 0]
+  const s = t?.scale ?? 1
+  return o.position.x === x && o.position.y === y && o.position.z === z &&
+    o.rotation.x === rx && o.rotation.y === ry && o.rotation.z === rz &&
+    (typeof s === 'number' ? o.scale.x === s && o.scale.y === s && o.scale.z === s
+      : o.scale.x === s[0] && o.scale.y === s[1] && o.scale.z === s[2])
+}
 
 /** The world's solids now: crafted pieces plus placed models, rebuilt as shouldRebuild says. */
-export function worldSolidIndex(input: WorldSolidsInput, now = Date.now()): SolidIndex {
+export function worldSolidIndex(input: WorldSolidsInput, now = Date.now(), cache = shared): SolidIndex {
+  const state = cache.current
   const { world, craftedScenes, placedCatalogAssets, worldConjuredAssetIds, transforms, version } = input
   const models = new Set<string>(worldConjuredAssetIds)
   // Explicit solidity keeps a fallback footprint even for glass or a moving rig.
   const explicit = new Set(placedCatalogAssets.filter(p => p.solid === true).map(p => p.id))
   for (const p of placedCatalogAssets) if (isModelPlacement(p)) models.add(p.id)
   const own = [...craftedScenes.map(s => transforms[s.id]), ...[...models].map(id => transforms[id])].filter((t): t is TransformLike => !!t)
-  const exact = useWalkModels()
+  const exact = walkModelsOn()
   const groundless = input.groundPresetId === 'none'
-  const structure = `${world}|${input.scene.uuid}|${groundless}|${exact ? walkRevision() : 'box'}|${version(craftedScenes as object, placedCatalogAssets as object, worldConjuredAssetIds as object)}`
+  const structure = `${world}|${input.scene.uuid}|${cameraWrapperRevision(input.scene)}|${groundless}|${exact ? walkRevision() : 'box'}|${version(craftedScenes as object, placedCatalogAssets as object, worldConjuredAssetIds as object)}`
   const transformKey = own.length ? version(...own) : ''
   const expired = state?.index.loading && now - state.since >= PENDING_GIVE_UP_MS
-  if (state && !expired && !shouldRebuild(state, structure, transformKey, now)) return state.index
+  if (state && !expired && !shouldRebuild(state, structure, transformKey, now)) {
+    // Movement deliberately throttles drag rebuilds. Refresh just the moved
+    // camera blockers now so even the first frame uses their new transforms.
+    if (state.viewKey !== transformKey) {
+      for (const s of craftedScenes) {
+        if (state.rendered.has(s.id) || state.viewTransforms[s.id] === transforms[s.id]) continue
+        state.walls.remove(s.id)
+        craftedSolids([s], transforms, state.walls)
+      }
+      state.viewKey = transformKey
+      state.viewTransforms = transforms
+    }
+    if (state.placements.refresh(now)) return state.index
+  }
   const craftedOwn = craftedScenes.map(s => transforms[s.id]).filter((t): t is TransformLike => !!t)
   const craftedKey = `${world}|${version(craftedScenes as object, ...craftedOwn)}`
-  const crafted = state?.craftedKey === craftedKey ? state.crafted : craftedSolids(craftedScenes, transforms)
-  const solids = crafted.slice()
+  const cached = state?.craftedKey === craftedKey ? state : null
+  const authoredWalls = cached?.authoredWalls ?? new RoomWalls()
+  // Keep the authored shapes for Show. Visibility belongs to the mounted
+  // wrapper and can change without a new scene list or transform.
+  const crafted = cached?.crafted ?? craftedScenes.map(room => ({
+    id: room.id, solids: craftedSolids([room], transforms, authoredWalls),
+  }))
+  const walls = authoredWalls.forView()
+  const rendered = new Set<string>()
+  const hidden = new Set<string>()
+  const modelBoxes: Solid[] = []
   let pending = false
+  const placements = new CameraPlacements(walls.moving)
   let surfaces: WalkSurfaces | undefined
-  if (models.size) {
+  if (models.size || craftedScenes.length) {
+    const rooms = new Map(craftedScenes.map(s => [s.id, s]))
     input.scene.traverse(o => {
       const id = o.userData?.oasisObjectId as string | undefined
-      if (!id || !models.has(id)) return
+      if (!id) return
+      const room = rooms.get(id)
+      if (room) {
+        rendered.add(id)
+        if (!o.visible) hidden.add(id)
+        const sync = () => {
+          walls.remove(id)
+          if (!o.visible) return
+          craftedSolids([room], { [id]: { position: o.position.toArray(),
+            rotation: [o.rotation.x, o.rotation.y, o.rotation.z], scale: o.scale.toArray() } }, walls)
+        }
+        if (!o.visible || !matchesAuthored(o, room, transforms[id])) sync()
+        placements.watch(o, sync)
+        return
+      }
+      if (!models.has(id)) return
       models.delete(id)
-      if (!o.visible) return // hidden (a Studio picture under a result, a gated object): not there to bump into
+      if (!o.visible) {
+        placements.watch(o, () => {}) // recheck on Show
+        return
+      }
       const model = exact && walkModel(o)
       if (model) {
         if (model.pending) { pending = true; return }
         if (model.tree) {
-          (surfaces ??= new WalkSurfaces()).add(model.tree, model.matrix)
+          surfaces ??= new WalkSurfaces()
+          surfaces.add(model.tree, model.matrix, id)
+          placements.watch(o, () => {
+            model.instance.updateWorldMatrix(true, false)
+            surfaces?.moveCameraModel(id, model.matrix)
+          })
           return
         }
         // A registered model with no static surfaces intentionally passes
@@ -172,7 +248,7 @@ export function worldSolidIndex(input: WorldSolidsInput, now = Date.now()): Soli
       const s: Solid | null | undefined = fresh ? kept!.solid : modelSolid(o, found)
       if (s !== undefined && !fresh) perModel.set(o, { t: transforms[id], meshes, solid: s })
       if (s === undefined) pending = true
-      else if (s) solids.push(s)
+      else if (s) modelBoxes.push(s)
     })
     if (models.size) pending = true // placed, not in the scene yet
   }
@@ -180,7 +256,25 @@ export function worldSolidIndex(input: WorldSolidsInput, now = Date.now()): Soli
   const again = !!state && state.structure === structure && state.pending
   const tries = again && pending ? state!.tries + 1 : 0
   const since = again ? state!.since : now
-  const hasAuthoredFloors = pending || Boolean(surfaces) || solids.some(s => !s.blockingOnly)
-  state = { structure, transforms: transformKey, at: now, pending, tries, since, craftedKey, crafted, index: new SolidIndex(solids, surfaces, groundless, pending && now - since < PENDING_GIVE_UP_MS, hasAuthoredFloors) }
-  return state.index
+  // Hide/Show changes neither the authored list nor the transform key. Drop
+  // both cached step and height answers, even on an unrelated rebuild.
+  const previous = state?.hidden
+  if ((previous?.size ?? 0) !== hidden.size || (previous && [...hidden].some(id => !previous.has(id)))) {
+    craftedGeometrySettled()
+  }
+  // Include unmounted rooms until their wrappers arrive, preserving spawn
+  // support. Keep the existing collision order, crafted pieces before models.
+  const solids: Solid[] = []
+  for (const room of crafted) {
+    if (hidden.has(room.id)) continue
+    for (const piece of room.solids) solids.push(piece)
+  }
+  for (const box of modelBoxes) solids.push(box)
+  // Hiding the last authored pad does not turn a void into the starter grid.
+  const hasAuthoredFloors = pending || Boolean(surfaces) || modelBoxes.some(s => !s.blockingOnly)
+    || crafted.some(room => room.solids.some(s => !s.blockingOnly))
+  const index = new SolidIndex(solids, surfaces, groundless, pending && now - since < PENDING_GIVE_UP_MS, hasAuthoredFloors, walls)
+  cache.current = { structure, transforms: transformKey, at: now, pending, tries, since, craftedKey, crafted, walls, index,
+    authoredWalls, rendered, hidden, placements, viewTransforms: transforms, viewKey: transformKey }
+  return index
 }

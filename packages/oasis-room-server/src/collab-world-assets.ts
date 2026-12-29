@@ -265,7 +265,7 @@ export class CollabWorldAssetStore {
   private readonly deletingWorlds = new Set<string>()
   private activeDownloadsGlobal = 0
   private stopped = false
-  private sweepTimer: ReturnType<typeof setInterval> | null = null
+  private readonly sweepTimer: ReturnType<typeof setInterval>
 
   constructor(options: WorldAssetStoreOptions) {
     this.store = options.store
@@ -321,6 +321,12 @@ export class CollabWorldAssetStore {
       this.sweepStaleDrafts()
     }, 10_000)
     this.sweepTimer.unref?.()
+    this.store.closeSignal.addEventListener('abort', this.beginShutdown, { once: true })
+  }
+
+  private readonly beginShutdown = () => {
+    this.stopped = true
+    clearInterval(this.sweepTimer)
   }
 
   /**
@@ -966,8 +972,8 @@ export class CollabWorldAssetStore {
    * 3. Only THEN release reservations, delete temp files, and clear grants (exception-safe).
    */
   async stop(): Promise<void> {
-    this.stopped = true
-    if (this.sweepTimer) { clearInterval(this.sweepTimer); this.sweepTimer = null }
+    this.store.closeSignal.removeEventListener('abort', this.beginShutdown)
+    this.beginShutdown()
     const uploads = [...this.activeUploads.values()]
     for (const upload of uploads) upload.abort.abort()
     const downloads = [...this.activeDownloads]

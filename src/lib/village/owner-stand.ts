@@ -9,6 +9,8 @@ export interface OwnerStand {
   z: number
   forwardX: number
   forwardZ: number
+  gaze?: string | null
+  pointed?: string | null
 }
 
 /**
@@ -24,6 +26,17 @@ export function ownerStand(tracked: OwnerStand | null, avatar: OwnerStand | null
   return tracked ?? avatar
 }
 
+let walks = false
+
+/** He is trying to walk right now, by keys, touch or stick, also when a body or a wall stops him. */
+export function setOwnerWalks(on: boolean): void {
+  walks = on
+}
+
+export function ownerWalks(): boolean {
+  return walks
+}
+
 let tracked: OwnerStand | null = null
 const slot: OwnerStand = { x: 0, z: 0, forwardX: 0, forwardZ: 1 }
 
@@ -36,6 +49,8 @@ export function setTrackedOwnerStand(stand: OwnerStand | null): void {
   slot.z = stand.z
   slot.forwardX = stand.forwardX
   slot.forwardZ = stand.forwardZ
+  slot.gaze = stand.gaze
+  slot.pointed = stand.pointed
   tracked = slot
 }
 

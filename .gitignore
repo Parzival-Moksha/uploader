@@ -8,13 +8,16 @@ data/*.local.json
 data/*.local.jsonl
 data/characters/
 data/questions/
+data/agent-engine.threads/
+data/agent-engine.pi-sessions/
 prisma/data/
-# what you conjure stays yours; only the four benchmark worlds' models are part of the package
+# what you conjure stays yours; only the four benchmark worlds' and the plaza's models are part of the package
 public/conjured/*
 !public/conjured/anorak-solstice-observatory.glb
 !public/conjured/debugger-amethyst-choir-2.glb
 !public/conjured/demo-sea-above.glb
 !public/conjured/demo-mosslight.glb
+!public/conjured/demo-plaza-*.glb
 public/generated-images/
 public/generated-videos/
 public/generated-voices/

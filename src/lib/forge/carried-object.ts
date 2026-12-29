@@ -6,6 +6,7 @@
 
 import type { CraftedPrimitive, CraftedScene } from '../conjure/types'
 import { validatePrimitive } from '../craft-stream'
+import { clampText3DInput } from './text-3d-object'
 
 export const CARRY_STORAGE_KEY = 'oasis-carried-object'
 /** Things wider than this (metres, any side, after their scale) are part of the world, not something to carry. */
@@ -155,6 +156,92 @@ export function sanitizeCarried(raw: unknown): CarriedObject | null {
     fromWorldId: text(o.fromWorldId, 200, ''),
     ...(carryPending(o.pending) ? { pending: carryPending(o.pending) } : {}),
   }
+}
+
+/** A gift may take this much storage at most (a long colour string passes the craft validator). */
+export const GIFT_MAX_CHARS = 120_000
+/** Letters in a whole gift (each is about 1300 triangles), and particles. */
+export const GIFT_MAX_LETTERS = 200
+export const GIFT_MAX_PARTICLES = 500
+const GIFT_ID_PREFIX = 'crafted-gift-'
+const giftId = (patternId: string) => (GIFT_ID_PREFIX + patternId).slice(0, 120)
+
+/** A gift is a copy, so it may be let go for good; a thing set down and picked up again is his own and never is. */
+export const isGift = (held: CarriedObject): boolean => held.scene.id.startsWith(GIFT_ID_PREFIX)
+
+const drawnText = (o: CraftedPrimitive) => (o.type === 'text' ? clampText3DInput(o.text || '').trim() || '?' : '')
+
+/** The id a set-down copy gets. One that began as a gift keeps a mark, so it stays quiet each time it is put down again. */
+const SET_DOWN_GIFT_PREFIX = 'crafted-carried-gift-'
+export const beganAsGift = (held: CarriedObject): boolean => isGift(held) || held.scene.id.startsWith(SET_DOWN_GIFT_PREFIX)
+export const setDownId = (held: CarriedObject): string =>
+  `${beganAsGift(held) ? SET_DOWN_GIFT_PREFIX : 'crafted-carried-'}${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+
+/**
+ * How far a piece reaches from its position as it is drawn (Hacker, 27 Dec: carriedSceneSize reads only `scale`, so one
+ * text of 240 letters passed as 1 m and stood 3.4 km wide). Letters by the font's widest one and its line height,
+ * sparks by how far they fly, movement by how far it goes.
+ */
+function drawnReach(o: CraftedPrimitive): number {
+  const lines = drawnText(o).split('\n')
+  const side = o.type === 'text' ? (o.fontSize ?? 1) * Math.max(1.36 * Math.max(...lines.map(line => line.length)), 1.6 * lines.length) : 1
+  let reach = Math.max(...o.scale.map(Math.abs)) * (o.type === 'particle_emitter' ? 3.3 : side / 2)
+  const amplitude = o.animation?.amplitude ?? 0.5
+  if (o.animation?.type === 'pulse') reach *= 1 + amplitude * 0.3
+  if (o.animation?.type === 'orbit' || o.animation?.type === 'bob') reach += amplitude
+  return reach
+}
+
+/** Largest side of a scene as drawn, in its own space. */
+export function drawnSceneSize(objects: CraftedPrimitive[]): number {
+  const side = (axis: 0 | 1 | 2) => Math.max(...objects.map(o => o.position[axis] + drawnReach(o))) - Math.min(...objects.map(o => o.position[axis] - drawnReach(o)))
+  return objects.length ? Math.max(side(0), side(1), side(2)) : 0
+}
+
+/**
+ * The id a thing from a world is held under: its own, but never one that reads as a gift (a world file could bring one),
+ * or holding the key would let go of the only copy. Only giftFromPattern makes a gift.
+ */
+export const pickedUpId = (id: string): string => (id.startsWith(GIFT_ID_PREFIX) ? `crafted-carried-${id.slice(GIFT_ID_PREFIX.length)}` : id)
+
+/** True when what is held is this world's gift with that pattern, so a second press changes nothing. */
+export function isGiftOf(held: CarriedObject | null, patternId: string, worldId: string): boolean {
+  return Boolean(held && !held.pending && held.scene.id === giftId(patternId) && held.fromWorldId === worldId)
+}
+
+/**
+ * A copy of a crafted thing for a gift button. Whoever made the world made the thing, so it passes the same check as
+ * stored things (pieces, size, numbers), the size again as it is drawn, and caps on its length, letters and particles;
+ * its maker's prompt stays behind: set down, an agent there would read it. Null when it is no gift to carry.
+ */
+export function giftFromPattern(
+  pattern: CraftedScene,
+  transform: { rotation?: unknown; scale?: unknown } | undefined,
+  worldId: string,
+  yaw: number,
+): CarriedObject | null {
+  const name = (typeof pattern.name === 'string' ? pattern.name : '').replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, 60).trim()
+  const gift = sanitizeCarried({
+    scene: { ...pattern, id: giftId(pattern.id), name: name || 'gift', prompt: '' },
+    rotation: transform?.rotation ?? [0, 0, 0],
+    scale: transform?.scale ?? 1,
+    pickupYaw: yaw,
+    fromWorldId: worldId,
+  })
+  if (!gift || JSON.stringify(gift).length > GIFT_MAX_CHARS) return null
+  const objects = gift.scene.objects
+  // The craft validator takes any text after a #: in a gift a colour is a colour.
+  if (objects.some(o => [o.color, o.emissive, o.color2, o.color3].some(c => c !== undefined && !/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c)))) return null
+  if (drawnSceneSize(objects) * scaleFactor(gift.scale) > CARRY_MAX_SIZE) return null
+  if (objects.reduce((n, o) => n + drawnText(o).length, 0) > GIFT_MAX_LETTERS) return null
+  if (objects.reduce((n, o) => n + (o.type === 'particle_emitter' ? o.particleCount ?? 80 : 0), 0) > GIFT_MAX_PARTICLES) return null
+  return gift
+}
+
+/** "a sprout coin", "an anchor"; a name that brings its own article keeps it. */
+export function withArticle(name: string): string {
+  if (/^(an?|the|my|your|our|some|\d+)\s/i.test(name)) return name
+  return (/^[aeiou]/i.test(name) ? 'an ' : 'a ') + name
 }
 
 /** Storage as the carry code sees it; injectable for tests. */

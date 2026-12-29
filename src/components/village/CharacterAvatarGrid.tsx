@@ -9,6 +9,25 @@ import { KitButton, KitCard } from '../ui-kit'
 import { avatarUrlOf, isSameAvatarUrl, useAvatarList, type AvatarEntry, type AvatarListStatus } from '../forge/AvatarGallery'
 
 const TILE_MIN_PX = 104
+const COMPACT_LIMIT = 6
+
+/**
+ * Curated quick-pick bodies for phones (Anorakdev, 28 Dec): six distinct, short-named characters
+ * that make a family laugh instead of look-alike VIPE heroes. Falls back cleanly to catalog order
+ * if any file is absent.
+ */
+export const PHONE_QUICK_AVATAR_FILES = [
+  'Mushy.vrm',
+  'CoolAlien.vrm',
+  'Witch.vrm',
+  'LilShark.vrm',
+  'CoolCow.vrm',
+  'Froggy.vrm',
+  'Cookieman.vrm',
+  'CoolCyclops.vrm',
+  'UnicornPerson.vrm',
+  'Dracula.vrm',
+] as const
 
 export interface AvatarGridList { avatars: AvatarEntry[]; thumbUrl: (avatar: AvatarEntry) => string | null; status: AvatarListStatus; retry: () => void }
 
@@ -17,24 +36,55 @@ interface GridProps {
   /** The same function the Avatar Picker calls with the body's address. */
   onSelect: (avatarUrl: string) => void
   onOpenPicker: () => void
+  /** Phone layout: compact 3-column grid (6 quick picks, no nested vertical scroll trap) + button to open all bodies. */
+  compact?: boolean
 }
 
 export function CharacterAvatarGrid(props: GridProps) {
   return <AvatarGridView {...props} list={useAvatarList()} />
 }
 
+/** Pick up to COMPACT_LIMIT fun, distinct avatars for the phone quick-pick grid, keeping the currently worn body in view. */
+export function compactAvatarSlice(avatars: readonly AvatarEntry[], currentAvatarUrl: string | null): AvatarEntry[] {
+  if (avatars.length <= COMPACT_LIMIT) return [...avatars]
+  const byFile = new Map(avatars.map(avatar => [avatar.file.toLowerCase(), avatar]))
+  const picked: AvatarEntry[] = []
+  const seen = new Set<AvatarEntry>()
+  for (const file of PHONE_QUICK_AVATAR_FILES) {
+    const match = byFile.get(file.toLowerCase())
+    if (match && !seen.has(match)) {
+      picked.push(match)
+      seen.add(match)
+      if (picked.length >= COMPACT_LIMIT) break
+    }
+  }
+  for (const avatar of avatars) {
+    if (picked.length >= COMPACT_LIMIT) break
+    if (!seen.has(avatar)) {
+      picked.push(avatar)
+      seen.add(avatar)
+    }
+  }
+  const worn = avatars.find(avatar => isSameAvatarUrl(currentAvatarUrl, avatar))
+  if (!worn || seen.has(worn)) return picked
+  return [worn, ...picked.slice(0, COMPACT_LIMIT - 1)]
+}
+
 /** The grid itself, given its list (so every state can be shown and tested). */
-export function AvatarGridView({ currentAvatarUrl, onSelect, onOpenPicker, list }: GridProps & { list: AvatarGridList }) {
+export function AvatarGridView({ currentAvatarUrl, onSelect, onOpenPicker, compact = false, list }: GridProps & { list: AvatarGridList }) {
   const { avatars, thumbUrl, status, retry } = list
+  const shown = compact ? compactAvatarSlice(avatars, currentAvatarUrl) : avatars
   return (
-    <KitCard className="flex h-full min-h-[320px] flex-col !p-3" data-character-avatar-grid>
+    <KitCard className={`flex flex-col ${compact ? '!p-2.5' : 'h-full min-h-[320px] !p-3'}`} data-character-avatar-grid={compact ? 'compact' : ''}>
       <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
         <div className="text-[12px] font-bold uppercase tracking-[0.12em] opacity-80">Choose your body</div>
-        <KitButton onClick={onOpenPicker} title="The big preview, with animations and voices">Open the picker</KitButton>
+        <KitButton onClick={onOpenPicker} title="The big preview, with animations and voices">
+          {compact && avatars.length > COMPACT_LIMIT ? `All ${avatars.length} bodies` : 'Open the picker'}
+        </KitButton>
       </div>
       <div
-        className="grid min-h-0 flex-1 content-start gap-2 overflow-y-auto pr-1"
-        style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${TILE_MIN_PX}px, 1fr))` }}
+        className={`grid content-start gap-2 ${compact ? 'grid-cols-3' : 'min-h-0 flex-1 overflow-y-auto pr-1'}`}
+        style={compact ? undefined : { gridTemplateColumns: `repeat(auto-fill, minmax(${TILE_MIN_PX}px, 1fr))` }}
       >
         {status === 'loading' && <div className="col-span-full p-4 text-center text-[13px] opacity-70" data-avatar-grid-state="loading">Looking for bodies…</div>}
         {status === 'failed' && (
@@ -43,7 +93,7 @@ export function AvatarGridView({ currentAvatarUrl, onSelect, onOpenPicker, list 
             <KitButton onClick={retry}>Try again</KitButton>
           </div>
         )}
-        {avatars.map(avatar => {
+        {shown.map(avatar => {
           const worn = isSameAvatarUrl(currentAvatarUrl, avatar)
           const thumb = thumbUrl(avatar)
           return (

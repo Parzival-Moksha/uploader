@@ -13,10 +13,13 @@
 // NOT stored in world data — per-user, ephemeral, always present.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import { useRef, useEffect, useState, useContext, useMemo, useSyncExternalStore, type MutableRefObject } from 'react'
-import { geometryVersion, groundHeightAt, groundUnder, guardStep } from '../../lib/forge/ground-guard'
+import { useCallback, useRef, useEffect, useState, useContext, useMemo, useSyncExternalStore, type MutableRefObject } from 'react'
+import { geometryVersion, groundHeightAt, groundUnder, guardStep, openFloorKey } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, MAX_SHIFT, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
 import { sitShiftStep } from '../../lib/village/seat-fit'
+import { setOwnerWalks } from '../../lib/village/owner-stand'
+import { OWN_BODY } from '../../lib/village/clear-view'
+import { ClearView } from '../village/ClearView'
 import { sitFitThisFrame } from '../../lib/village/seat-measure'
 import { clamp } from '../../lib/math'
 import { isWorldTravelActive } from '../../lib/world-travel-exit'
@@ -33,7 +36,9 @@ import { followBodyVisualY } from '../../lib/forge/avatar-visual-y'
 import { STEP, WalkArrival, moveWithSolids, solidsOn } from '../../lib/forge/solids'
 import { avatarFrameFor } from '../../lib/forge/panel-height-hold'
 import { phoneShoulderShift, phoneShoulderWeight } from '../../lib/forge/phone-camera'
+import { followRoomCamera, nearForView, setRoomCutaway } from '../../lib/forge/room-camera'
 import { worldSolidIndex } from '../../lib/forge/world-solids'
+import { CraftWalk } from '../../lib/forge/craft-walk'
 import { effectiveWorldSceneKey, useCollabSession } from '../../lib/collab/collab-session'
 import { bodySolids, withBodySolids } from '../../lib/forge/body-solids'
 import { getVillageAnchors, isTypingTarget } from '../village/village-actions'
@@ -43,38 +48,43 @@ import { isFreeMouseHeld, isFreeMouseTurning } from '../../lib/free-mouse-turn'
 import { angleDelta, easeTurn, offScreen, yawToward } from '../../lib/studio/station-turn'
 import { bodyFacesAim, legsStrafe } from '../../lib/forge/body-facing'
 import { firstPersonBlend, firstPersonBodyHidden, firstPersonCamera, zoomFloor } from '../../lib/camera-modes'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useKeyboardControls } from '@react-three/drei'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
-import { applyVrmIblMaterials } from '../../lib/forge/vrm-ibl-materials'
+import { applyVrmIblBeforeShown, applyVrmIblWhenReady, dropPendingVrmLook, wearsUnlitLook } from '../../lib/forge/vrm-ibl-materials'
+import { picturesInWorker, startPictureWorker } from '../../lib/forge/worker-pictures'
 import { applyLivingFaceFrame } from '../../lib/forge/living-faces'
 import {
   cameraHeightScaleFrom,
   disposeOwnedBodyScene,
   easeAvatarCameraHeight,
   standInGaitPose,
+  fetchBodyFile,
   startPlayerBodyLoad,
 } from '../../lib/forge/player-body-loader'
 import { useInputManager, consumeMouseLookDelta } from '../../lib/input-manager'
 import { AnimationController } from '../../lib/animation-state-machine'
 import { getDefaultPace, PACE_SPEED } from '../../lib/forge/locomotion-set'
-import { PLAYER_IDLE_SPEED, playerGait, SLOW_WALK_MULT, SPRINT_MULT } from '../../lib/forge/move-speeds'
+import { coastGait, locomotionSpeed, PLAYER_IDLE_SPEED, playerGait, SLOW_WALK_MULT, SPRINT_MULT } from '../../lib/forge/move-speeds'
+import { endAllIceChill, endIceChill, fellOutOfChill, iceChillActive } from '../../lib/forge/ice-chill'
+import { IceFeet } from './bolts/ice-bolt/frozen-flame'
 import type { Gait } from '../../lib/forge/stride-speed'
 import { speedStatFrom } from '../../lib/forge/player-speed'
 import { useAudioManager } from '../../lib/audio-manager'
 import { localToWorldXZ } from '../../lib/forge/hips-motion'
 import { startDanceMusic, stopDanceMusic, currentDanceMusic } from '../../lib/dance-music'
 import { freeUalClips } from '../../lib/forge/ual-catalog'
-import { ANIMATION_LIBRARY } from '../../lib/forge/animation-library'
+import { ANIMATION_LIBRARY, loadAnimationClip } from '../../lib/forge/animation-library'
 import { packagedView } from '../../lib/only-what-ships'
 import { getMobileInputSnapshot, takeMobileJumpTap, useMobileControls } from '../../lib/mobile-controls'
 import { getLipSync } from '../../lib/lip-sync'
 import { sprintRef } from '../CameraController'
 import { dashShake, dashViewIntensity } from '../../lib/forge/dash-feedback'
 import { dashLoopSet } from '../../lib/sound-moments'
+import { skyBringsLight } from '../../lib/sky-backgrounds'
 import { SettingsContext } from '../scene-lib'
 import {
   PLAYER_AVATAR_LIPSYNC_ID,
@@ -100,8 +110,8 @@ import {
 } from '../../lib/player-avatar-runtime'
 import { MANA_RECHARGE_ANIMATION_ID, SPELL_CAST_ANIMATION_ID } from '../../lib/spell-casting'
 import { PORTAL_REVEAL_ROLL_EVENT } from '../../lib/portal-transition-settings'
-import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID } from '../../lib/portal-gates'
-import { hasTerrainRelief, sampleTerrainHeightAt, terrainVertexIndex, TERRAIN_GRID_SEGMENTS, TERRAIN_WORLD_SIZE, worldToTerrainCoord } from '../../lib/forge/terrain-brush'
+import { PORTAL_ROLL_M, QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID } from '../../lib/portal-gates'
+import { hasTerrainRelief, sampleTerrainHeightAt, TERRAIN_WORLD_SIZE } from '../../lib/forge/terrain-brush'
 import { useOasisStore } from '../../store/oasisStore'
 import { getCachedJson, loadCachedJson, subscribeCachedJson } from '../../lib/cached-json'
 import { clipSideForStick, moveSideFor, stickWorldMove } from '../../lib/forge/move-side'
@@ -142,7 +152,7 @@ import { cameraMovedAlong, cameraNeverPlaced, landingCameraOrbit } from '../../l
 import { spawnApplies, spawnPose, spawnWorldIdFor } from '../../lib/world-spawn'
 import { takeLeftHome } from '../../lib/collab/left-home'
 import { ArrivalStep, roomPlaces, withRoomBodies, worldRoomSeat } from '../../lib/collab/arrival-spot'
-import { precompileArrivalShaders } from '../../lib/forge/scene-warmup'
+import { precompileArrivalShaders, precompileObject } from '../../lib/forge/scene-warmup'
 import { RESUME_DONE_FLAG, RESUME_KEY, RESUME_PLACED_FLAG, readResume } from '../../lib/reload-resume'
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -200,24 +210,6 @@ const TPS_BASE_SPEED = PACE_SPEED.jog
 // Shift 4x faster, Z 4x slower (Space jumps since 6 Dec): shared with VR, whose left stick click runs at this same Shift speed (move-speeds.ts).
 const TPS_SPRINT_MULT = SPRINT_MULT
 const TPS_WALK_MULT = SLOW_WALK_MULT
-
-/** The camera follows the rendered ground's two triangles in each heightmap cell. */
-function orbitGroundHeight(heights: number[], x: number, z: number): number {
-  const gx = worldToTerrainCoord(x)
-  const gz = worldToTerrainCoord(z)
-  const ix = Math.min(Math.floor(gx), TERRAIN_GRID_SEGMENTS - 1)
-  const iz = Math.min(Math.floor(gz), TERRAIN_GRID_SEGMENTS - 1)
-  const tx = gx - ix
-  const tz = gz - iz
-  const a = heights[terrainVertexIndex(ix, iz)] ?? 0
-  const c = heights[terrainVertexIndex(ix + 1, iz + 1)] ?? 0
-  if (tx >= tz) {
-    const b = heights[terrainVertexIndex(ix + 1, iz)] ?? 0
-    return a + (b - a) * tx + (c - b) * tz
-  }
-  const d = heights[terrainVertexIndex(ix, iz + 1)] ?? 0
-  return a + (c - d) * tx + (d - a) * tz
-}
 
 /** Move a clipped camera toward the orbit pivot along its current viewing line. */
 function pullOrbitCameraAboveGround(
@@ -322,6 +314,7 @@ export function PlayerAvatar({
   // A previewed (view-only) world is never "ready" for saves, but its own spawn still places him once it has loaded.
   const isViewMode = useOasisStore(s => s.isViewMode)
   const viewingWorldId = useOasisStore(s => s.viewingWorldId)
+  useEffect(() => { endAllIceChill() }, [activeWorldId, viewingWorldId])
   const viewingMeta = useOasisStore(s => s.viewingWorldMeta)
   // ─═̷─ Third-person camera logic also runs during transient placement / paint
   // when the base camera was third-person — otherwise CameraController would
@@ -347,6 +340,7 @@ export function PlayerAvatar({
   const bodyRef = useRef<Body>({ y: 0, vy: 0 })
   const groundRef = useRef(0)
   const arrival = useMemo(() => new WalkArrival(), [])
+  const craftWalk = useMemo(() => new CraftWalk(), [])
   const fall = useMemo(() => new FallReturn(), [])
   const returningRef = useRef(false)
   const onlineArrival = useMemo(() => new ArrivalStep(), [])
@@ -354,6 +348,8 @@ export function PlayerAvatar({
   /** The world this page opened in, until it is left. */
   const firstWorldRef = useRef<string | null>(null)
   const lastXZRef = useRef<[number, number] | null>(null)
+  // Has the walker been on the open floor in this world since arriving (ground-guard.ts; the fall return asks too)
+  const openFloorRef = useRef({ world: '', walked: false, raise: 0 })
   const jumpKeyDownRef = useRef(false)
   const jumpingRef = useRef(false)
   const keyTapRef = useRef(false)
@@ -376,6 +372,7 @@ export function PlayerAvatar({
   const _fpFeet = useRef(new THREE.Vector3())
   const _fpPos = useRef(new THREE.Vector3())
   const _fpLook = useRef(new THREE.Vector3())
+  const roomFollow = useRef({ shift: 0, hold: 0, clearance: 0 })
   const frameCameraRef = useRef<THREE.Camera | null>(null)
   const wasThirdPersonActiveRef = useRef(false)
   const wasDashing = useRef(false)
@@ -397,6 +394,8 @@ export function PlayerAvatar({
   const velocityRef = useRef(new THREE.Vector3())
   const facingAngle = useRef(0) // Y rotation avatar faces
   const isMovingRef = useRef(false)
+  /** Keys, touch or stick ask for a step in this frame; isMovingRef stays on while the body coasts after that. */
+  const wantsToMoveRef = useRef(false)
   const terrainHeightsRef = useRef(terrainHeights)
   const defaultSpawnAppliedForWorldRef = useRef<string | null>(null)
   // Pre-allocated temp vectors (avoid per-frame allocation)
@@ -754,6 +753,15 @@ export function PlayerAvatar({
     })
   }, [])
 
+  // Before the body is shown: the look the sky lights, also while that light is still on its way. Shown in its old, unlit
+  // look it stood white in a dusk world for up to 4.6 s (Pirate, 27 Dec). A sky without light leaves the body as it came.
+  const stage = useThree(s => s.scene)
+  const dressForSky = useCallback((body: VRM) => {
+    const light = stage.environment
+    if (!light && !skyBringsLight(useOasisStore.getState().worldSkyBackground)) return
+    if (applyVrmIblBeforeShown(body, light, [], borrowedEnvMapsRef.current)) appliedEnvRef.current = light
+  }, [stage])
+
   // ═══════════════════════════════════════════════════════════════════
   // VRM LOADING — non-suspending async loader with backoff retry
   // Never suspends or throws out of PlayerAvatar: the single movement
@@ -779,6 +787,7 @@ export function PlayerAvatar({
     }
 
     const disposeCandidate = ({ vrm: oldVrm, sourceScene, createdGlbVrm }: { vrm: VRM; sourceScene: THREE.Group; createdGlbVrm: VRM | null }) => {
+      dropPendingVrmLook(oldVrm)
       try {
         if (createdGlbVrm) {
           disposeHumanoidVRM(createdGlbVrm)
@@ -794,7 +803,10 @@ export function PlayerAvatar({
       load: async () => {
         const loader = new GLTFLoader()
         loader.register((parser) => new VRMLoaderPlugin(parser))
-        const gltf = await loader.loadAsync(url)
+        loader.register(picturesInWorker)
+        startPictureWorker() // while the file is on its way, like the clip it will stand in
+        void loadAnimationClip('idle')
+        const gltf = await loader.parseAsync(await fetchBodyFile(url), THREE.LoaderUtils.extractUrlBase(url))
         const nativeVrm = gltf.userData.vrm as VRM | undefined
         const createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, url.split('/').pop())
         const loadedVrm = nativeVrm ?? createdGlbVrm ?? null
@@ -855,8 +867,9 @@ export function PlayerAvatar({
         groundShiftRef.current = 0
         measuredHeightRef.current = measuredHeight
         setAvatarPoseReady(false)
-        setVrm(loadedVrm)
         appliedEnvRef.current = null
+        dressForSky(loadedVrm)
+        setVrm(loadedVrm)
         console.log(`[PlayerAvatar] Loaded: ${url.split('/').pop()}`)
       },
       onError: (err, attempt, nextRetryMs) => {
@@ -875,7 +888,7 @@ export function PlayerAvatar({
       window.removeEventListener('online', handle.retryNow)
       handle.cancel()
     }
-  }, [url])
+  }, [url, dressForSky])
 
   // ═══════════════════════════════════════════════════════════════════
   // ANIMATION CONTROLLER — state machine for idle/walk/run transitions
@@ -884,6 +897,7 @@ export function PlayerAvatar({
   useEffect(() => {
     if (!vrm) return
     const controller = new AnimationController(vrm, {
+      playerStride: true,
       crossfadeDuration: 0.3,
       walkSpeedThreshold: PLAYER_IDLE_SPEED,
       runSpeedThreshold: TPS_BASE_SPEED * 1.4,
@@ -898,6 +912,8 @@ export function PlayerAvatar({
     // Publish the real body's measured height only once it is posed and ready to display
     // (avoiding a camera jump while the stand-in is still on screen).
     const revealBody = () => {
+      // The world's sky became known only while the body got ready.
+      if (!appliedEnvRef.current && wearsUnlitLook(vrm)) dressForSky(vrm)
       setPlayerAvatarHeight(measuredHeightRef.current)
       setAvatarPoseReady(true)
     }
@@ -928,7 +944,7 @@ export function PlayerAvatar({
       requestAnimationFrame(waitForConstructorPreload)
     })
     return () => { controller.dispose(); animControllerRef.current = null }
-  }, [vrm])
+  }, [vrm, dressForSky])
 
   useEffect(() => {
     const onPortalRevealRoll = () => {
@@ -948,7 +964,7 @@ export function PlayerAvatar({
         rollMotionRef.current = {
           startPos: positionRef.current.clone(),
           forward: new THREE.Vector3(Math.sin(facingAngle.current), 0, Math.cos(facingAngle.current)),
-          distance: 3,
+          distance: PORTAL_ROLL_M,
           startMs: performance.now(),
           durationMs,
         }
@@ -1046,6 +1062,7 @@ export function PlayerAvatar({
         : landing ? landing.elevation : PORTAL_ARRIVAL_TPS_CAMERA_ELEVATION
       cameraZoomTarget.current = orbit ? clamp01(orbit.zoom) : DEFAULT_TPS_CAMERA_ZOOM
       cameraZoom.current = cameraZoomTarget.current
+      roomFollow.current.shift = roomFollow.current.hold = roomFollow.current.clearance = 0
       teleportCameraResetPendingRef.current = true
       cameraFocusYRef.current = null // a teleport, near or far, is not a stair: the camera stands at the new place at once
       // Under an open menu the camera stands still, so it would show the old place until the menu closes (Enter in the
@@ -1073,6 +1090,7 @@ export function PlayerAvatar({
 
   useEffect(() => {
     return () => {
+      if (frameCameraRef.current) setRoomCutaway(frameCameraRef.current, 0)
       setPlayerAvatarPose(null)
     }
   }, [])
@@ -1091,7 +1109,12 @@ export function PlayerAvatar({
   // ═══════════════════════════════════════════════════════════════════
 
   useFrame((state, rawDelta) => {
+    wantsToMoveRef.current = false
     frameCameraRef.current = state.camera
+    if (avatarFrame === 'terrain' || state.gl.xr.isPresenting || inputState === 'agent-focus') {
+      roomFollow.current.shift = roomFollow.current.hold = roomFollow.current.clearance = 0
+      setRoomCutaway(state.camera, 0)
+    }
     const keyTap = keyTapRef.current
     keyTapRef.current = false
     if (avatarFrame === 'terrain' || state.gl.xr.isPresenting) jumpingRef.current = false
@@ -1139,10 +1162,7 @@ export function PlayerAvatar({
 
     // ── IBL one-shot — swap MToon/Basic → Standard so IBL works ──
     if (v && state.scene.environment && appliedEnvRef.current !== state.scene.environment) {
-      applyVrmIblMaterials(v, state.scene.environment, {
-        disposeReplaced: true,
-        borrowedEnvMaps: borrowedEnvMapsRef.current,
-      })
+      void applyVrmIblWhenReady(v, state.scene.environment, { borrowedEnvMaps: borrowedEnvMapsRef.current }, precompileObject)
       appliedEnvRef.current = state.scene.environment
     }
 
@@ -1179,13 +1199,17 @@ export function PlayerAvatar({
     // Its soles on the ground that is really under it: the terrain, or a crafted floor (the plaza, a step) within a
     // step of the feet; the body eased up or down so its lowest sole stands there (feet-on-ground.ts).
     // Only run once v.scene is mounted inside `group` (avatarPoseReady) so bone world positions include group's y.
+    const worldState = useOasisStore.getState()
+    const sceneWorldKey = effectiveWorldSceneKey(worldState.activeWorldId, useCollabSession.getState())
+    craftWalk.update(sceneWorldKey, worldState.craftedScenes, worldState.transforms,
+      positionRef.current.x, bodyRef.current.y, positionRef.current.z)
     const soleRest = soleRestRef.current
     if (v && avatarPoseReady && soleRest) {
-      const worldState = useOasisStore.getState()
       const geometryKey = `${worldState.activeWorldId}|${geometryVersion(worldState.craftedScenes, worldState.transforms)}`
       // Mid-jump the floor is the one under the take-off height, not the body's: a jump is not a floor dropping away.
       const baseY = Math.min(positionRef.current.y, groundRef.current)
-      const floor = groundHeightAt(state.scene, geometryKey, positionRef.current.x, positionRef.current.z, baseY)
+      // The visual sole ray sees even a step we are still walking out of. Use the actual walk floor then.
+      const floor = craftWalk.passing ? null : groundHeightAt(state.scene, geometryKey, positionRef.current.x, positionRef.current.z, baseY)
       const sole = lowestSole(soleRest)
       if (sole !== null) {
         // Height from what is under the feet NOW: when that floor drops (stepped off a platform) the body comes down.
@@ -1364,7 +1388,12 @@ export function PlayerAvatar({
 
       const pace = getDefaultPace()
       const speedMult = sprint || mobileSprint ? TPS_SPRINT_MULT : slow ? TPS_WALK_MULT : 1
-      const currentSpeed = cinematic ? cinematic.speed : PACE_SPEED[pace] * speedMult * moveSpeedMulRef.current
+      const me = getLocalSessionId()
+      if (me && (cinematic || isWorldTravelActive())) endIceChill(me)
+      const chilled = Boolean(me) && iceChillActive(me)
+      const currentSpeed = cinematic
+        ? cinematic.speed
+        : locomotionSpeed(PACE_SPEED[pace] * speedMult * moveSpeedMulRef.current, false, chilled)
 
       // Camera forward, and the move, from the same basis the clip choice uses (move-side.ts).
       const az = cameraAzimuth.current
@@ -1382,8 +1411,9 @@ export function PlayerAvatar({
       }
 
       const wantsToMove = moveDir.lengthSq() > 0.001
+      wantsToMoveRef.current = wantsToMove
       const dashing = wantsToMove && (sprint || mobileSprint)
-      // Coast in the last requested gait when the keys come up together. A scripted trip sets its own speed.
+      // Coast in the last requested gait when the keys come up together, never in slow motion (coastGait, below, once this frame's speed is final). A scripted trip sets its own speed.
       if (cinematic) gaitRef.current = undefined
       else if (wantsToMove) gaitRef.current = playerGait(pace, dashing, slow)
       if (dashing !== wasDashing.current) dashLoopSet(dashing)
@@ -1460,14 +1490,12 @@ export function PlayerAvatar({
       positionRef.current.addScaledVector(stepVelocity, delta)
       // A world without ground (Floating Isle, Neon Harbor): no stepping off its surfaces into the sky or the sea
       // (lib/forge/ground-guard.ts). Along an edge the player slides; the blocked part of the speed is dropped.
-      const worldState = useOasisStore.getState()
-      const sceneWorldKey = effectiveWorldSceneKey(worldState.activeWorldId, useCollabSession.getState())
-      const solids = solidsOn()
-        ? withBodySolids(worldSolidIndex({ world: sceneWorldKey, scene: state.scene, craftedScenes: worldState.craftedScenes,
+      const geometry = solidsOn()
+        ? craftWalk.index({ world: sceneWorldKey, scene: state.scene, craftedScenes: worldState.craftedScenes,
             placedCatalogAssets: worldState.placedCatalogAssets, worldConjuredAssetIds: worldState.worldConjuredAssetIds,
-            transforms: worldState.transforms, groundPresetId: worldState.groundPresetId, version: geometryVersion }),
-            bodySolids(sceneWorldKey, Object.values(getVillageAnchors())))
+            transforms: worldState.transforms, groundPresetId: worldState.groundPresetId, version: geometryVersion })
         : null
+      const solids = geometry ? withBodySolids(geometry, bodySolids(sceneWorldKey, Object.values(getVillageAnchors()))) : null
       const world = solids?.groundless && canReturnAfterFall(settings.returnAfterFall, isThirdPersonActive,
         state.gl.xr.isPresenting, Boolean(cinematic || rollMotionRef.current || isWorldTravelActive()))
         ? fallWorldId(worldState) : null
@@ -1486,13 +1514,17 @@ export function PlayerAvatar({
         // answers (the owner boxed in on the Studio's floor, 1 Dec).
         const key = `${sceneWorldKey}|${geometryVersion(worldState.craftedScenes, worldState.transforms)}`
         const feetY = positionRef.current.y
+        const open = openFloorRef.current
+        const openKey = openFloorKey(sceneWorldKey)
+        if (open.world !== openKey) Object.assign(open, { world: openKey, walked: false })
+        open.raise = bodyRef.current.y - sampleTerrainHeightAt(terrainHeightsRef.current, stepFromX, stepFromZ)
         const step = guardStep(stepFromX, stepFromZ, positionRef.current.x, positionRef.current.z, (x, z) => {
           if (solids?.surfaces) {
             if (solids.surfaces.floor(x, z, feetY + STEP) !== null) return true
             return groundUnder(state.scene, key, x, z, feetY) ?? false
           }
           return groundUnder(state.scene, key, x, z, feetY)
-        })
+        }, solids?.loading ? undefined : open) // a floor still loading is not the open floor
         if (step.blocked) {
           if (step.x !== positionRef.current.x) velocityRef.current.x = 0
           if (step.z !== positionRef.current.z) velocityRef.current.z = 0
@@ -1519,6 +1551,7 @@ export function PlayerAvatar({
       const last = lastXZRef.current
       const landed = !last || Math.hypot(stepFromX - last[0], stepFromZ - last[1]) > 2
       if (landed) {
+        openFloorRef.current.walked = false
         bodyRef.current = { y: positionRef.current.y, vy: 0 }
         powerjumpAirborneRef.current = false
         powerjumpPeakFallRef.current = 0
@@ -1560,7 +1593,7 @@ export function PlayerAvatar({
           ...recovery,
           x: positionRef.current.x, z: positionRef.current.z, yaw: facingAngle.current,
           body: bodyRef.current, dt: delta, ground: groundRef.current, terrainY,
-          waiting: arrival.waiting,
+          waiting: arrival.waiting, openFloor: openFloorRef.current.walked,
         }, now)
         groundRef.current = result.ground
         if (result.back) {
@@ -1610,6 +1643,7 @@ export function PlayerAvatar({
         playSkyLeapLandSound(impactSpeed)
       }
       jumpingRef.current = nowAirborne && (jumpStep.tookOff || Boolean(leapt) || jumpingRef.current)
+      if (me && fellOutOfChill(nowAirborne, jumpingRef.current, jumpStep.body.vy)) endIceChill(me)
       // The first quests' Jump step listens (FirstQuestsLayer): only a real take-off, not a press that could not jump.
       if (jumpStep.tookOff) window.dispatchEvent(new Event('oasis:player-jump'))
       positionRef.current.y = bodyRef.current.y
@@ -1682,8 +1716,6 @@ export function PlayerAvatar({
         const baseFov = settings.fov
         const targetFov = baseFov + si * 15  // sprint widens FOV
         cam.fov += (targetFov - cam.fov) * (1 - Math.exp(-3 * delta))
-        cam.updateProjectionMatrix()
-
         if (wantsToMove && si > 0.05) {
           cam.position.add(dashShake(dashOffset.current, state.clock.elapsedTime, si))
         }
@@ -1695,8 +1727,20 @@ export function PlayerAvatar({
         pullOrbitCameraAboveGround(state.camera.position, lookTarget, (x, z) => {
           if (Math.abs(x) > halfSize || Math.abs(z) > halfSize) return -Infinity
           if (!continuousGround && !worldState.groundTiles[`${Math.floor(x)},${Math.floor(z)}`]) return -Infinity
-          return terrainHasRelief ? orbitGroundHeight(terrainHeightsRef.current, x, z) : 0
+          return terrainHasRelief ? sampleTerrainHeightAt(terrainHeightsRef.current, x, z) : 0
         })
+      }
+      if (cam.isPerspectiveCamera) {
+        let cut = 0
+        if (geometry?.walls && !fp && !cinematic && !isWorldTravelActive()) {
+          cut = followRoomCamera(cam, positionRef.current, cameraHeightRef.current, roomFollow.current, delta,
+            geometry.walls, geometry.surfaces)
+        } else {
+          roomFollow.current.shift = roomFollow.current.hold = roomFollow.current.clearance = 0
+        }
+        setRoomCutaway(cam, cut)
+        cam.near = nearForView(cam)
+        cam.updateProjectionMatrix()
       }
     }
 
@@ -1704,7 +1748,8 @@ export function PlayerAvatar({
       cameraFocusYRef.current = null // the next time the camera follows, it starts at the body
       visualYRef.current = null
       visualOffsetYRef.current = 0
-      jumpKeyDownRef.current = false
+      // Held down in a menu and still down when it closes is no fresh press: he does not jump on coming back.
+      jumpKeyDownRef.current = Boolean(getKeys().jump)
       lastXZRef.current = null
       // A menu or a panel over the third-person view is a pause: the body keeps its height (on a roof, a stair, a
       // crafted floor) instead of dropping to the terrain under it (avatarFrame 'hold'; Tyler, 19 Dec).
@@ -1743,11 +1788,14 @@ export function PlayerAvatar({
       yaw: facingAngle.current,
       forward: [Math.sin(facingAngle.current), 0, Math.cos(facingAngle.current)],
     })
+    setOwnerWalks(wantsToMoveRef.current)
     setPlayerCameraOrbit(cameraAzimuth.current, cameraElevation.current, cameraZoomTarget.current)
 
     // ── Animation state machine ──
     if (animControllerRef.current) {
       const speed = velocityRef.current.length()
+      // No key held: by the speed it has now, braked and stopped by walls, so not one frame of a slow sprint is shown or sent.
+      if (!wantsToMoveRef.current && gaitRef.current) gaitRef.current = coastGait(gaitRef.current, speed, animControllerRef.current.naturalSpeed(gaitRef.current))
       // Warm the full jump pack once walking starts. A first jump can still request its clip directly.
       // In the air: use the jump clip and no gait (moving would cancel the clip); landed, back
       // to standing and the next frame picks the walk or run. A cast, the mana dance or a hit keeps its own clip.
@@ -2032,6 +2080,7 @@ export function PlayerAvatar({
   return (
     <>
       <group ref={groupRef} name={LOCAL_PLAYER_OBJECT_NAME}>
+        <ClearView id={OWN_BODY}>
         <LocalCorpseDrop>
           {showRealVrm && vrm ? (
             <primitive object={vrm.scene} scale={1} />
@@ -2039,6 +2088,8 @@ export function PlayerAvatar({
             <PlainPlayerBody velocityRef={velocityRef} bodyRef={bodyRef} groundRef={groundRef} />
           )}
         </LocalCorpseDrop>
+        <IceFeet who="self" />
+        </ClearView>
       </group>
       {curtain}
     </>

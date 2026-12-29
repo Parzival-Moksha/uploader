@@ -27,6 +27,8 @@ export async function GET(request: NextRequest) {
     ok: true,
     mode: getOasisMode(),
     ...active,
+    // Where a deployment lands newcomers, and whoever stood in a world that was deleted.
+    ...(process.env.OASIS_LANDING_WORLD_ID?.trim() ? { landing: process.env.OASIS_LANDING_WORLD_ID.trim() } : {}),
   })
 }
 

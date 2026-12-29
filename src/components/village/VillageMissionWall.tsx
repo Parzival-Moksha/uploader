@@ -41,6 +41,8 @@ import {
 import type { VillageStationPlacement } from './village-actions'
 import { cancelMissionEditing, getMissionState, setMissionPanels, subscribeMissions, type MissionPanelPlacement } from './village-mission-store'
 import { WorkVowClock3D } from './WorkVowClock3D'
+import { LettersNet, PlainLetters } from '../forge/LettersNet'
+import { BodyRetries } from '../../lib/village/body-retry'
 import { getVillageAvatar, isTypingTarget } from './village-actions'
 import { GALLERY_FRAME_HEIGHT, GALLERY_FRAME_WIDTH, galleryDeparturePose, galleryDepartingFrames, galleryFrameUnderLook, galleryTitleLines, layoutMindcraftGallery, type GalleryFrame, type GalleryPanel } from '../../lib/village/mindcraft-gallery'
 import { useInputManager } from '../../lib/input-manager'
@@ -55,6 +57,9 @@ import galleryDetailStyles from './MindcraftGalleryDetail.module.css'
 
 const TITLE_FONT = '/fonts/helvetiker_regular.typeface.json'
 const TITLE_FALLBACK_FONT = '/fonts/gentilis_bold.typeface.json'
+/** The two fonts of the titles are one loader entry, so they are forgotten and asked for again together. */
+const TITLE_FONTS = `${TITLE_FONT}|${TITLE_FALLBACK_FONT}`
+const wallFontRetries = new BodyRetries(fonts => useLoader.clear(FontLoader, fonts.split('|')))
 const TITLE_SIZE = 0.16
 const TITLE_DEPTH = 0.05
 const TITLE_MAX_WIDTH = 2.4
@@ -460,7 +465,12 @@ function mergedTitles(font: Font, panels: WallPanel[], gallery: boolean): THREE.
   return merged
 }
 
-function WallTitles({ panels, dimmed, fading = false, gallery = false }: { panels: WallPanel[]; dimmed: boolean; fading?: boolean; gallery?: boolean }) {
+type WallTitlesProps = { panels: WallPanel[]; dimmed: boolean; fading?: boolean; gallery?: boolean }
+
+/** A font that does not arrive leaves the frames without their titles until it does; the wall itself stands. */
+const WallTitles = (props: WallTitlesProps) => <LettersNet font={TITLE_FONTS} retries={wallFontRetries}><WallTitleLetters {...props} /></LettersNet>
+
+function WallTitleLetters({ panels, dimmed, fading = false, gallery = false }: WallTitlesProps) {
   const [base, fallback] = useLoader(FontLoader, [TITLE_FONT, TITLE_FALLBACK_FONT])
   const font = useMemo(() => {
     if (!gallery) return base
@@ -552,12 +562,13 @@ export function VillageMissionWall({ roster, placements, origin }: {
 
 const GALLERY_ARCHES = [13, 3, -7, -17, -27]
 
-function GallerySign({ text, position, size, color }: {
-  text: string
-  position: Vec3
-  size: number
-  color: string
-}) {
+type GallerySignProps = { text: string; position: Vec3; size: number; color: string }
+
+function GallerySign(props: GallerySignProps) {
+  return <LettersNet font={TITLE_FONT} retries={wallFontRetries} plain={<PlainLetters {...props} />}><GallerySignLetters {...props} /></LettersNet>
+}
+
+function GallerySignLetters({ text, position, size, color }: GallerySignProps) {
   const font = useLoader(FontLoader, TITLE_FONT)
   const geometry = useMemo(() => new TextGeometry(text, { font, size, height: 0.035, curveSegments: 3 }).center(), [font, size, text])
   useEffect(() => () => geometry.dispose(), [geometry])

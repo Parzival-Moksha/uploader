@@ -18,6 +18,8 @@ export interface NoticeEntry {
   at: number
   /** A card that stays until OK (else a toast). */
   sticky: boolean
+  /** What it is about, for a later notice that takes its place (NoticeOptions.replaces). */
+  about?: string
 }
 
 export interface NoticeOptions {
@@ -26,6 +28,10 @@ export interface NoticeOptions {
   /** Feedback on what you just did, or which key to press: a passing toast that never enters the log or the count
    *  (Anorak, 2 Dec: the log holds notices only, things that happened). */
   hint?: boolean
+  /** Names what this card is about, so a later notice can take its place. */
+  about?: string
+  /** The card about this no longer holds: if it still stands, this notice stands there instead, until OK. */
+  replaces?: string
 }
 
 export const NOTICE_LOG_MAX = 50
@@ -52,8 +58,10 @@ export function pushNotice(message: string, tone: NoticeTone = 'warn', opts: Not
   if (!text) return null
   const from = (opts.from || '').trim()
   const last = state.log[0]
-  if (last && last.message === text && last.from === from && now - last.at < 2000) return last
-  const entry: NoticeEntry = { id: state.seq + 1, message: text, tone, from, at: now, sticky: opts.hint ? false : isSticky(tone, opts) }
+  const stale = opts.replaces ? state.cards.filter(card => card.about === opts.replaces) : []
+  // Never when it has a card to replace or is one that is replaced later: the card it stands for would stay for good.
+  if (!stale.length && !opts.about && last && last.message === text && last.from === from && now - last.at < 2000) return last
+  const entry: NoticeEntry = { id: state.seq + 1, message: text, tone, from, at: now, sticky: opts.hint ? false : stale.length > 0 || isSticky(tone, opts), ...(opts.about ? { about: opts.about } : {}) }
   if (opts.hint) {
     state = { ...state, toast: entry, seq: entry.id }
     emit()
@@ -61,7 +69,7 @@ export function pushNotice(message: string, tone: NoticeTone = 'warn', opts: Not
   }
   state = {
     log: [entry, ...state.log].slice(0, NOTICE_LOG_MAX),
-    cards: entry.sticky ? [...state.cards, entry] : state.cards,
+    cards: entry.sticky ? [...state.cards.filter(card => !stale.includes(card)), entry] : state.cards,
     toast: entry.sticky ? state.toast : entry,
     unread: state.unread + 1,
     seq: entry.id,

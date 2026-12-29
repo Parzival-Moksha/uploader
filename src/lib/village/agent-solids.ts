@@ -359,6 +359,8 @@ export interface OccupiedSpot {
   minGap?: number
   /** When true, relaxed and tiny-platform passes never shrink `minGap` below this floor (e.g. visit's FOLLOW.asideDistance). */
   hard?: boolean
+  /** Horizontal body half-width (metres) of an agent/person standing here, used to avoid sightline occlusion. */
+  bodyRadius?: number
 }
 
 export interface FreeStandingSpotInput {
@@ -387,6 +389,12 @@ export interface FreeStandingSpotInput {
   angleBias?: number
   /** Agent body radius for wall/masonry clearance checks. */
   radius?: number
+  /** Optional horizontal facing `[fx, fz]` from `anchor` (summoning): prefer free spots in front and in view. */
+  forward?: readonly [number, number] | null
+  /** When true (with `anchor`), reject spots separated from `anchor` by a blocking wall (never behind a wall/house). */
+  requireClearPath?: boolean
+  /** Horizontal half-width (metres) of the incoming body, used for sightline anti-occlusion during summoning. */
+  incomingRadius?: number
 }
 
 export interface FreeStandingSpotResult {
@@ -549,6 +557,9 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
     maxDrop = AGENT_SPOT_MAX_DROP,
     angleBias = 0,
     radius = RADIUS,
+    forward = null,
+    requireClearPath = false,
+    incomingRadius = 0.38,
   } = input
 
   const targetTerrainY = terrainYAt(x, z)
@@ -576,12 +587,59 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
     ? anchor.y
     : (targetHasSupport ? baseTargetY : refY)
 
-  // Fast path: preferred spot is already clear, supported, un-lifted, and unoccupied.
+  const fwdLen = forward ? Math.hypot(forward[0], forward[1]) : 0
+  const hasForward = Boolean(anchor && forward && fwdLen > 1e-4)
+  const fwdAngle = hasForward ? Math.atan2(forward![1], forward![0]) : 0
+  const pathCache = new Map<string, boolean>()
+  const pathClear = (cx: number, cz: number): boolean => {
+    if (!requireClearPath || !anchor) return true
+    const pk = `${Math.round(cx * 20)},${Math.round(cz * 20)}`
+    const hit = pathCache.get(pk)
+    if (hit !== undefined) return hit
+    const step = moveWithSolids(solids, anchor.x, anchor.z, cx, cz, prefY, radius)
+    const ok = !step.blocked && Math.hypot(step.x - cx, step.z - cz) <= 0.1
+    pathCache.set(pk, ok)
+    return ok
+  }
+
+  const isSightlineBlocked = (cx: number, cz: number): boolean => {
+    if (!hasForward || !anchor || !occupied || occupied.length === 0) return false
+    const dcx = cx - anchor.x
+    const dcz = cz - anchor.z
+    const dC = Math.hypot(dcx, dcz)
+    if (dC < 1e-4) return false
+    const ucx = dcx / dC
+    const ucz = dcz / dC
+    for (let i = 0; i < occupied.length; i++) {
+      const o = occupied[i]
+      if (!o.bodyRadius || o.bodyRadius <= 0) continue
+      const dox = o.x - anchor.x
+      const doz = o.z - anchor.z
+      const dO = Math.hypot(dox, doz)
+      // Only guard sightlines against nearby bodies in the front group, not distant village desks across the plaza.
+      if (dO < 0.3 || dO > 7.5) continue
+      const uox = dox / dO
+      const uoz = doz / dO
+      if (ucx * uox + ucz * uoz <= 0.5) continue
+      if (dC < dO) {
+        // New body stands closer than existing body `o`: reject if it would hide `o`.
+        const perp = Math.abs(uox * dcz - uoz * dcx)
+        if (perp < incomingRadius + o.bodyRadius * (dC / dO) * 0.75 + 0.12) return true
+      } else {
+        // Existing body `o` stands closer than candidate: reject if `o` would hide the new body.
+        const perp = Math.abs(ucx * doz - ucz * dox)
+        if (perp < o.bodyRadius + incomingRadius * (dO / dC) * 0.75 + 0.12) return true
+      }
+    }
+    return false
+  }
+
+  // Fast path: preferred spot is already clear, supported, un-lifted, unoccupied, on the player's side of any wall, and unoccluded.
   const targetUnoccupied = isClearOfOccupied(x, z, occupied, minGap)
   const targetEval = targetUnoccupied
     ? evaluateStandingFloor(solids, x, z, prefY, targetTerrainY, maxRise, effMaxDrop, radius)
     : null
-  if (targetEval && !targetEval.lifted) {
+  if (targetEval && !targetEval.lifted && pathClear(x, z) && !isSightlineBlocked(x, z)) {
     return { x, y: targetEval.y, z, relocated: false, found: true }
   }
 
@@ -591,12 +649,16 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
     const dh = Math.abs(cy - prefY)
     if (anchor) {
       const da = Math.hypot(cx - anchor.x, cz - anchor.z)
+      if (hasForward) {
+        const cos = da > 1e-4 ? ((cx - anchor.x) * forward![0] + (cz - anchor.z) * forward![1]) / (da * fwdLen) : 1
+        return dt * 0.85 + Math.abs(da - 2.2) * 0.45 + (1 - cos) * 0.5 + dh * 1.8
+      }
       return Math.abs(da - 2.2) * 0.9 + dt * 0.35 + dh * 1.8
     }
     return dt + dh * 1.5
   }
 
-  if (targetEval && targetEval.lifted) {
+  if (targetEval && targetEval.lifted && pathClear(x, z) && !isSightlineBlocked(x, z)) {
     best = { x, y: targetEval.y, z, score: scoreSpot(x, z, targetEval.y) }
   }
 
@@ -626,21 +688,57 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
     return ev
   }
 
-  const tryCandidate = (cx: number, cz: number, gap: number, capGap: number, rise: number, drop: number) => {
+  const tryCandidate = (cx: number, cz: number, gap: number, capGap: number, rise: number, drop: number, requireUnoccluded = false) => {
     if (!isClearOfOccupied(cx, cz, occupied, gap, capGap)) {
       skippedByOccupied = true
       return
     }
+    const blockedSight = hasForward && isSightlineBlocked(cx, cz)
+    if (requireUnoccluded && blockedSight) return
     const ev = evalSpotCached(cx, cz, rise, drop)
     if (!ev) return
+    if (!pathClear(cx, cz)) return
     anyClearSpot = true
-    const score = scoreSpot(cx, cz, ev.y)
+    const score = scoreSpot(cx, cz, ev.y) + (blockedSight ? 3.5 : 0)
     if (!best || score < best.score) {
       best = { x: cx, y: ev.y, z: cz, score }
     }
   }
 
+  // Forward-in-view pass for summoning: prefer the natural 2.2 m arc and further-out rings
+  // (2.9 / 3.7 / 4.6 m) with clear sightlines BEFORE ever stepping inward toward the player
+  // (1.65 / 1.25 m, only used when a close wall/house blocks the outer rings).
+  const runForwardSearch = (gap: number, capGap: number, rise: number, drop: number) => {
+    if (!hasForward || !anchor) return
+    const sideSign = Math.round(angleBias / (Math.PI / 8)) % 2 === 0 ? 1 : -1
+    const outerRings = [2.2, 2.9, 3.7, 4.6]
+    const innerRings = [1.65, 1.25]
+    const frontAngles = [0, 0.28, -0.28, 0.55, -0.55, 0.80, -0.80, 1.02, -1.02, 1.20, -1.20]
+    const scanBand = (rings: readonly number[], requireUnoccluded: boolean) => {
+      for (let ri = 0; ri < rings.length; ri++) {
+        const r = rings[ri]
+        if (r > maxRadius) break
+        for (let i = 0; i < frontAngles.length; i++) {
+          const a = fwdAngle + frontAngles[i] * sideSign
+          tryCandidate(anchor.x + Math.cos(a) * r, anchor.z + Math.sin(a) * r, gap, capGap, rise, drop, requireUnoccluded)
+        }
+        if (best && Math.abs(best.y - prefY) <= 0.25) return
+      }
+    }
+    scanBand(outerRings, true)
+    if (best) return
+    scanBand(outerRings, false)
+    if (best) return
+    scanBand(innerRings, true)
+    if (best) return
+    scanBand(innerRings, false)
+  }
+
   const runSearch = (gap: number, capGap: number, rise: number, drop: number) => {
+    if (hasForward) {
+      runForwardSearch(gap, capGap, rise, drop)
+      if (best) return
+    }
     // 1. When anchored to the player (bringing/summoning/following), search rings around the player
     // FIRST (at most 66 evals) so a blocked target can never exhaust MAX_SPOT_EVALS before the
     // player's own walkable neighborhood is checked, while still leaving full budget for target rings.
@@ -697,7 +795,7 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
         const cz = anchor.z + Math.sin(a) * r
         if (!isClearOfOccupied(cx, cz, occupied, tightGap, tightGap)) continue
         const ev = evalSpotCached(cx, cz, maxRise, effMaxDrop, tinyLimit)
-        if (!ev) continue
+        if (!ev || !pathClear(cx, cz)) continue
         const score = scoreSpot(cx, cz, ev.y)
         if (!best || score < best.score) best = { x: cx, y: ev.y, z: cz, score }
       }
@@ -732,7 +830,7 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
           continue
         }
         const ev = evalSpotCached(cx, cz, maxRise, effMaxDrop, denseLimit)
-        if (!ev) continue
+        if (!ev || !pathClear(cx, cz)) continue
         anyClearSpot = true
         const score = scoreSpot(cx, cz, ev.y)
         if (!best || score < best.score) best = { x: cx, y: ev.y, z: cz, score }
@@ -751,7 +849,7 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
           const cz = anchor.z + Math.sin(a) * r
           if (!isClearOfOccupied(cx, cz, occupied, 0.65, 0.65)) continue
           const ev = evalSpotCached(cx, cz, maxRise, effMaxDrop, denseLimit + 16)
-          if (!ev) continue
+          if (!ev || !pathClear(cx, cz)) continue
           anyClearSpot = true
           const score = scoreSpot(cx, cz, ev.y)
           if (!best || score < best.score) best = { x: cx, y: ev.y, z: cz, score }

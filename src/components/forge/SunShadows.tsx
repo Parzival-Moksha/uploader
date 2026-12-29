@@ -7,13 +7,15 @@
 // lit: the light keeps its direction and strength, it only moves along with the view so that its
 // shadow map covers what is on screen.
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
-import { useGraphicsPrefs } from '../../lib/use-graphics-prefs'
+import { useSavedGraphicsPrefs } from '../../lib/use-graphics-prefs'
+import { capGraphicsPrefs, capsForLevel, getFlopLevel } from '../../lib/flop-saver'
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
+import { useOasisStore } from '../../store/oasisStore'
 import type { ShadowMode } from '../../lib/graphics-prefs'
 import {
   shadowAmbientDim, shadowCastersMoved, shadowRadiusTexels, shadowRefreshDue, shadowTexelMetres, snapShadowCenter, sunDirection, sunShadowAmbientChunks,
@@ -60,6 +62,8 @@ const CAST_HOME = 'oasisCastHome'
 const RECEIVE_HOME = 'oasisReceiveHome'
 /** Casters and the sun are looked up again this often (new objects join within a second). */
 const RESCAN_MS = 1000
+/** A sun the world should have is looked for every frame this long after its lights changed. */
+const SUN_EAGER_MS = 10_000
 
 type ShadowMesh = THREE.Mesh & { userData: Record<string, unknown> }
 
@@ -73,7 +77,7 @@ function isSolid(mesh: THREE.Mesh): boolean {
  * and collects into `movers` the roots whose movement should redraw the map: avatars always,
  * placed world objects when they cast.
  */
-function assignCasters(scene: THREE.Scene, mode: ShadowMode, movers: THREE.Object3D[]): void {
+export function assignCasters(scene: THREE.Scene, mode: ShadowMode, movers: THREE.Object3D[], parked = false): void {
   movers.length = 0
   const visit = (object: THREE.Object3D, avatar: boolean, worldObject: boolean) => {
     if (object.userData[AVATAR_FLAG] && !avatar) {
@@ -105,6 +109,9 @@ function assignCasters(scene: THREE.Scene, mode: ShadowMode, movers: THREE.Objec
         cast = solid
         receive = receiveHome || solid
       }
+      // receiveShadow is a per-draw uniform, so a parked map can stay in the
+      // shader layout without being redrawn or sampled.
+      if (parked) receive = false
       if (mesh.castShadow !== cast) mesh.castShadow = cast
       if (mesh.receiveShadow !== receive) mesh.receiveShadow = receive
     }
@@ -113,12 +120,24 @@ function assignCasters(scene: THREE.Scene, mode: ShadowMode, movers: THREE.Objec
   visit(scene, false, false)
 }
 
-function findSun(scene: THREE.Scene): THREE.DirectionalLight | null {
+export function findSun(scene: THREE.Scene): THREE.DirectionalLight | null {
   let sun: THREE.DirectionalLight | null = null
-  scene.traverse(object => {
-    if (!sun && (object as THREE.DirectionalLight).isDirectionalLight && object.userData[WORLD_SUN_FLAG] && object.visible) sun = object as THREE.DirectionalLight
+  scene.traverseVisible(object => {
+    if (!sun && (object as THREE.DirectionalLight).isDirectionalLight && object.userData[WORLD_SUN_FLAG]) sun = object as THREE.DirectionalLight
   })
   return sun
+}
+
+/** Does the world have a sun that should be in the scene (its light can arrive some frames after the world's data)? */
+export function expectsSun(lights: readonly { type: string; visible?: boolean }[]): boolean {
+  return lights.some(light => light.type === 'directional' && light.visible !== false)
+}
+
+export function isVisibleInScene(object: THREE.Object3D, scene: THREE.Scene): boolean {
+  for (let parent: THREE.Object3D | null = object; parent?.visible; parent = parent.parent) {
+    if (parent === scene) return true
+  }
+  return false
 }
 
 /** Hands a light back as the world stored it. */
@@ -137,15 +156,32 @@ function releaseSun(sun: THREE.DirectionalLight | null): void {
  *  shadows; "so eerie"). Read once: a phone stays a phone. */
 const PHONE_NO_SHADOWS = typeof window !== 'undefined' && isProbablyMobileDevice()
 
+/**
+ * What <Canvas> gets as `shadows`. R3F writes that prop onto the renderer at every render of the Canvas; without one it
+ * switched shadows off until the next frame, and whatever compiled in between was made for a world without shadows.
+ * One object, kept at what SunShadows wants, so a render changes nothing.
+ */
+export const canvasShadows: { enabled: boolean; type: THREE.ShadowMapType } = { enabled: false, type: THREE.PCFShadowMap }
+
 export function SunShadows() {
-  const prefs = useGraphicsPrefs()
-  const { shadowQuality, shadowSoftness, shadowStrength, shadowRefresh } = prefs
-  const mode: ShadowMode = PHONE_NO_SHADOWS ? 'off' : prefs.shadows
+  const chosen = useSavedGraphicsPrefs()
+  // Keep the sun's shader layout when its shadows turn off. A phone or a
+  // desktop starting with Shadows Off still starts without shadow programs.
+  const [shadowLayoutUsed, setShadowLayoutUsed] = useState(false)
+  useEffect(() => {
+    if (!PHONE_NO_SHADOWS && chosen.shadows !== 'off') setShadowLayoutUsed(true)
+  }, [chosen.shadows])
+  const keepShadowLayout = !PHONE_NO_SHADOWS && (chosen.shadows !== 'off' || shadowLayoutUsed)
   const gl = useThree(s => s.gl)
   const scene = useThree(s => s.scene)
-  const mapSize = SUN_SHADOW_MAP_SIZES[shadowQuality]
   const state = useRef({
     sun: null as THREE.DirectionalLight | null,
+    level: -1,
+    chosen,
+    effective: chosen,
+    mapSize: 0,
+    worldLights: useOasisStore.getState().worldLights,
+    lightsAt: performance.now(),
     scannedAt: -Infinity,
     drawnAt: -Infinity,
     movedAt: -Infinity,
@@ -160,25 +196,19 @@ export function SunShadows() {
     draws: 0, drawsWindowAt: 0, drawsPerSecond: 0,
   })
 
-  // Strength: one uniform, no recompile.
-  useEffect(() => {
-    sunShadowDimUniform.value = mode === 'off' ? 0 : shadowAmbientDim(shadowStrength)
-  }, [mode, shadowStrength])
-
-  // Shadows on or off is part of every lit material's shader: switching recompiles them once.
-  useEffect(() => {
-    const on = mode !== 'off'
-    const changed = gl.shadowMap.enabled !== on || gl.shadowMap.type !== THREE.PCFShadowMap
-    gl.shadowMap.enabled = on
-    gl.shadowMap.type = THREE.PCFShadowMap // the filter whose width `shadow.radius` sets (softness)
+  useLayoutEffect(() => {
+    const changed = gl.shadowMap.enabled !== keepShadowLayout || gl.shadowMap.type !== THREE.PCFShadowMap
+    gl.shadowMap.enabled = canvasShadows.enabled = keepShadowLayout
+    gl.shadowMap.type = THREE.PCFShadowMap
     gl.shadowMap.autoUpdate = false
-    gl.shadowMap.needsUpdate = true
+    gl.shadowMap.needsUpdate = keepShadowLayout
     state.current.scannedAt = -Infinity
     state.current.center.x = Number.NaN
-    if (!on) {
+    if (!keepShadowLayout) {
       releaseSun(state.current.sun)
       state.current.sun = null
       assignCasters(scene, 'off', state.current.movers)
+      sunShadowDimUniform.value = 0
     }
     if (changed) {
       scene.traverse(object => {
@@ -187,24 +217,13 @@ export function SunShadows() {
         for (const m of Array.isArray(material) ? material : [material]) m.needsUpdate = true
       })
     }
-  }, [mode, gl, scene])
-
-  // Quality and softness: the map's size and the filter radius, applied to the light in the frame callback.
-  useEffect(() => {
-    const sun = state.current.sun
-    if (sun && sun.castShadow) releaseSun(sun) // set up again next frame at the new size
-    state.current.center.x = Number.NaN
-    if (sun?.shadow.map) {
-      sun.shadow.map.dispose()
-      ;(sun.shadow as unknown as { map: THREE.WebGLRenderTarget | null }).map = null
-    }
-  }, [mapSize])
+  }, [keepShadowLayout, gl, scene])
 
   useEffect(() => () => {
     releaseSun(state.current.sun)
     state.current.sun = null
     assignCasters(scene, 'off', state.current.movers)
-    gl.shadowMap.enabled = false
+    gl.shadowMap.enabled = canvasShadows.enabled = false
     sunShadowDimUniform.value = 0
   }, [gl, scene])
 
@@ -215,13 +234,24 @@ export function SunShadows() {
     return () => { delete host.__oasisSunShadows }
   }, [])
 
-  useFrameWhen(mode !== 'off', ({ camera }) => {
-    if (mode === 'off') return
+  useFrameWhen(keepShadowLayout, ({ camera }) => {
     const s = state.current
     const now = performance.now()
+    const level = getFlopLevel()
+    if (s.level !== level || s.chosen !== chosen) {
+      s.level = level
+      s.chosen = chosen
+      s.effective = capGraphicsPrefs(chosen, capsForLevel(level))
+      s.scannedAt = -Infinity
+      s.center.x = Number.NaN
+    }
+    const { shadows: mode, shadowQuality, shadowSoftness, shadowStrength, shadowRefresh } = s.effective
+    const parked = mode === 'off'
+    const mapSize = SUN_SHADOW_MAP_SIZES[shadowQuality]
+    sunShadowDimUniform.value = parked ? 0 : shadowAmbientDim(shadowStrength)
 
-    // R3F sets shadowMap.enabled from the Canvas's `shadows` prop each time the Canvas re-renders
-    // (to false here): put it back before this frame draws.
+    // R3F writes the Canvas's `shadows` prop (canvasShadows) onto the renderer at each render of the Canvas. Should
+    // anything else have switched shadows off, put them back before this frame draws.
     if (!gl.shadowMap.enabled || gl.shadowMap.autoUpdate) {
       gl.shadowMap.enabled = true
       gl.shadowMap.type = THREE.PCFShadowMap
@@ -229,7 +259,14 @@ export function SunShadows() {
       gl.shadowMap.needsUpdate = true
     }
 
-    if (now - s.scannedAt >= RESCAN_MS) {
+    // A world can replace the sun between scans. Arm its replacement before
+    // drawing the existing meshes with a transient no-shadow shader layout.
+    const worldLights = useOasisStore.getState().worldLights
+    // Its first frame counts too: found up to a second later, it compiled every material in view again with shadows.
+    if (s.worldLights !== worldLights) s.lightsAt = now
+    const sunArrived = !s.sun && now - s.lightsAt < SUN_EAGER_MS && expectsSun(worldLights) && findSun(scene) !== null
+    if (s.worldLights !== worldLights || sunArrived || (s.sun && !isVisibleInScene(s.sun, scene)) || now - s.scannedAt >= RESCAN_MS) {
+      s.worldLights = worldLights
       s.scannedAt = now
       const sun = findSun(scene)
       if (sun !== s.sun) {
@@ -237,9 +274,10 @@ export function SunShadows() {
         s.sun = sun
         s.center.x = Number.NaN
       }
-      assignCasters(scene, mode, s.movers)
+      assignCasters(scene, mode, s.movers, parked)
     }
 
+    if (parked) gl.shadowMap.needsUpdate = false
     const sun = s.sun
     if (!sun) return
     const toSun = sunDirection(sun.userData[WORLD_SUN_FLAG] as [number, number, number])
@@ -249,6 +287,15 @@ export function SunShadows() {
       return
     }
 
+    if (s.mapSize !== mapSize) {
+      s.mapSize = mapSize
+      if (sun.shadow.map) {
+        sun.shadow.map.dispose()
+        ;(sun.shadow as unknown as { map: THREE.WebGLRenderTarget | null }).map = null
+      }
+      sun.shadow.mapSize.set(mapSize, mapSize)
+      s.center.x = Number.NaN
+    }
     if (!sun.castShadow) {
       sun.castShadow = true
       sun.shadow.mapSize.set(mapSize, mapSize)
@@ -263,6 +310,8 @@ export function SunShadows() {
       if (!sun.target.parent) scene.add(sun.target)
       s.center.x = Number.NaN
     }
+    if (parked) return
+
     const radius = shadowRadiusTexels(shadowSoftness, mapSize)
     if (sun.shadow.radius !== radius) {
       sun.shadow.radius = radius

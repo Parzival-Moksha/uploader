@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { FOLLOW } from './village/village-follow'
 import { frameCallbackValue } from './frame-callback-timing'
 
 // VR defaults for a first headset try on a PC over Link / Air Link (Perf, 29 Nov, for the owner's Quest 3 on this
@@ -87,10 +88,33 @@ export function vrFpsColor(fps: number): string {
   return hz >= 72 ? '#86efac' : hz >= 45 ? '#fbbf24' : '#fca5a5'
 }
 
+// New arrivals need the head clearance check on their first frame, even during world travel.
+const villageBodies = new WeakMap<THREE.Scene, Set<THREE.Object3D>>()
+export function vrBodies(scene: THREE.Scene): Set<THREE.Object3D> {
+  let bodies = villageBodies.get(scene)
+  if (!bodies) {
+    bodies = new Set()
+    villageBodies.set(scene, bodies)
+  }
+  return bodies
+}
+
+export function registerVrBody(scene: THREE.Scene, body: THREE.Object3D) {
+  const bodies = vrBodies(scene)
+  bodies.add(body)
+  return () => {
+    body.visible = true
+    bodies.delete(body)
+  }
+}
+
 /** Is a body at (x, z) drawn for a head at (hx, hz)? */
-export function vrBodyDrawn(hx: number, hz: number, x: number, z: number): boolean {
+export function vrBodyDrawn(hx: number, hz: number, x: number, z: number, headAboveFeet = 1.65): boolean {
   const dx = x - hx, dz = z - hz
-  return dx * dx + dz * dz <= VR_BODY_DRAW_M * VR_BODY_DRAW_M
+  // Room-scale movement can bypass stick collision, even while a conversation pins the body.
+  const d2 = dx * dx + dz * dz
+  const inside = d2 < FOLLOW.overlap * FOLLOW.overlap && headAboveFeet >= 0 && headAboveFeet <= 2.1
+  return !inside && d2 <= VR_BODY_DRAW_M * VR_BODY_DRAW_M
 }
 
 /** Per-frame timing in VR, to tell a pixel limit from our own frame work from an outside pace (Perf, 6 Dec: the first

@@ -73,7 +73,7 @@ export function PlaceMenu({
             className="min-w-0 flex-1"
             style={{ maxHeight: '100%' }}
           >
-            <div className="mb-2 text-[11px] opacity-70">Pick an object, then click the world to put it down.</div>
+            <div className="mb-2 text-[11px] opacity-70">Pick an object, press Place in world, then {isMobile ? 'aim and tap Place' : 'click the ground'}.</div>
             <PlacementPalette
               showConjured={canUseFullWizard}
               columns={isMobile ? 2 : 4}

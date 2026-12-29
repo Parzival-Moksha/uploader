@@ -25,11 +25,11 @@ export function SummonCastCircles() {
     <>
       {shown.map(cast => {
         const terrainY = sampleTerrainHeightAt(terrainHeights, cast.x, cast.z)
-        const hintY = initialAgentHintY(worldSpawn, terrainY, groundPresetId)
+        const hintY = typeof cast.y === 'number' && Number.isFinite(cast.y) ? cast.y : initialAgentHintY(worldSpawn, terrainY, groundPresetId)
         const y = resolveAgentSurfaceY(solids, cast.x, cast.z, hintY, terrainY, true, groundless)
         return (
           <group key={cast.id} position={[cast.x, y, cast.z]}>
-            <SummoningCircle castAt={cast.at} radius={1.5} />
+            <SummoningCircle castAt={cast.at} held={cast.held} radius={1.5} />
           </group>
         )
       })}

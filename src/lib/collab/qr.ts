@@ -1,7 +1,7 @@
 /**
- * A small QR encoder for the Collab Room invite (byte mode, error correction M, versions 1-10: up to 213 bytes), drawn
- * on the page. The share menu's world QR asks an outside service; an invite must not, since its room id is the key to
- * the room. Follows ISO/IEC 18004 (structure after Project Nayuki's reference encoder); checked module for module
+ * Local QR encoder for room invites and world links (byte mode, correction M, versions 1-10, up to 213 bytes).
+ * A link can grant entry, so the picture must be drawn without sending the link to an outside service.
+ * Follows ISO/IEC 18004 (structure after Project Nayuki's reference encoder), checked module for module
  * against segno in src/lib/__tests__/collab-qr.test.ts.
  */
 
@@ -281,4 +281,14 @@ export function qrSvgPath(code: QrCode, quiet = 4): string {
     row.forEach((dark, x) => { if (dark) parts.push(`M${x + quiet} ${y + quiet}h1v1h-1z`) })
   })
   return parts.join('')
+}
+
+/** An inline image for both the share panel and the QR field in tool replies.
+ * Only the generated path and integer dimensions enter the SVG. Keep Copy available on overlong links. */
+export function worldQrImage(link: string): string | undefined {
+  if (!link || link.length > 213 || utf8(link).length > 213) return undefined
+  const code = encodeQr(link)
+  const box = code.size + 8
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${box * 16}" height="${box * 16}" viewBox="0 0 ${box} ${box}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="white"/><path fill="black" d="${qrSvgPath(code)}"/></svg>`
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`
 }

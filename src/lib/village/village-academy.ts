@@ -517,7 +517,7 @@ export const ACADEMY_AGENTS: ReadonlyArray<{ lane: string; name: string; what: s
   { lane: 'tyler', name: 'Tyler', what: 'cuts your videos: clean cuts, captions, shorts, thumbnails' },
   { lane: 'creator', name: 'Creator', what: 'pictures, music and video, and posts them for you' },
   { lane: 'sally', name: 'Sally', what: 'receipts, books, invoices, contracts and taxes' },
-  { lane: 'builder', name: 'Builder', what: 'websites and apps, from a voice prompt to live (Rick)' },
+  { lane: 'builder', name: 'Builder', what: 'websites and apps, from a voice prompt to live' },
   { lane: 'sales', name: 'Sales', what: 'finds leads, writes to them, keeps the pipeline' },
 ]
 

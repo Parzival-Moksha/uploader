@@ -85,6 +85,26 @@ export function normalizeWorldKind(visibility: string | null | undefined): World
   }
 }
 
+/**
+ * A visibility change that somebody else overtook goes on only with what BOTH settings allow: who may come in (nobody, those
+ * with the link, everybody) and whether they may build. Null when the world as it stands allows no more than that: nothing
+ * is left to write. So a world never ends more open than either setting. Core and template count as public to look at.
+ */
+export function visibilityBothAllow(wish: string, now: string | null | undefined): StoredWorldVisibility | null {
+  const shape = (visibility: string | null | undefined) => {
+    const kind = normalizeWorldKind(visibility)
+    const reach = kind === 'private' ? 0 : kind === 'only-with-link' || kind === 'link-ffa' ? 1 : 2
+    return { reach, build: kind === 'ffa' || kind === 'link-ffa' }
+  }
+  const [a, b] = [shape(wish), shape(now)]
+  const reach = Math.min(a.reach, b.reach)
+  const build = reach > 0 && a.build && b.build
+  if (reach === b.reach && build === b.build) return null
+  if (reach === a.reach && build === a.build) return toStorageVisibility(wish)
+  // Neither of the two: only "everybody looks" against "those with the link build" comes here.
+  return reach === 0 ? 'private' : 'unlisted'
+}
+
 export function toStorageVisibility(input: string | null | undefined): StoredWorldVisibility | null {
   switch ((input || '').trim()) {
     case 'core':

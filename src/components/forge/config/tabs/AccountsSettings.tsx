@@ -5,6 +5,8 @@
 // (scripts/add-account.mjs), never here: a token typed into a page could end up in its state or a log.
 
 import { KitCard, KitSelectField, useKitStyle } from '@/components/ui-kit'
+import { showNotice } from '@/components/forge/GlobalNotice'
+import { changeFailedLine } from '@/lib/change-words'
 import { useOasisStore } from '@/store/oasisStore'
 import { getAgentEngineClient } from '@/lib/agent-engine-client'
 import { accountChoices, shownAccounts, windowText } from '@/lib/village/village-accounts'
@@ -63,7 +65,7 @@ export function AccountsSettings({ embedded = false }: { embedded?: boolean }) {
           <KitSelectField
             label="Village default account"
             value={view.villageDefault}
-            onChange={event => { void getAgentEngineClient().setDefaultAccount(event.target.value).catch(() => {}) }}
+            onChange={event => { void getAgentEngineClient().setDefaultAccount(event.target.value).catch((error: unknown) => showNotice(changeFailedLine('The village default account', error))) }}
             options={accountChoices(view)}
             data-accounts-default
           />

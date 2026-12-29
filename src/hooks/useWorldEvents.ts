@@ -80,7 +80,9 @@ function readTransform(value: unknown): { position?: [number, number, number]; r
   }
 }
 
-function readCatalogPlacement(value: unknown): CatalogPlacement | null {
+/** A placement as a live event brings it. It replaces the one on the page, and the page's next save writes it,
+ *  so a field not read here is lost: every field of CatalogPlacement belongs in this list. */
+export function readCatalogPlacement(value: unknown): CatalogPlacement | null {
   const record = asRecord(value)
   if (!record || typeof record.id !== 'string' || typeof record.catalogId !== 'string' || typeof record.name !== 'string' || typeof record.glbPath !== 'string') {
     return null
@@ -105,12 +107,23 @@ function readCatalogPlacement(value: unknown): CatalogPlacement | null {
     ...(typeof record.imageFrameStyle === 'string' ? { imageFrameStyle: record.imageFrameStyle } : {}),
     ...(typeof record.imageFrameThickness === 'number' ? { imageFrameThickness: record.imageFrameThickness } : {}),
     ...(typeof record.imageBoardAspect === 'number' && record.imageBoardAspect > 0 ? { imageBoardAspect: record.imageBoardAspect } : {}),
+    ...(record.imageSelfLit === true ? { imageSelfLit: true } : {}),
+    ...(typeof record.mediaOpacity === 'number' ? { mediaOpacity: record.mediaOpacity } : {}),
+    ...(record.imageDisplayMode === '2d' || record.imageDisplayMode === '3d' ? { imageDisplayMode: record.imageDisplayMode } : {}),
     // A video an agent placed for him to review: framed, titled, three buttons (the owner, 1 Dec; lib/video-keys.ts).
     ...(record.reviewControls === true ? { reviewControls: true } : {}),
+    ...(typeof record.solid === 'boolean' ? { solid: record.solid } : {}),
+    ...(typeof record.onlineAssetId === 'string' ? { onlineAssetId: record.onlineAssetId } : {}),
+    ...(typeof record.imageBuildingFrameColor === 'string' ? { imageBuildingFrameColor: record.imageBuildingFrameColor } : {}),
+    ...(typeof record.imageBuildingFrameThickness === 'number' ? { imageBuildingFrameThickness: record.imageBuildingFrameThickness } : {}),
+    ...(typeof record.audioVolume === 'number' ? { audioVolume: record.audioVolume } : {}),
+    ...(typeof record.audioMaxDistance === 'number' ? { audioMaxDistance: record.audioMaxDistance } : {}),
+    ...(typeof record.audioMuted === 'boolean' ? { audioMuted: record.audioMuted } : {}),
   }
 }
 
-function readCraftedScene(value: unknown): CraftedScene | null {
+// Like readCatalogPlacement: what these two readers leave out is lost from the page, so every field is listed.
+export function readCraftedScene(value: unknown): CraftedScene | null {
   const record = asRecord(value)
   if (!record || typeof record.id !== 'string' || typeof record.name !== 'string' || !Array.isArray(record.objects)) return null
   const position = readEventPosition(record)
@@ -122,10 +135,11 @@ function readCraftedScene(value: unknown): CraftedScene | null {
     position: position || [0, 0, 0],
     createdAt: typeof record.createdAt === 'string' ? record.createdAt : new Date().toISOString(),
     ...(typeof record.thumbnailUrl === 'string' ? { thumbnailUrl: record.thumbnailUrl } : {}),
+    ...(typeof record.model === 'string' ? { model: record.model } : {}),
   }
 }
 
-function readConjuredAsset(value: unknown): ConjuredAsset | null {
+export function readConjuredAsset(value: unknown): ConjuredAsset | null {
   const record = asRecord(value)
   if (!record || typeof record.id !== 'string' || typeof record.prompt !== 'string' || typeof record.provider !== 'string' || typeof record.tier !== 'string') {
     return null
@@ -159,6 +173,8 @@ function readConjuredAsset(value: unknown): ConjuredAsset | null {
     ...(typeof record.animationPreset === 'string' ? { animationPreset: record.animationPreset } : {}),
     ...(typeof record.sourceAssetId === 'string' ? { sourceAssetId: record.sourceAssetId } : {}),
     ...(typeof record.action === 'string' ? { action: record.action as ConjuredAsset['action'] } : {}),
+    ...(typeof record.cost === 'number' ? { cost: record.cost } : {}),
+    ...(asRecord(record.metadata) ? { metadata: record.metadata as ConjuredAsset['metadata'] } : {}),
   }
 }
 

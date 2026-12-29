@@ -5,6 +5,9 @@ import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { mkdir, readFile, writeFile } from 'fs/promises'
 
+import { isLoopbackHostname } from './local-request-guard'
+import { isHostedOasis } from './oasis-profile'
+
 function sanitizeString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
@@ -42,8 +45,19 @@ export interface OpenclawMcpServerDefinition {
   headers?: Record<string, string>
 }
 
+/** The address comes from the request's own headers: on someone's own machine the key only goes to that machine. */
+function keyMayGoTo(baseUrl: string): boolean {
+  if (isHostedOasis()) return true
+  try {
+    const url = new URL(baseUrl)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && isLoopbackHostname(url.hostname)
+  } catch {
+    return false
+  }
+}
+
 export function buildOasisOpenclawMcpDefinition(baseUrl: string): OpenclawMcpServerDefinition {
-  const key = sanitizeString(process.env.OASIS_MCP_KEY)
+  const key = keyMayGoTo(baseUrl) ? sanitizeString(process.env.OASIS_MCP_KEY) : ''
   return {
     url: `${baseUrl}/api/mcp/oasis?agentType=openclaw`,
     transport: 'streamable-http',

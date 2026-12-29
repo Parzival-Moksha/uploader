@@ -4,7 +4,7 @@ import { headOf, missionStatus } from './mission-status'
 import type { MissionLane } from './mission-list'
 import type { EngineAgent } from './carbon-server'
 import { appendMissionLog } from './village-mission-edit'
-import { addOwnNote, appendRunLine, finishOwnMissionText, formatRunNote, ownNotes, type RunResult } from './own-mission'
+import { addOwnNote, appendRunLine, finishOwnMissionText, formatRunNote, ownNotes, type RunNotes, type RunResult } from './own-mission'
 
 /** These are also line breaks to the Python board. Keep the whole draft in one thread entry. */
 export function missionWords(text: string): string {
@@ -35,7 +35,7 @@ export interface FinishRequest {
 
 /** One file revision for Done, its optional words and its run. A blank question carries no decision. `sent`: the words
  * that close the thread and are his own (owner-words.ts); they answer a question he adds nothing to. */
-export function finishMissionText(input: FinishRequest, current: string, receipt: string, agent: EngineAgent | null, at: string, run: RunResult | null, sent = '') {
+export function finishMissionText(input: FinishRequest, current: string, receipt: string, agent: EngineAgent | null, at: string, run: RunResult | null, sent = '', notes: RunNotes = { typed: [], others: [] }) {
   const { lane, text } = input
   const head = headOf(current)
   const ownerTask = lane === 'carbon' && head.by?.toLowerCase() === 'owner' && head.kind === 'task'
@@ -45,7 +45,10 @@ export function finishMissionText(input: FinishRequest, current: string, receipt
   const summary = noAnswer ? 'done without an answer' : 'Done'
   let next = ['reopened', 'done-outcome', 'done-for', 'done-agent'].reduce(removeHeader, current)
   if (run) {
-    if (input.runNote) next = addOwnNote(next, input.runNote, run.endedAt)
+    if (input.runNote) {
+      next = addOwnNote(next, input.runNote, run.endedAt)
+      notes = { ...notes, typed: [...notes.typed, ...ownNotes(next).slice(-1)] } // still in his box at the press
+    }
     next = ownerTask ? finishOwnMissionText(next, run, '') : appendRunLine(next, run)
   }
   if (text) next = appendThread(next, { who: 'the owner', at, text })
@@ -69,7 +72,7 @@ export function finishMissionText(input: FinishRequest, current: string, receipt
   }
   next = setHeader(next, values)
   next = appendMissionLog(next, { who: 'owner', at, text: noAnswer ? summary : 'Done.' })
-  return { markdown: next, noAnswer, taken, runNote: run ? formatRunNote(run, ownNotes(next)) : '' }
+  return { markdown: next, noAnswer, taken, runNote: run ? formatRunNote(run, notes) : '' }
 }
 
 function reopenHow(tools: string, input: FinishRequest): string {

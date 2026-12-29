@@ -19,6 +19,8 @@ import {
   giveUpQuestLink,
   setQuestWorldView,
   setQuestWorldWritable,
+  setFirstQuestsHosted,
+  closeFinishedOverNothing,
   firstQuestsPayXp,
   questStepsPay,
   completeBasicStep,
@@ -38,6 +40,7 @@ import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { freshInstallInputs } from '@/lib/village/quest-signals'
 import { refreshCachedJson } from '@/lib/cached-json'
 import { worldCanBeWritten } from '@/lib/first-quests/welcome'
+import { builtIds, isSweptWorld } from '@/lib/keep/keep-it'
 import { isQuietQuestWorld, questWorldIdOf, questWorldLoaded } from '@/lib/first-quests/quiet-worlds'
 import { useOasisStore } from '@/store/oasisStore'
 import { awardXp, sendFirstStepXp } from '@/hooks/useXp'
@@ -77,8 +80,13 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
   const worldLoaded = useOasisStore(questWorldLoaded)
   const quietWorld = useOasisStore(isQuietQuestWorld)
   useEffect(() => {
+    // Before the view opens, so the finished card never flashes up over a swept plaza.
+    if (hosted && worldLoaded && isSweptWorld(worldId)) {
+      setFirstQuestsHosted(true)
+      closeFinishedOverNothing(builtIds(worldId, 'localStorage', useOasisStore.getState()).length > 0)
+    }
     setQuestWorldView({ world: worldId ? { id: worldId, name: worldName || 'the first world' } : null, loaded: worldLoaded, quiet: quietWorld })
-  }, [worldId, worldName, worldLoaded, quietWorld])
+  }, [worldId, worldName, worldLoaded, quietWorld, hosted])
   // A link whose world never opens (no world list to open it from): the chain stops waiting for it.
   useEffect(() => {
     const timer = window.setTimeout(giveUpQuestLink, LINK_WAIT_MS)

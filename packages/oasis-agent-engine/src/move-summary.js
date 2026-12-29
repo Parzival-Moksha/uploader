@@ -6,6 +6,7 @@
 // runs (local-model.js), else code takes excerpts. Tested: agent-engine-runtime-note.test.ts, agent-engine-local-summary.test.ts.
 // What the owner said has a summary of its own, asked for beside the other: in one text, a flood of agent mail pushed out
 // what he had decided three days before (Conrad, 24 Dec: his price and who had said no; 66 of his 78 messages).
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -120,13 +121,13 @@ export async function runClaudeSummary(prompt, { models = summaryModels(), runOn
 }
 
 export const SUMMARY_SYSTEM = 'You summarise threads. Answer directly: write the summary at once, without planning, drafting or checking it first.';
-function oneClaudeSummary(prompt, { timeoutMs = SUMMARY_TIMEOUT_MS, model, env = {}, signal = null } = {}) {
+function oneClaudeSummary(prompt, { timeoutMs = SUMMARY_TIMEOUT_MS, model, env = {}, signal = null, startFor } = {}) {
   return new Promise((resolve) => {
     let cwd = null;
     try { cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'oasis-move-summary-')); } catch { return resolve(null); }
     let proc;
     try {
-      proc = spawnClaude(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '', '--effort', 'low', '--system-prompt', SUMMARY_SYSTEM, '--model', model], { cwd, env: { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', MAX_THINKING_TOKENS: '0', CLAUDE_CODE_DISABLE_THINKING: '1', CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: '1' } });
+      proc = spawnClaude(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '', '--effort', 'low', '--system-prompt', SUMMARY_SYSTEM, '--model', model], { cwd, startFor, env: { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', MAX_THINKING_TOKENS: '0', CLAUDE_CODE_DISABLE_THINKING: '1', CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: '1' } });
     } catch { fs.rmSync(cwd, { recursive: true, force: true }); return resolve(null); }
     let done = false;
     const finish = (v, grace = 1500) => {
@@ -163,12 +164,33 @@ function oneClaudeSummary(prompt, { timeoutMs = SUMMARY_TIMEOUT_MS, model, env =
   });
 }
 
+/** Longer than this is no summary (1000 words are about 7,000 characters): it is not even looked at, since every agent waits while the engine reads. */
+export const MAX_ANSWER_CHARS = 100_000;
+/** A model's answer without its thinking, in one pass however odd it is (Hacker 2138): each <think> up to its end, then all before an end that has no start. */
+function answerOf(text) {
+  const all = String(text || '');
+  if (all.length > MAX_ANSWER_CHARS) return '';
+  const tag = /<(\/?)think>/gi;
+  let kept = '';
+  let from = 0;
+  let open = -1;
+  for (let m; (m = tag.exec(all));) {
+    if (!m[1]) { if (open < 0) open = m.index; continue; }
+    kept = open < 0 ? '' : kept + all.slice(from, open);
+    from = tag.lastIndex;
+    open = -1;
+  }
+  return (kept + all.slice(from)).trim();
+}
 /** The answer about his words, when it kept to its form. */
-export const hisForm = (text) => { const t = String(text || '').replace(/^[\s\S]*<\/think>/i, '').trim(); return HEADING('HIS WORDS').test(t) ? t : null; };
-const HEADING = (word) => new RegExp(`^[\\s#*_\\d.)-]*${word}\\b`, 'im');
+export const hisForm = (text) => { const t = answerOf(text); return HEADING('HIS WORDS').test(t) ? t : null; };
+/** Is this a whole summary, of either kind? Then its last line is part of it, also when that quotes a limit warning (Hacker 2137). */
+export const wholeSummary = (text) => Boolean(structured(text) || (hisForm(text) && HEADING('STILL ASKED').test(text)));
+// Spaces and tabs only, never \s: that runs on over line breaks, and 99,000 of them held every agent up for seconds (Hacker 2138).
+const HEADING = (word) => new RegExp(`^[ \\t#*_\\d.)-]*${word}\\b`, 'im');
 /** A model's answer counts only when it kept to the form (haiku wrote "I can't write the handoff summary" once in six); its thinking is not part of it. */
 export function structured(text) {
-  const t = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*<\/think>/i, '').trim();
+  const t = answerOf(text);
   return ['DECISIONS', 'DONE', '(?:EXACT )?FILES', 'OPEN'].every((w) => HEADING(w).test(t)) ? t : null;
 }
 
@@ -212,10 +234,12 @@ export function excerptSummary(older) {
  * are injectable for tests.
  * login: () => the environment of the account the engine would pick for an agent right now (skipping one that is out), or
  * null when every account is out: then Claude is not called at all, not a wait for a refusal (Anorak, 9 Dec).
+ * kept: an object of the caller's (one per agent): what a model wrote is left in it, and taken from it as long as the older part
+ * is the same. A move that ends after its summary was written goes on to the next app with that one, not with a second.
  * clean: takes secrets out of what a model is given (the entries themselves come cleaned, before anything was cut).
  * @returns {Promise<{text: string, by: string, coverage: string}|null>}
  */
-export async function summarizeOlder(older, { run = runClaudeSummary, env = process.env, login = () => ({}), file = null, local = null, harnesses = [], excerpt = false, complete = true, maxOut = SUMMARY_MAX_OUT_CHARS, maxHis = HIS_MAX_OUT_CHARS, thread = null, clean = (t) => t, now = Date.now } = {}) {
+export async function summarizeOlder(older, { run = runClaudeSummary, env = process.env, login = () => ({}), startFor, file = null, local = null, harnesses = [], excerpt = false, complete = true, maxOut = SUMMARY_MAX_OUT_CHARS, maxHis = HIS_MAX_OUT_CHARS, thread = null, kept = null, clean = (t) => t, now = Date.now } = {}) {
   if (!talkOf(older).length || !summaryOn(env, file)) return null;
   const from = now();
   const cap = (t, n) => { const v = typeof t === 'string' ? t.trim() : ''; return v.length > n ? `${v.slice(0, n - 1)}…` : v; };
@@ -225,17 +249,19 @@ export async function summarizeOlder(older, { run = runClaudeSummary, env = proc
   const needRest = talkOf(others).length > 0;
   const prompt = (maxChars) => clean(`${SUMMARY_PROMPT}${olderLines(others, { maxChars }).lines.join('\n')}`).toWellFormed();
   const hisPrompt = (maxChars) => clean(`${HIS_PROMPT}${hisLines(older, { maxChars, thread }).lines.join('\n')}`).toWellFormed();
-  const claude = (text, more = {}) => { const acct = login(); return acct ? run(text(), { env: acct, ...more }) : null; };
+  const claude = (text, more = {}) => { const acct = login(); return acct ? run(text(), { env: acct, ...(startFor ? { startFor } : {}), ...more }) : null; };
   // His words and the rest at once: neither takes room or time from the other.
-  let hisHit = null;
-  let restHit = null;
+  const key = kept ? createHash('sha256').update(JSON.stringify([complete, older.map((e) => [e.who || null, e.tool || e.text, e.ts])])).digest('hex') : null;
+  const had = kept?.key === key ? kept : null;
+  let hisHit = asked && had?.his?.text.length <= maxHis ? had.his : null;
+  let restHit = needRest && had?.rest?.text.length <= maxOut ? had.rest : null;
   const take = (by, hisText, restText, hisMax, restMax) => {
     if (!hisHit && hisText) hisHit = { text: hisText, by, coverage: hisCoverage(older, { maxChars: hisMax, complete }) };
     if (!restHit && restText) restHit = { text: restText, by, coverage: summaryCoverage(older, { maxChars: restMax, complete }) };
   };
   const [hisByClaude, byClaude] = await Promise.all([
-    asked ? attempt(() => claude(() => hisPrompt(HIS_MAX_IN_CHARS), { form: hisForm }), maxHis) : '',
-    needRest ? attempt(() => claude(() => prompt(SUMMARY_MAX_IN_CHARS))) : '',
+    asked && !hisHit ? attempt(() => claude(() => hisPrompt(HIS_MAX_IN_CHARS), { form: hisForm }), maxHis) : '',
+    needRest && !restHit ? attempt(() => claude(() => prompt(SUMMARY_MAX_IN_CHARS))) : '',
   ]);
   take('claude', hisByClaude, byClaude, HIS_MAX_IN_CHARS, SUMMARY_MAX_IN_CHARS);
   if ((asked && !hisHit) || (needRest && !restHit)) {
@@ -262,6 +288,7 @@ export async function summarizeOlder(older, { run = runClaudeSummary, env = proc
     ]);
     take(h.id, hisByH, byH, hisMax, restMax);
   }
+  if (kept && (hisHit || restHit)) Object.assign(kept, { key, his: hisHit, rest: restHit });
   // No model wrote it: his own words, each as long as the room lets it be; of the rest, excerpts.
   const hisByCode = asked && !hisHit && excerpt ? await attempt(() => clean(hisLines(older, { maxChars: maxHis, minEach: 120 }).lines.join('\n')), maxHis) : '';
   const byCode = needRest && !restHit && excerpt ? await attempt(() => excerptSummary(others)) : '';

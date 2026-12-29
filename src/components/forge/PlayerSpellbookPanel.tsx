@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { useUILayer } from '@/lib/input-manager'
 import { useAudioManager } from '@/lib/audio-manager'
 import { useOasisStore } from '@/store/oasisStore'
@@ -16,6 +16,7 @@ import { showFullOasisNote } from './full-oasis-note'
 import { matchesControl } from '@/lib/controls/keybindings'
 import { PooledImage, keepImages } from '@/lib/ui-kit/image-pool'
 import { spellPickAction } from '@/lib/spell-pick'
+import { getFirstQuests } from '@/lib/first-quests/state'
 import {
   SPELLBOOK_PAGE_ICON,
   SPELLBOOK_PAGE_IDS,
@@ -123,6 +124,14 @@ export function PlayerSpellbookPanel({
     return () => window.removeEventListener('oasis:open-spellbook', onOpen)
   }, [visiblePages])
   const [highlightSpellId, setHighlightSpellId] = useState<SpellId | null>(null)
+  // While the first quest asks to put something down, the book opens on Build with the Object Gallery lit, not on the
+  // weapons (Onlin0r, 26 Dec, played as a stranger). Before the first paint, so Combat never flashes by.
+  useLayoutEffect(() => {
+    if (!visible || !isOpen || getFirstQuests().current !== 'place-thing') return
+    setActivePage('recipe-catalog')
+    setHighlightSpellId('catalog-place')
+    return () => setHighlightSpellId(null)
+  }, [visible, isOpen])
   const featureKeys = useFeatureKeys(Boolean(visible && isOpen))
   const selectedSpellId = useOasisStore(s => s.selectedSpellId)
   const { settings } = useContext(SettingsContext)
@@ -211,7 +220,7 @@ export function PlayerSpellbookPanel({
       // A column: the header and the chapters take what they need and the spells scroll in what is left, to the last one
       // (the owner, 28 Nov, on his phone: "I cannot scroll all the way down to where I would see the ice bolt"). On a
       // phone the book reaches the bottom of the visible screen (100dvh, above the browser's bar).
-      className="fixed left-[10.25rem] top-4 z-[var(--z-place)] flex w-[min(760px,calc(100vw-11.5rem))] max-h-[calc(100dvh-2rem)] flex-col overflow-hidden bg-[#050403]/82 text-white max-[700px]:bottom-[calc(env(safe-area-inset-bottom,0px)+8px)] max-[700px]:left-[118px] max-[700px]:right-2 max-[700px]:top-[82px] max-[700px]:w-auto max-[700px]:max-h-none [@media(max-height:500px)_and_(orientation:landscape)]:bottom-[102px] [@media(max-height:500px)_and_(orientation:landscape)]:left-[128px] [@media(max-height:500px)_and_(orientation:landscape)]:right-[132px] [@media(max-height:500px)_and_(orientation:landscape)]:top-2 [@media(max-height:500px)_and_(orientation:landscape)]:w-auto [@media(max-height:500px)_and_(orientation:landscape)]:max-h-none"
+      className="fixed left-[10.25rem] top-4 z-[var(--z-place)] flex w-[min(760px,calc(100vw-11.5rem))] max-h-[calc(100dvh-2rem)] flex-col overflow-hidden bg-[#050403]/82 text-white max-[700px]:bottom-[calc(env(safe-area-inset-bottom,0px)+8px)] max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[max(8px,env(safe-area-inset-top,0px))] max-[700px]:w-auto max-[700px]:max-h-none [@media(max-height:500px)_and_(orientation:landscape)]:bottom-[102px] [@media(max-height:500px)_and_(orientation:landscape)]:left-[128px] [@media(max-height:500px)_and_(orientation:landscape)]:right-[132px] [@media(max-height:500px)_and_(orientation:landscape)]:top-2 [@media(max-height:500px)_and_(orientation:landscape)]:w-auto [@media(max-height:500px)_and_(orientation:landscape)]:max-h-none"
       style={{
         fontFamily: spellbookFont,
         // No border (the owner, 2026-11-19 and 20): the page fades into the world over its last 16 px.

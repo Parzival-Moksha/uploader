@@ -20,6 +20,7 @@ import { FunctionalCards, FUNCTIONAL_COUNT, MODEL_CATALOG } from './FunctionalCa
 import { showNotice } from './GlobalNotice'
 import { CraftedPreviewPanel, ModelPreviewPanel } from './ModelPreview'
 import { CONJURE_PORTAL_URL } from '@/lib/oasis-origins'
+import { uploadToLibrary } from '@/lib/media/library-files'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const DEMO_ROUTER_PATH = `${OASIS_BASE}/ab12`.replace(/\/{2,}/g, '/')
@@ -172,11 +173,8 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
 
   const handleUpload = useCallback(async (files: FileList | null) => {
     if (!files) return
-    for (const file of Array.from(files)) {
-      const formData = new FormData()
-      formData.append('file', file)
-      await fetch(`${OASIS_BASE}/api/media/upload`, { method: 'POST', body: formData })
-    }
+    const refused = await uploadToLibrary(Array.from(files), useOasisStore.getState().activeWorldId)
+    if (refused.length) showNotice(refused.join('\n'), 'warn', { sticky: true })
     if (fileInputRef.current) fileInputRef.current.value = ''
     await fetchMedia()
   }, [fetchMedia])

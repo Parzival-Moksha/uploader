@@ -31,15 +31,46 @@ const HAVE = '#34d399'
 type Filter = 'all' | 'mine' | 'get'
 const FILTER_WORD: Record<Filter, string> = { all: 'All', mine: 'Mine', get: 'To get' }
 
+/** Keys that actually have a site PNG in public/ui/keys (excludes pexels, openai-realtime, gpu so no 404s fire, and registrar which draws its own domain sign). */
+const SITE_ICONS = new Set([
+  'ads', 'agentmail', 'anthropic', 'appledev', 'assemblyai', 'card', 'chatgpt', 'claude', 'comet', 'coverr',
+  'cryptowallet', 'deepgram', 'elevenlabs', 'fal', 'gemini', 'giphy', 'github', 'google', 'googleplay', 'grok',
+  'groq', 'instagram', 'linkedin', 'mac', 'meshy', 'minimax', 'mistral', 'netlify', 'openai', 'openrouter',
+  'paidstock', 'pi', 'pixabay', 'resend', 'speechmatics', 'stability', 'stripe', 'supabase', 'telegram', 'telnyx',
+  'tripo', 'twilio', 'vercel', 'vps', 'whatsapp', 'xai',
+])
+
 /** Keys with a CC0 brand icon in public/ui/keys-open (Simple Icons, see its NOTICE.md). */
-const OPEN_ICONS = new Set(['anthropic', 'claude', 'github', 'google', 'netlify', 'openrouter', 'registrar', 'resend', 'stripe', 'supabase', 'vercel', 'xai', 'gemini', 'grok', 'elevenlabs', 'deepgram', 'mistral', 'giphy', 'telegram', 'whatsapp', 'googleplay', 'appledev', 'pixabay', 'card', 'instagram', 'ads', 'comet', 'vps', 'pi', 'mac'])
+const OPEN_ICONS = new Set(['anthropic', 'claude', 'github', 'google', 'netlify', 'openrouter', 'resend', 'stripe', 'supabase', 'vercel', 'xai', 'gemini', 'grok', 'elevenlabs', 'deepgram', 'mistral', 'giphy', 'telegram', 'whatsapp', 'googleplay', 'appledev', 'pixabay', 'card', 'instagram', 'ads', 'comet', 'vps', 'pi', 'mac'])
+
+export type KeyLogoStage = 'domain' | 'site' | 'open' | 'initials'
+
+/** Initial icon stage for a key id: never asks the browser for a missing PNG. */
+export function initialKeyLogoStage(id: string): KeyLogoStage {
+  if (id === 'registrar') return 'domain'
+  if (SITE_ICONS.has(id)) return 'site'
+  if (OPEN_ICONS.has(id)) return 'open'
+  return 'initials'
+}
+
+/** Simple globe sign for "A domain" (instead of Vercel's triangle). */
+function DomainSign({ size, color }: { size: number; color: string }) {
+  return (
+    <svg aria-hidden width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9.5" />
+      <ellipse cx="12" cy="12" rx="4.2" ry="9.5" />
+      <path d="M2.8 12h18.4M4.3 7.5h15.4M4.3 16.5h15.4" />
+    </svg>
+  )
+}
 
 /**
- * The provider's logo: the owner's own copy has the sites' icons (public/ui/keys, never shipped); the package
- * has the CC0 Simple Icons set (public/ui/keys-open), drawn in one plain colour; otherwise the key's initials.
+ * The provider's logo: "A domain" draws its own globe sign; the owner's own copy has the sites' icons
+ * (public/ui/keys, never shipped); the package has the CC0 Simple Icons set (public/ui/keys-open), drawn
+ * in one plain colour; otherwise the key's initials with no missing-file request.
  */
 function Logo({ item, size = 40 }: { item: KeychainKeyView; size?: number }) {
-  const [stage, setStage] = useState<'site' | 'open' | 'initials'>('site')
+  const [stage, setStage] = useState<KeyLogoStage>(() => initialKeyLogoStage(item.id))
   const color = ACADEMY_KEY_COLOR[item.kind]
   const held = item.state === 'have'
   const frame: CSSProperties = {
@@ -55,6 +86,7 @@ function Logo({ item, size = 40 }: { item: KeychainKeyView; size?: number }) {
   const openUrl = `/ui/keys-open/${item.id}.svg`
   return (
     <span data-key-logo={item.id} data-logo-stage={stage} className="flex shrink-0 items-center justify-center overflow-hidden" style={frame}>
+      {stage === 'domain' && <DomainSign size={inner} color="#e5e7eb" />}
       {stage === 'site' && <img src={`/ui/keys/${item.id}.png`} alt="" width={inner} height={inner} draggable={false} onError={() => setStage(OPEN_ICONS.has(item.id) ? 'open' : 'initials')} style={{ width: inner, height: inner, objectFit: 'contain' }} />}
       {/* One plain colour, the shape unchanged: the icon is a mask over a flat fill. */}
       {stage === 'open' && <span aria-hidden style={{ width: inner, height: inner, background: '#e5e7eb', WebkitMaskImage: `url(${openUrl})`, maskImage: `url(${openUrl})`, WebkitMaskSize: 'contain', maskSize: 'contain', WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat', WebkitMaskPosition: 'center', maskPosition: 'center' }} />}

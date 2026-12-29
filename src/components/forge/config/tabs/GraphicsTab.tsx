@@ -93,8 +93,8 @@ const SHADOW_QUALITY_HINT: Record<ShadowQuality, string> = {
 const SHADOW_REFRESH_OPTIONS: Array<{ value: ShadowRefresh; label: string }> = [
   { value: 'auto', label: 'Auto' }, { value: 'frame', label: 'Every frame' }, { value: '60', label: '60/s' }, { value: '30', label: '30/s' },
 ]
-const SHADOW_REFRESH_HINT: Record<ShadowRefresh, string> = {
-  auto: 'Every frame while something moves, 60 times a second otherwise.',
+export const SHADOW_REFRESH_HINT: Record<ShadowRefresh, string> = {
+  auto: 'Smooth on fast screens while something moves, 60 times a second when nothing does.',
   frame: 'Redrawn on every frame. Smoothest, costs the most.',
   '60': 'At most 60 times a second: a moving shadow steps a little on a fast screen.',
   '30': 'At most 30 times a second: cheapest, visibly steps behind moving bodies.',

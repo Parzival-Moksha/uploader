@@ -79,6 +79,9 @@ export const KIT_CSS = `
 .kit-dialog { width: min(460px, calc(100vw - 32px)); animation: kitPop 260ms cubic-bezier(0.2, 1.3, 0.4, 1) both; }
 .kit-dialog-body { font-size: 14px; line-height: 1.45; padding: 4px 16px 6px; }
 .kit-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px 14px; }
+.kit-dialog[data-wide="1"] { width: min(600px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+.kit-dialog[data-wide="1"] > .kit-dialog-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+.kit-dialog[data-wide="1"] > .kit-dialog-actions { flex: none; flex-wrap: wrap; align-items: center; }
 @keyframes kitFade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes kitPop { from { opacity: 0; transform: scale(0.86) translateY(10px); } to { opacity: 1; transform: none; } }
 .kit-dialog[data-danger="1"] { animation: kitPop 260ms cubic-bezier(0.2, 1.3, 0.4, 1) both, kitDangerPulse 2.4s ease-in-out 300ms infinite; }

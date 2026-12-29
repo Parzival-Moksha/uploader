@@ -6,10 +6,11 @@
 // minute. The sky now has its own boundary, with SkyStandIn as its fallback, and FirstLight lights the
 // world while it has no lights of its own yet (they come with the world's data).
 
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
+import { useFrameWhen } from '../../lib/use-frame-when'
 import { useOasisStore } from '../../store/oasisStore'
 import { isCollabWorldFenced, useCollabSession } from '../../lib/collab/collab-session'
 import { skyPreviewPath } from '../../lib/sky-backgrounds'
@@ -53,31 +54,51 @@ export function SkyStandIn({ backgroundId }: { backgroundId?: string | null }) {
 }
 
 const FIRST_LIGHT = 'oasisFirstLight'
+
+/** The world's lights are looked for every frame this long, then now and then (a world whose only lights are hidden). */
+const EAGER_MS = 10_000
 const CHECK_MS = 500
 
-/** A sky light and a sun while the world has no lights of its own in the scene (not yet in its data, or still loading). */
+/** Is there a light in view that is not one of the stand-ins? */
+export function hasOwnLight(scene: THREE.Object3D): boolean {
+  let found = false
+  scene.traverseVisible(o => { if (!found && (o as THREE.Light).isLight && !o.userData[FIRST_LIGHT]) found = true })
+  return found
+}
+
+/**
+ * A sky light and a sun while the world has no lights of its own in the scene (not yet in its data, or still loading).
+ * They leave in the frame the world's lights arrive, before it is drawn: the number of lights is part of every shader,
+ * so one frame with both compiled the world's first materials for lights that were about to go (27 Dec, Oasis Dusk:
+ * five materials, 0.9 s, with the world already in view).
+ */
 export function FirstLight() {
   const hasWorldLights = useOasisStore(s => s.worldLights.length > 0)
   const scene = useThree(s => s.scene)
+  const group = useRef<THREE.Group>(null)
   const [lit, setLit] = useState(false)
+  const search = useRef({ since: 0, last: 0 })
   useEffect(() => {
-    if (!hasWorldLights) { setLit(false); return }
-    const check = () => {
-      let found = false
-      scene.traverseVisible(o => { if (!found && (o as THREE.Light).isLight && !o.userData[FIRST_LIGHT]) found = true })
-      if (found) setLit(true)
-      return found
-    }
-    if (check()) return
-    const timer = window.setInterval(() => { if (check()) window.clearInterval(timer) }, CHECK_MS)
-    return () => window.clearInterval(timer)
-  }, [hasWorldLights, scene])
+    search.current = { since: performance.now(), last: 0 }
+    if (hasWorldLights) return
+    setLit(false)
+    // The world's lights went just as the stand-ins were leaving: the same group stays, so it must show again.
+    if (group.current) group.current.visible = true
+  }, [hasWorldLights])
+  useFrameWhen(hasWorldLights && !lit, () => {
+    const now = performance.now()
+    if (now - search.current.since > EAGER_MS && now - search.current.last < CHECK_MS) return
+    search.current.last = now
+    if (!hasOwnLight(scene)) return
+    if (group.current) group.current.visible = false
+    setLit(true)
+  })
   if (hasWorldLights && lit) return null
   return (
-    <>
+    <group ref={group}>
       <hemisphereLight args={['#c9d8ff', '#5a4632', 1.4]} userData={{ [FIRST_LIGHT]: true }} />
       <directionalLight position={[30, 50, 20]} intensity={1.6} color="#fff1dc" userData={{ [FIRST_LIGHT]: true }} />
-    </>
+    </group>
   )
 }
 

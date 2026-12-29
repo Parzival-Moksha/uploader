@@ -3,7 +3,7 @@
 // The picture on each main-menu tile, drawn in SVG (no image files). Each has its own palette,
 // its own surface pattern and one emblem.
 
-export type MenuTileId = 'mindcraft' | 'character' | 'config' | 'help' | 'invite' | 'continue' | 'feedback'
+export type MenuTileId = 'mindcraft' | 'character' | 'config' | 'help' | 'invite' | 'continue' | 'feedback' | 'own'
 
 export interface MenuTileDef {
   id: MenuTileId
@@ -27,7 +27,11 @@ export const MENU_TILES: MenuTileDef[] = [
  * Delete Mindcraft and add feedback. Prominent, big"): Feedback first, no Mindcraft, no Continue.
  */
 export const FEEDBACK_TILE: MenuTileDef = { id: 'feedback', label: 'Feedback', sub: 'What broke, what you loved', accent: '#ff7ab8' }
-export const HOSTED_MENU_TILES: MenuTileDef[] = [FEEDBACK_TILE, ...MENU_TILES.filter(t => t.id !== 'mindcraft' && t.id !== 'continue')]
+/** The way from a visit to an Oasis of one's own (Onlin0r, 26 Dec, played as a stranger: nothing in the demo said there is one). */
+export const OWN_TILE: MenuTileDef = { id: 'own', label: 'Your own Oasis', sub: 'Free, on your computer', accent: '#ffd66b' }
+export const HOSTED_MENU_TILES: MenuTileDef[] = [FEEDBACK_TILE, ...MENU_TILES.filter(t => t.id !== 'mindcraft' && t.id !== 'continue'), OWN_TILE]
+/** Each tile's painting. "Your own Oasis" shows the one of Continue, which the deployed Oasis's menu does not have. */
+export const menuTilePainting = (id: MenuTileId) => `/ui/menu/tiles/${id === 'own' ? 'continue' : id}.webp`
 
 const W = 200
 const H = 150
@@ -195,7 +199,7 @@ function Art({ id }: { id: MenuTileId }) {
 
 export function GameMenuTileArt({ id: asked }: { id: MenuTileId }) {
   // Feedback has no drawing of its own: it wears Help's.
-  const id: MenuTileId = asked === 'feedback' ? 'help' : asked
+  const id: MenuTileId = asked === 'feedback' ? 'help' : asked === 'own' ? 'continue' : asked
   return (
     <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid slice" width="100%" height="100%" aria-hidden>
       <Art id={id} />

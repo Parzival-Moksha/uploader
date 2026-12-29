@@ -20,6 +20,9 @@ import { KeyboardControls, Stars, Grid, Environment, Html } from '@react-three/d
 import React, { Fragment, Suspense, useState, useRef, useContext, useEffect, useMemo, useTransition, useCallback, useSyncExternalStore, memo } from 'react'
 import * as THREE from 'three'
 import '../lib/draco-path'
+import '../lib/forge/float-bone-indices'
+import '../lib/forge/safe-normals'
+import '../lib/forge/centroid-vertex-colors' // before any material compiles
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ─═̷─═̷─🌐─═̷─═̷─{ BASEPATH ASSET RESOLVER }─═̷─═̷─🌐─═̷─═̷─
@@ -27,6 +30,8 @@ import '../lib/draco-path'
 // THREE.DefaultLoadingManager intercepts ALL asset fetches before they fire.
 // ═══════════════════════════════════════════════════════════════════════════════
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
+/** For a helper that is only drawn: no ray ever meets it. */
+const catchNoRay = () => {}
 if (OASIS_BASE) {
   THREE.DefaultLoadingManager.setURLModifier((url: string) => {
     if (url.startsWith('/') && !url.startsWith(OASIS_BASE)) {
@@ -97,7 +102,10 @@ import { thirdPersonAimNear } from '@/lib/aim-near'
 import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID, WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { preloadPortalRevealRoll } from '@/lib/portal-transition-settings'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
-import { placeDroppedMedia } from '@/lib/forge/place-media-here'
+import { worldIsThere } from '@/lib/forge/opening-view'
+import { dropFilesOnPage, dropRow } from '@/lib/forge/drop-on-page'
+import { uploadMaxMb } from '@/lib/media/upload-limits'
+import { getCameraSnapshot } from '@/lib/camera-bridge'
 import { CameraController as CameraControllerComponent, sprintRef, useFpsKeyboardMap } from './CameraController'
 import { preloadSoundUrl, useAudioManager } from '@/lib/audio-manager'
 import { preloadSpellSoundManifest, spellSoundFor, spellSoundUrlsFor } from '@/lib/spell-sounds'
@@ -105,6 +113,7 @@ import { syncOnlyWhatShips } from '@/lib/only-what-ships'
 import { UpgradeRailButton } from '@/components/forge/UpgradeRailButton'
 import { writeBrowserStorage } from '@/lib/browser-storage'
 import { isProbablyMobileDevice, useMobileControls } from '@/lib/mobile-controls'
+import { clickFirst } from '@/lib/click-first'
 import { installHeldKeysRelease } from '@/lib/held-keys'
 import { useIsHostedOasis, useOasisCapabilities } from '@/lib/oasis-mode-client'
 import { isLocalOasisPage } from '@/lib/oasis-profile'
@@ -145,6 +154,7 @@ import { PaintBrushPanel } from './forge/PaintBrushPanel'
 import { Text3DPanel } from './forge/Text3DPanel'
 import { SpellTabHost } from './forge/spelltabs/SpellTabHost'
 import { RoomChip } from './forge/RoomChip'
+import { RoomWaitLine } from './forge/RoomWaitLine'
 import { OnlineSign } from './online/OnlineSign'
 import { WorldMenuHost } from './forge/WorldMenuHost'
 import { WorldPreviewCapture } from './forge/WorldPreviewCapture'
@@ -153,7 +163,7 @@ import { GameMenuButton } from './forge/GameMenuButton'
 import { GAME_HUD_TEXT, GameKeycap } from './forge/GameKeycap'
 import { VoiceTypeMic } from './forge/VoiceTypeMic'
 import { PerfHeartbeat } from './forge/PerfHeartbeat'
-import { SunShadows } from './forge/SunShadows'
+import { SunShadows, canvasShadows } from './forge/SunShadows'
 import { RenderHygiene } from './forge/RenderHygiene'
 import { FlopSaverDriver } from './forge/FlopSaverDriver'
 import { CameraRange, SceneWarmup } from './forge/SceneWarmup'
@@ -168,6 +178,7 @@ import { WorldMapHost } from './forge/WorldMapHost'
 import { CharacterRailButton } from './village/CharacterRailButton'
 import { SpellsNudge } from './forge/SpellsNudge'
 import { PhonePlacementBar } from './forge/PhonePlacementBar'
+import { ControlsHint } from './forge/ControlsHint'
 import { DemoCreditsChip } from './forge/DemoCreditsChip'
 import { GameMenuCameraDrift } from './game-menu/GameMenuCameraDrift'
 import { OasisVRHost } from './vr/OasisVRHost'
@@ -197,6 +208,7 @@ import { FirstMinuteLayer } from './forge/FirstMinuteLayer'
 import { ThreeSpellsLoadWatch } from './forge/three-spells/ThreeSpellsLoadWatch'
 import { ThreeSpellsOverlay } from './forge/three-spells/ThreeSpellsOverlay'
 import { FirstQuestsLayer } from './forge/first-quests/FirstQuestsLayer'
+import { KeepIt } from './forge/keep/KeepIt'
 import { TargetDummy } from './forge/first-minute/TargetDummy'
 import { QuestWorldLayer } from './forge/first-quests/QuestWorldLayer'
 import { FirstMinuteOverlay } from './forge/FirstMinuteOverlay'
@@ -246,6 +258,7 @@ function PointerLockRaycaster() {
     set({
       events: {
         ...currentEvents,
+        filter: clickFirst,
         compute: (event, state) => {
           const locked = Boolean(document.pointerLockElement)
           // A null camera tells R3F to skip intersections for this event.
@@ -552,34 +565,20 @@ function writeSettingsMenuOpacity(value: number) {
 // The sharp sky picture a sky draws on a sphere (SkyPictureSphere), or null.
 function skyPictureUrl(backgroundId: string): string | null {
   const sky = SKY_BACKGROUNDS.find(s => s.id === backgroundId)
-  return sky && 'preset' in sky && sky.preset && 'backgroundPath' in sky && sky.backgroundPath ? `${OASIS_BASE}${sky.backgroundPath}` : null
+  return sky && 'backgroundPath' in sky ? `${OASIS_BASE}${sky.backgroundPath}` : null
 }
 
 function SkyBackgroundInner({ backgroundId }: { backgroundId: string }) {
   const skyConfig = SKY_BACKGROUNDS.find(s => s.id === backgroundId) || SKY_BACKGROUNDS[0]
 
-  // drei built-in preset (CDN-hosted HDR) — sets both background AND environment (IBL)
-  // NOTE: CDN presets (forest, city, dawn, sunset) can fail if CDN is unreachable.
-  // ErrorBoundary in SkyBackground catches this — falls back to procedural stars.
-  if ('preset' in skyConfig && skyConfig.preset) {
-    const preset = skyConfig.preset
-    // A sharp picture for the background where there is one, on a sphere (an sRGB picture, not drei's half-float
-    // cube: Merge Kid, 14 Dec); the preset's small HDR still lights the scene.
-    if ('backgroundPath' in skyConfig && skyConfig.backgroundPath) {
-      return (
-        <>
-          <SkyPictureSphere url={`${OASIS_BASE}${skyConfig.backgroundPath}`} />
-          <Environment preset={preset as any} />
-        </>
-      )
-    }
+  // A sharp picture for the background, on a sphere (an sRGB picture, not drei's half-float cube: Merge Kid, 14 Dec);
+  // the same sky's small HDR lights the scene.
+  if ('backgroundPath' in skyConfig) {
     return (
-      <Environment
-        preset={preset as any}
-        background
-        backgroundBlurriness={0}
-        backgroundIntensity={1}
-      />
+      <>
+        <SkyPictureSphere url={`${OASIS_BASE}${skyConfig.backgroundPath}`} />
+        <Environment files={`${OASIS_BASE}${skyConfig.envPath}`} />
+      </>
     )
   }
 
@@ -615,10 +614,12 @@ function SkyBackgroundInner({ backgroundId }: { backgroundId: string }) {
 }
 
 // Error boundary for sky loading failures (CDN down, missing HDR, etc.)
-class SkyErrorBoundary extends React.Component<{ children: React.ReactNode; fallback: React.ReactNode }, { hasError: boolean }> {
+class SkyErrorBoundary extends React.Component<{ children: React.ReactNode; fallback: React.ReactNode; sky: string }, { hasError: boolean }> {
   state = { hasError: false }
   static getDerivedStateFromError() { return { hasError: true } }
   componentDidCatch(error: Error) { console.warn('[Sky] Failed to load sky background, falling back to stars:', error.message) }
+  // One sky that is missing costs that sky, not every sky picked after it.
+  componentDidUpdate(before: { sky: string }) { if (before.sky !== this.props.sky && this.state.hasError) this.setState({ hasError: false }) }
   render() { return this.state.hasError ? this.fallback : this.props.children }
   get fallback() { return this.props.fallback }
 }
@@ -632,7 +633,7 @@ function SkyBackground({ backgroundId }: { backgroundId: string }) {
     startTransition(() => setActiveId(backgroundId))
   }, [backgroundId])
   return (
-    <SkyErrorBoundary fallback={<Stars radius={100} depth={50} count={5000} factor={4} saturation={0} fade speed={0.3} />}>
+    <SkyErrorBoundary sky={activeId} fallback={<Stars radius={100} depth={50} count={5000} factor={4} saturation={0} fade speed={0.3} />}>
       <SkyBackgroundInner backgroundId={activeId} />
     </SkyErrorBoundary>
   )
@@ -836,7 +837,15 @@ function PostProcessing() {
   // an effect that is switched on; it never turns one on, nor starts the stack (lib/post-effects.ts, 24 Nov).
   const mobileOasis = useIsMobileOasis()
 
-  if (vrActive || !postEffectsNeeded({ bloom: bloomEnabled, vignette: vignetteEnabled, chromatic: chromaticEnabled })) return null
+  const effectsOn = postEffectsNeeded({ bloom: bloomEnabled, vignette: vignetteEnabled, chromatic: chromaticEnabled })
+  // Keep the linear render target after the effects first turn on. Draws to
+  // the screen would change every lit shader's output color space at once.
+  const [composerUsed, setComposerUsed] = useState(false)
+  useEffect(() => {
+    if (!vrActive && effectsOn) setComposerUsed(true)
+  }, [vrActive, effectsOn])
+
+  if (vrActive || (!effectsOn && (mobileOasis || !composerUsed))) return null
 
   return (
     <PostEffectsRig
@@ -1201,6 +1210,7 @@ const SceneCanvas = memo(function SceneCanvas({
       // No dpr prop: R3F re-applies it on every render of this Canvas, undoing FlopSaver's resolution steps (the
       // canvas then resized back and forth). The phone cap (1.5 device pixels per CSS pixel) is in FlopSaverDriver.
       gl={{ antialias: true, stencil: true }}
+      shadows={canvasShadows}
       onCreated={({ gl }) => {
         // Initial startup is signaled by ScenePlayableSignal after
         // the world state is ready and the canvas has rendered that state.
@@ -1232,6 +1242,8 @@ const SceneCanvas = memo(function SceneCanvas({
             </Suspense>
           </>
         ) : <SkyStandIn backgroundId={worldSkyBackground || undefined} />}
+        {/* A world without a sky picture is complete as it is: the first one it gets melts in like every later one. */}
+        {!worldSkyBackground && skyAfterWalkable && playableWorldReady && <SkyShownSignal />}
         {/* A sky light and a sun until the world's own lights have arrived */}
         <FirstLight />
         {/* The sky and ground a world had last time, shown before its data arrives */}
@@ -1269,6 +1281,8 @@ const SceneCanvas = memo(function SceneCanvas({
             fadeDistance={50}
             fadeStrength={1}
             infiniteGrid
+            // Only its shader lays it flat: to a ray it stands upright, a 50 m wall through the middle of the world.
+            raycast={catchNoRay}
           />
         )}
 
@@ -1298,6 +1312,8 @@ const SceneCanvas = memo(function SceneCanvas({
         {!activeWorldIsGoogleForm && !collabPage && <ThreeSpellsLoadWatch />}
         {/* First quests on a fresh install (src/lib/first-quests/state.ts): decides once, ticks quests 1 to 3. */}
         {!activeWorldIsGoogleForm && !collabPage && <FirstQuestsLayer hosted={hostedMode} />}
+        {/* "Keep it": the plaza is swept every night, so what a visitor built there can become a world of their own. */}
+        {hostedMode && !collabPage && <KeepIt />}
         {/* Its target, the straw dummy you see (Wizard's; renders nothing until the switch places it). */}
         {!collabPage && <TargetDummy />}
         {/* The first quests' world side: the lit ring, the dummy's place, the summon circle (Wizard's; nothing unless the chain is on). */}
@@ -1442,7 +1458,6 @@ export default function Scene() {
   const isViewMode = useOasisStore(s => s.isViewMode)
   const isViewModeEditable = useOasisStore(s => s.isViewModeEditable)
   const viewingWorldId = useOasisStore(s => s.viewingWorldId)
-  const viewingWorldMeta = useOasisStore(s => s.viewingWorldMeta)
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const worldReady = useOasisStore(s => s._worldReady)
   const worldRegistry = useOasisStore(s => s.worldRegistry)
@@ -1484,9 +1499,7 @@ export default function Scene() {
   const worldFromRoom = useOasisStore(s => s._worldFromRoom)
   const isPortalZeroWorld = activeWorldId === WELCOME_HUB_WORLD_ID && !worldFromRoom
   const playableWorldId = isViewMode ? (viewingWorldId || activeWorldId) : activeWorldId
-  const playableWorldReady = isViewMode
-    ? Boolean(viewingWorldMeta?.id || (isViewModeEditable && worldReady))
-    : worldReady
+  const playableWorldReady = useOasisStore(worldIsThere)
   const armedSpell = useOasisStore(s => s.selectedSpellId)
   const armedSound = armedSpell ? settings.spellSounds?.[armedSpell] : undefined
   useEffect(() => {
@@ -2410,6 +2423,7 @@ export default function Scene() {
         {/* The Spells nudge: a newcomer who has never opened Spells sees it glow, with "Cast a spell" leaning on it (SpellsNudge.tsx). */}
         {!activeWorldIsGoogleForm && !slideDeck && !collabPage && <SpellsNudge hosted={hostedMode} />}
         <PhonePlacementBar />
+        {!activeWorldIsGoogleForm && !slideDeck && !collabPage && <ControlsHint hosted={hostedMode} />}
 
         {/* The deployed Oasis's credits, always in view under the rail, taking no taps (DemoCreditsChip; nothing elsewhere). */}
         <DemoCreditsChip />
@@ -2475,6 +2489,7 @@ export default function Scene() {
       {/* Which room of this world, and a way to a friend's (only while a room server is connected). */}
       {/* A slide deck is a presentation: the room chip would sit behind its Present button, and its rooms mean nothing there (the owner, 15 Dec). */}
       {!slideDeck && <RoomChip />}
+      {!slideDeck && <RoomWaitLine />}
       {/* In an online world: its name, who is there, and Go Local. */}
       <OnlineSign />
 
@@ -2548,7 +2563,13 @@ export default function Scene() {
       {hasActiveAgentWindows && <AgentWindowPortals />}
 
       {/* ░▒▓ IMAGE DROP ZONE — drag & drop images into the world ▓▒░ */}
-      {canUseLocalPanels && !hideEditTools && <ImageDropZone />}
+      {canUseLocalPanels && (
+        <ImageDropZone
+          closed={!activeWorldWriteKnown ? 'The world is still opening. Drop it again in a moment.'
+            : !activeWorldCanWrite ? 'You can only look around in this world, so nothing can be dropped here.' : null}
+          beforePlacing={leavePlayForBuilding}
+        />
+      )}
 
       {/* 📤 Upload Panel — focused mp3/mp4/image upload triggered from spellbook */}
       <UploadPanel />
@@ -2574,10 +2595,13 @@ export default function Scene() {
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // IMAGE DROP ZONE — drag & drop images into the Oasis world
-// ░▒▓ Covers full viewport, uploads via /api/media/upload, places at camera target ▓▒░
+// ░▒▓ Covers the whole page; what lands where, and what is said when it does not: lib/forge/drop-on-page.ts ▓▒░
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function ImageDropZone() {
+/** `closed`: why nothing can be dropped here now (said at the drop). In Play mode a drop leaves play first, like every way into building. */
+function ImageDropZone({ closed, beforePlacing }: { closed: string | null; beforePlacing: () => void }) {
+  const doorRef = useRef({ closed, beforePlacing })
+  doorRef.current = { closed, beforePlacing }
   const [dropping, setDropping] = useState(false)
   const [uploading, setUploading] = useState(false)
   const dragCountRef = useRef(0)
@@ -2611,18 +2635,26 @@ function ImageDropZone() {
       setDropping(false)
       dragCountRef.current = 0
 
-      const mediaFiles = Array.from(e.dataTransfer?.files || []).filter(f => f.type.startsWith('image/') || f.type.startsWith('video/'))
-      if (mediaFiles.length === 0) return
+      const files = Array.from(e.dataTransfer?.files || [])
+      if (files.length === 0) return
+      if (doorRef.current.closed) { showNotice(doorRef.current.closed, 'warn', { hint: true }); return }
 
       setUploading(true)
       // The whole batch belongs to the world it was dropped in (lib/forge/place-media-here.ts).
       try {
-        await placeDroppedMedia(mediaFiles, async file => {
-          const formData = new FormData()
-          formData.append('file', file as File)
-          const res = await fetch('/api/media/upload', { method: 'POST', body: formData })
-          if (!res.ok) { console.error('[Drop] Upload failed:', await res.text()); return null }
-          return await res.json()
+        await dropFilesOnPage(files, {
+          worldId: useOasisStore.getState().activeWorldId,
+          // Before the player as they stand at the drop.
+          row: count => {
+            const input = useInputManager.getState()
+            const mode = input.inputState === 'ui-focused' ? input._previousCameraState : input.inputState
+            return dropRow(getCameraSnapshot(), mode === 'third-person' ? getPlayerAvatarPose()?.position ?? null : null, count, () => {
+              const { placedCatalogAssets, transforms } = useOasisStore.getState()
+              return placedCatalogAssets.map(a => transforms[a.id]?.position ?? a.position)
+            })
+          },
+          tell: line => showNotice(line, 'warn', { sticky: true }),
+          before: () => doorRef.current.beforePlacing(),
         })
       } finally {
         setUploading(false)
@@ -2649,7 +2681,7 @@ function ImageDropZone() {
           <div className="text-center">
             <div className="text-6xl mb-4">🖼️</div>
             <div className="text-sky-400 text-2xl font-bold tracking-wide">Drop media into the Oasis</div>
-            <div className="text-white/50 text-sm mt-2">Images (PNG, JPG, WebP, GIF) + Videos (MP4, WebM) — up to 100MB</div>
+            <div className="text-white/50 text-sm mt-2">Pictures, videos up to {uploadMaxMb('video')} MB, sounds up to {uploadMaxMb('audio')} MB. They stand in front of you.</div>
           </div>
         </div>
       )}
@@ -2657,7 +2689,7 @@ function ImageDropZone() {
       {/* Upload progress */}
       {uploading && (
         <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[calc(var(--z-notice)_+_31)] bg-black/80 border border-sky-400/40 rounded-lg px-6 py-3 text-sky-400 text-sm pointer-events-none">
-          Uploading media...
+          Bringing it in…
         </div>
       )}
     </>

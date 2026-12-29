@@ -7,31 +7,15 @@
 
 import { Center, Text3D } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
-import React, { Suspense, useRef } from 'react'
+import React, { useRef } from 'react'
 import * as THREE from 'three'
 
 import { clampText3DInput, fontUrlFor, TEXT3D_FONT_OPTIONS, type Text3DObject } from '@/lib/forge/text-3d-object'
 import { useOasisStore } from '@/store/oasisStore'
+import { LettersNet, PlainLetters } from './LettersNet'
 
-// drei <Text3D> uses useLoader(FontLoader) which throws into Suspense on
-// network failure. The 9 streamed fonts depend on unpkg @ three@0.162.0;
-// if unpkg is unreachable (offline, firewall, regional outage), the throw
-// would crash the entire scene tree. This boundary catches the failure
-// per text object and falls back to the locally-vendored helvetiker.
-class FontErrorBoundary extends React.Component<
-  { fallback: React.ReactNode; children: React.ReactNode },
-  { hasError: boolean }
-> {
-  state = { hasError: false }
-  static getDerivedStateFromError() { return { hasError: true } }
-  componentDidCatch(err: Error) {
-    console.warn('[Text3D] font load failed, using fallback:', err.message)
-  }
-  render() {
-    return this.state.hasError ? this.props.fallback : this.props.children
-  }
-}
-
+// The 9 streamed fonts depend on unpkg @ three@0.162.0. If the chosen font does not arrive the words stand in our own
+// helvetiker, and if that one does not either, in plain letters (LettersNet), never a crash of the whole page.
 const FALLBACK_FONT_URL = TEXT3D_FONT_OPTIONS[0].url
 
 interface Text3DGlyphsProps {
@@ -124,6 +108,7 @@ export function Text3DObjectMesh({ object }: { object: Text3DObject }) {
 
   const fontUrl = fontUrlFor(object.fontId)
   const styleProps = { text, size: object.size, depth: object.depth, color: object.color, toneBias: object.toneBias, shininess: object.shininess }
+  const plain = <PlainLetters text={text} size={object.size} color={readableTextColor(object.color, object.toneBias)} />
   const proxyWidth = Math.max(object.size * 1.4, Math.min(14, text.length * object.size * 0.62))
   const proxyHeight = Math.max(object.size * 1.4, object.size * 1.95)
   const handleSelect = (e: { stopPropagation: () => void }) => {
@@ -148,17 +133,16 @@ export function Text3DObjectMesh({ object }: { object: Text3DObject }) {
         <boxGeometry args={[proxyWidth, proxyHeight, Math.max(0.08, object.depth * 2)]} />
         <meshBasicMaterial transparent opacity={0} depthWrite={false} />
       </mesh>
-      <FontErrorBoundary
-        fallback={
-          <Suspense fallback={null}>
+      <LettersNet
+        font={fontUrl}
+        plain={fontUrl === FALLBACK_FONT_URL ? plain : (
+          <LettersNet font={FALLBACK_FONT_URL} plain={plain}>
             <Text3DGlyphs {...styleProps} fontUrl={FALLBACK_FONT_URL} />
-          </Suspense>
-        }
+          </LettersNet>
+        )}
       >
-        <Suspense fallback={null}>
-          <Text3DGlyphs {...styleProps} fontUrl={fontUrl} />
-        </Suspense>
-      </FontErrorBoundary>
+        <Text3DGlyphs {...styleProps} fontUrl={fontUrl} />
+      </LettersNet>
     </group>
   )
 }

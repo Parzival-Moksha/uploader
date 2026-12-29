@@ -27,17 +27,26 @@ import {
   HOSTED_ACADEMY_FONT_DISPLAY,
   HOSTED_ACADEMY_TYPE_CLASS,
   buildHostedTraineeView,
+  hostedFirstSteps,
   hostedKeyStates,
   hostedNextStep,
   hostedSheetGeometry,
+  hostedAcademyAgentChosen,
   readHostedAcademyAgent,
   writeHostedAcademyAgent,
 } from '../../lib/village/hosted-academy'
-import { registerHostedSkillSheetCloser } from '../../lib/village/hosted-academy-sheet'
+import { askHostedSkill, askedHostedSkill, onHostedSkillAsked, registerHostedSkillSheetCloser } from '../../lib/village/hosted-academy-sheet'
+import { ACADEMY_PLAY_TITLES, isAcademyPlay, isFirstLesson } from '../../lib/village/academy-play'
+import { KitButton, KitPanel, useKitStyle } from '../ui-kit'
+import { AcademyPlay } from './AcademyPlay'
 import { AcademyMapEngine, type MapNodeSpec } from './academy-map-engine'
 import { setCharacterTab } from './character-store'
 import { workshopKeys, workshopSkills } from './workshop-progress'
 
+/** The visitor's map stands a little roomier than the usual wheel, so names have a place of their own. */
+const HOSTED_MAP_ROOM = { coreRadius: 2.5, footprint: 3, stagger: 2.3, firstGap: 4.4, ringGap: 4.8 }
+/** How big a phone opens the map at the least: names can be read. */
+const PHONE_PX_PER_UNIT = 23
 const BUTTON =
   'rounded-md border border-white/15 bg-white/5 px-2 py-1 text-[11px] font-bold text-white/85 transition hover:bg-white/15'
 const KIND_WORD: Record<AcademyKeyKind, string> = {
@@ -88,6 +97,8 @@ export interface HostedAcademySheetProps {
   onPickSkill: (skillId: string) => void
   onOpenKeychain: () => void
   onToggleTried: (skillId: string, next: boolean) => void
+  /** The visitor goes on to build this agent: its lane and the first skill on it. */
+  onPickPath?: (lane: string, skillId: string) => void
 }
 
 /** Browser-only skill sheet matching the local AcademySheet's look, with zero Prof or local API actions. */
@@ -101,12 +112,26 @@ export function HostedAcademySheet({
   onPickSkill,
   onOpenKeychain,
   onToggleTried,
+  onPickPath,
 }: HostedAcademySheetProps) {
   const zIndex = useLayer('village-academy', 'place', true, onClose)
   const [viewport, setViewport] = useState(() =>
     typeof window === 'undefined' ? { width: 1280, height: 800 } : { width: window.innerWidth, height: window.innerHeight },
   )
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
+  const box = useRef<HTMLDivElement>(null)
+  /** The first three are played; their plain page stays one tap away. */
+  const [plainFor, setPlainFor] = useState<string | null>(null)
+
+  // The sheet hangs at the end of the page: a keyboard goes into it as it opens, and back to where it was.
+  // Where it was is noted as the sheet is drawn: a button inside that takes the focus by itself comes first otherwise.
+  const [from] = useState(() => (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null))
+  useEffect(() => {
+    box.current?.focus({ preventScroll: true })
+    return () => {
+      if (from?.isConnected) from.focus({ preventScroll: true })
+    }
+  }, [from])
 
   useEffect(() => {
     registerHostedSkillSheetCloser(onClose)
@@ -146,11 +171,52 @@ export function HostedAcademySheet({
     setCopyState(ok ? 'copied' : 'error')
   }
 
+  if (isAcademyPlay(skill.id) && plainFor !== skill.id) {
+    const step = isFirstLesson(skill.id) ? hostedNextStep(trainee, content, null) : hostedNextStep(trainee, content, skill.lane, true)
+    const next = step.kind === 'do' && step.skill.id !== skill.id ? step.skill : null
+    return (
+      <div
+        ref={box}
+        role="dialog"
+        aria-label={ACADEMY_PLAY_TITLES[skill.id].title}
+        tabIndex={-1}
+        data-ui-panel="village-academy"
+        data-workshop="skill-detail"
+        className="fixed rounded-xl bg-[#0b0f18] outline-none"
+        style={
+          geometry.side === 'right'
+            ? { ...positionStyle, zIndex }
+            : { ...positionStyle, height: 'auto', maxHeight: `calc(100dvh - ${geometry.margin * 2}px)`, display: 'flex', flexDirection: 'column', zIndex }
+        }
+      >
+        <KitPanel title={ACADEMY_PLAY_TITLES[skill.id].title} onClose={onClose} className={geometry.side === 'right' ? 'h-full w-full' : 'min-h-0 w-full'}>
+          <AcademyPlay
+            key={skill.id}
+            skillId={skill.id}
+            trainee={trainee}
+            xp={skill.xp}
+            done={isTried}
+            onDone={() => onToggleTried(skill.id, true)}
+            next={next ? { title: isAcademyPlay(next.id) ? ACADEMY_PLAY_TITLES[next.id].title : next.name, website: next.id === 'website', open: () => onPickSkill(next.id) } : null}
+            paths={hostedFirstSteps(trainee, content).map(path => ({ ...path, open: () => onPickPath?.(path.lane, path.skillId) }))}
+          />
+          <button type="button" data-academy-plain className="mt-2 min-h-[32px] text-[12.5px] underline" onClick={() => setPlainFor(skill.id)}>
+            See the prompt and checklist
+          </button>
+        </KitPanel>
+      </div>
+    )
+  }
+
   return (
     <div
+      ref={box}
+      role="dialog"
+      aria-label={skill.name}
+      tabIndex={-1}
       data-ui-panel="village-academy"
       data-workshop="skill-detail"
-      className={`fixed flex flex-col gap-2.5 rounded-xl border bg-slate-950/95 p-3.5 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)] backdrop-blur-xl ${HOSTED_ACADEMY_TYPE_CLASS}`}
+      className={`fixed flex flex-col outline-none gap-2.5 rounded-xl border bg-slate-950/95 p-3.5 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)] backdrop-blur-xl ${HOSTED_ACADEMY_TYPE_CLASS}`}
       style={{ ...positionStyle, zIndex, borderColor: `${color}88`, fontFamily: HOSTED_ACADEMY_FONT_BODY }}
     >
       <div className="flex shrink-0 items-start justify-between gap-3">
@@ -200,17 +266,17 @@ export function HostedAcademySheet({
 
         {skill.menu && skill.menu.length > 0 && (
           <>
-            <Label>It asks you</Label>
-            <div data-academy-menu className="mb-3 flex flex-col gap-1">
-              {skill.menu.map(item => (
-                <div key={item.label} className="rounded-md border border-white/10 bg-white/5 px-2 py-1">
-                  <span className="font-bold" style={{ color }}>
-                    {item.label}
-                  </span>
-                  <span className="text-white/85"> · {item.options}</span>
+                <Label>It asks you</Label>
+                <div data-academy-menu className="mb-3 flex flex-col gap-1">
+                  {skill.menu.map(item => (
+                    <div key={item.label} className="rounded-md border border-white/10 bg-white/5 px-2 py-1">
+                      <span className="font-bold" style={{ color }}>
+                        {item.label}
+                      </span>
+                      <span className="text-white/85"> · {item.options}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
           </>
         )}
 
@@ -395,40 +461,71 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
   const agents = useMemo(() => academyAgentsIn(content.skills), [content])
   const validLanes = useMemo(() => agents.map(item => item.lane), [agents])
   const [lane, setLane] = useState<string | null>(() => readHostedAcademyAgent(validLanes))
+  const [laneChosen, setLaneChosen] = useState(() => hostedAcademyAgentChosen(validLanes))
   const [agentsOpen, setAgentsOpen] = useState(true)
   useEffect(() => {
     if (typeof window !== 'undefined' && (window.innerWidth < 640 || window.innerHeight < 520)) {
       setAgentsOpen(false)
     }
   }, [])
-  const [openSkillId, setOpenSkillId] = useState<string | null>(() =>
-    initialSkillId && content.skills.some(skill => skill.id === initialSkillId) ? initialSkillId : null,
-  )
+  const [openSkillId, setOpenSkillId] = useState<string | null>(() => {
+    const wanted = initialSkillId ?? askedHostedSkill()
+    return wanted && content.skills.some(skill => skill.id === wanted) ? wanted : null
+  })
+  useEffect(() => {
+    askHostedSkill(null)
+    return onHostedSkillAsked(() => {
+      const wanted = askedHostedSkill()
+      askHostedSkill(null)
+      if (wanted && content.skills.some(skill => skill.id === wanted)) setOpenSkillId(wanted)
+    })
+  }, [content])
   const [webglError, setWebglError] = useState<string | null>(null)
+  const [listOpen, setListOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  // Fingers get their own words, and the hint leaves once the map has been touched.
+  const [touch, setTouch] = useState(false)
+  const [hintGone, setHintGone] = useState(false)
+  useEffect(() => {
+    setTouch(window.matchMedia?.('(pointer: coarse)').matches === true)
+  }, [])
+  // Opening the list puts a keyboard into its search box, ahead of the skills; a finger would only get its screen keyboard.
+  const searchBox = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (listOpen && !window.matchMedia?.('(pointer: coarse)').matches) searchBox.current?.focus()
+  }, [listOpen])
+  const overlay = useRef<HTMLDivElement>(null)
+  const [overlayHeight, setOverlayHeight] = useState(0)
   const frame = useRef<HTMLDivElement>(null)
   const engine = useRef<AcademyMapEngine | null>(null)
-  const initialFramed = useRef(false)
+  /** The path the map was last framed on: only another path (or an untouched map) moves the view. */
+  const framedFor = useRef<string[] | null | undefined>(undefined)
   const [boardSize, setBoardSize] = useState({ width: 0, height: 0 })
 
+  const kitStyle = useKitStyle()
   const trainee = useMemo(() => buildHostedTraineeView(tried, content), [tried, content])
-  const layout = useMemo(() => layoutAcademyMap(content.skills, content.lanes), [content])
-  const nextStep = useMemo(() => hostedNextStep(trainee, content, lane), [trainee, content, lane])
+  const layout = useMemo(() => layoutAcademyMap(content.skills, content.lanes, HOSTED_MAP_ROOM), [content])
+  const nextStep = useMemo(() => hostedNextStep(trainee, content, lane, laneChosen), [trainee, content, lane, laneChosen])
+  // Agent paths mean nothing to somebody who has met no agent yet ("whose map is this?", Wizard, 27 Dec): until the third
+  // lesson is done the map stands on the circle in the middle, where the lessons are, and the rest is faint.
+  const firstLessons = nextStep.kind === 'do' && isFirstLesson(nextStep.skill.id) && [...tried].every(isFirstLesson)
   const openSkill = useMemo(
     () => (openSkillId ? content.skills.find(skill => skill.id === openSkillId) || null : null),
     [content, openSkillId],
   )
   const activeAgent = useMemo(() => (lane ? agents.find(item => item.lane === lane) || null : null), [agents, lane])
   const focusNodeIds = useMemo(
-    () => (lane ? content.skills.filter(skill => inAgentPath(skill, lane)).map(skill => skill.id) : null),
-    [content, lane],
+    () => firstLessons ? content.skills.filter(skill => skill.lane === 'core').map(skill => skill.id) : (lane ? content.skills.filter(skill => inAgentPath(skill, lane)).map(skill => skill.id) : null),
+    [content, lane, firstLessons],
   )
   const mapInsets = useMemo(() => {
     const compact = boardSize.width > 0 && boardSize.width < 640
     if (compact) {
-      return { left: 8, top: agentsOpen ? 230 : 148, right: 8, bottom: 36 }
+      // Under the bars as they really are; an unfolded list covers most of a phone, so leave the map a strip.
+      return { left: 8, top: Math.min(overlayHeight || 148, Math.max(148, boardSize.height - 160)), right: 8, bottom: 32 }
     }
-    return { left: agentsOpen ? 316 : 16, top: 112, right: 16, bottom: 38 }
-  }, [boardSize.width, agentsOpen])
+    return { left: agentsOpen && !firstLessons ? 316 : 16, top: 112, right: 16, bottom: 38 }
+  }, [boardSize.width, boardSize.height, agentsOpen, firstLessons, overlayHeight])
 
   useEffect(() => {
     if (!frame.current) return
@@ -451,8 +548,9 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
       return
     }
     setWebglError(null)
+    made.setDeclutter(true)
     engine.current = made
-    initialFramed.current = false
+    framedFor.current = undefined
     const box = frame.current
     const fitCanvas = () => {
       made.resize(box.clientWidth, box.clientHeight)
@@ -473,18 +571,26 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
       made.dispose()
       canvas.remove()
       engine.current = null
-      initialFramed.current = false
+      framedFor.current = undefined
       if (process.env.NODE_ENV !== 'production') {
         delete (window as unknown as Record<string, unknown>).__oasisAcademyMap
       }
     }
   }, [])
 
+  useEffect(() => {
+    const bars = overlay.current
+    if (!bars) return
+    const observer = new ResizeObserver(() => setOverlayHeight(bars.offsetHeight))
+    observer.observe(bars)
+    return () => observer.disconnect()
+  }, [])
+
   const specsKey = useMemo(() => {
     const heldKeyIds = [...heldKeys].sort().join(',')
     const triedIds = [...tried].sort().join(',')
-    return `${lane || 'all'}|${triedIds}|${heldKeyIds}`
-  }, [lane, tried, heldKeys])
+    return `${firstLessons ? 'first' : lane || 'all'}|${triedIds}|${heldKeyIds}`
+  }, [firstLessons, lane, tried, heldKeys])
 
   useEffect(() => {
     if (!engine.current) return
@@ -511,7 +617,7 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
         flag: Boolean(skill.flag),
         look,
         stateWord: look === 'verified' ? 'TRIED' : undefined,
-        dim: !inAgentPath(skill, lane),
+        dim: firstLessons ? skill.lane !== 'core' : !inAgentPath(skill, lane),
       }
     })
     engine.current.setInsets(mapInsets)
@@ -523,14 +629,16 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
     if (!engine.current || boardSize.width <= 0 || boardSize.height <= 0) return
     engine.current.setInsets(mapInsets)
     const compact = boardSize.width < 640
-    const immediate = !initialFramed.current
-    initialFramed.current = true
+    const immediate = framedFor.current === undefined
+    // The visitor put the map where it is: a turned phone or a folded list leaves it there.
+    if (framedFor.current === focusNodeIds && engine.current.isMoved()) return
+    framedFor.current = focusNodeIds
     if (focusNodeIds && focusNodeIds.length) {
       // Frame the picked agent + Core into the unobstructed area at a readable zoom (names clear at 1280px).
       engine.current.frameNodes(focusNodeIds, {
         immediate,
         pad: compact ? 2.0 : 2.3,
-        maxSpan: compact ? 38 : 28,
+        maxSpan: compact ? boardSize.height / PHONE_PX_PER_UNIT : 28,
       })
     } else {
       engine.current.frameNodes(null, { immediate, pad: 2.8 })
@@ -541,10 +649,33 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
     engine.current?.setSelected(openSkillId)
   }, [openSkillId])
 
+  const focusSkillId = nextStep.kind === 'do' ? nextStep.skill.id : null
+  useEffect(() => {
+    engine.current?.setFocus(focusSkillId)
+  }, [focusSkillId])
+
+  useEffect(() => {
+    engine.current?.setKitStyle(kitStyle)
+  }, [kitStyle])
+
   const pickAgent = (nextLane: string | null) => {
     setLane(nextLane)
+    setLaneChosen(nextLane !== null)
     writeHostedAcademyAgent(nextLane)
   }
+
+  const showList = listOpen || webglError !== null
+  const building = !!openSkillId && isAcademyPlay(openSkillId) && !['agent101', 'spirit'].includes(openSkillId)
+  const wanted = search.trim().toLowerCase()
+  const listed = useMemo(
+    () =>
+      content.skills.filter(skill =>
+        wanted
+          ? `${skill.name} ${skill.short || ''} ${skill.what}`.toLowerCase().includes(wanted)
+          : inAgentPath(skill, lane),
+      ),
+    [content, wanted, lane],
+  )
 
   const triedCount = content.skills.filter(skill => tried.has(skill.id)).length
   const openKeychain = () => {
@@ -563,6 +694,10 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
       onPickSkill={id => setOpenSkillId(id)}
       onOpenKeychain={openKeychain}
       onToggleTried={(id, next) => workshopSkills.set(id, next)}
+      onPickPath={(nextLane, id) => {
+        pickAgent(nextLane)
+        setOpenSkillId(id)
+      }}
     />
   ) : null
 
@@ -574,80 +709,98 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
       style={{ fontFamily: HOSTED_ACADEMY_FONT_BODY }}
       onContextMenu={event => event.preventDefault()}
     >
-      <div ref={frame} className="absolute inset-0" />
+      <div ref={frame} className="absolute inset-0" onPointerDown={() => setHintGone(true)} onWheel={() => setHintGone(true)} />
 
-      {webglError && (
+      {showList && (
         <div
           data-workshop="skill-tree"
-          className="absolute inset-0 overflow-y-auto px-4 pb-12 pt-36"
+          className="absolute inset-0 overflow-y-auto bg-slate-950"
+          style={{ paddingLeft: mapInsets.left, paddingRight: mapInsets.right, paddingTop: mapInsets.top + 20, paddingBottom: 16 }}
         >
           <div className="mx-auto max-w-4xl">
-            <p className="mb-3 rounded-lg border border-amber-300/35 bg-slate-950/85 px-3 py-2 text-xs text-amber-100">
-              WebGL is unavailable in this browser ({webglError}). Pick any skill below to open its sheet.
-            </p>
-            {content.lanes
-              .filter(item => !lane || item.id === lane || item.id === 'core')
-              .map(item => {
-                const skills = content.skills.filter(skill => skill.lane === item.id)
-                if (!skills.length) return null
-                return (
-                  <section key={item.id} className="mb-4">
-                    <h3
-                      className="mb-2 border-b border-white/15 pb-1 text-xs font-bold uppercase tracking-wider"
-                      style={{ color: academyLaneColor(item.id) }}
-                    >
-                      {item.name}
-                    </h3>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                      {skills.map(skill => (
-                        <button
-                          key={skill.id}
-                          type="button"
-                          data-workshop-skill={skill.id}
-                          aria-pressed={openSkillId === skill.id}
-                          onClick={() => setOpenSkillId(skill.id)}
-                          className={`rounded-lg border px-3 py-2 text-left text-sm transition ${
-                            openSkillId === skill.id
-                              ? 'border-amber-300 bg-amber-400/20'
-                              : 'border-white/15 bg-slate-950/75 hover:bg-white/10'
-                          }`}
-                        >
-                          <span className="block font-bold">
-                            {tried.has(skill.id) ? '✓ ' : ''}
-                            {skill.name}
-                          </span>
-                          <span className="block text-[11px] text-white/55">
-                            {skill.xp} XP · about {skill.mins} min
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                )
-              })}
+            {webglError && (
+              <p className="mb-3 rounded-lg border border-amber-300/35 bg-slate-950/85 px-3 py-2 text-xs text-amber-100">
+                WebGL is unavailable in this browser ({webglError}). Pick any skill below to open its sheet.
+              </p>
+            )}
+            <input
+              ref={searchBox}
+              type="search"
+              data-academy-search
+              aria-label="Search all skills"
+              placeholder={`Search all ${content.skills.length} skills`}
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+              className="mb-3 w-full rounded-lg border border-white/20 bg-black/40 px-3 py-2 text-[16px] text-white placeholder:text-white/45 focus:border-amber-300/70 focus:outline-none sm:text-sm"
+            />
+            {listed.length === 0 && <p role="status" className="text-sm text-white/65">No skill matches that.</p>}
+            {content.lanes.map(item => {
+              const skills = listed.filter(skill => skill.lane === item.id)
+              if (!skills.length) return null
+              return (
+                <section key={item.id} className="mb-4">
+                  <h3
+                    className="mb-2 border-b border-white/15 pb-1 text-xs font-bold uppercase tracking-wider"
+                    style={{ color: academyLaneColor(item.id) }}
+                  >
+                    {item.name}
+                  </h3>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {skills.map(skill => (
+                      <button
+                        key={skill.id}
+                        type="button"
+                        data-workshop-skill={skill.id}
+                        aria-pressed={openSkillId === skill.id}
+                        onClick={() => setOpenSkillId(skill.id)}
+                        className={`rounded-lg border px-3 py-2 text-left text-sm transition ${
+                          openSkillId === skill.id
+                            ? 'border-amber-300 bg-amber-400/20'
+                            : 'border-white/15 bg-slate-950/75 hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="block font-bold">
+                          {tried.has(skill.id) ? '✓ ' : ''}
+                          {skill.name}
+                        </span>
+                        <span className="block text-[11px] text-white/55">
+                          {skill.xp > 0 ? `${skill.xp} XP · ` : ''}about {skill.mins} min
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )
+            })}
           </div>
         </div>
       )}
 
-      <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-start gap-1.5 p-2.5 sm:gap-2 sm:p-4">
+      <div ref={overlay} className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-start gap-1.5 p-2.5 sm:gap-2 sm:p-4">
         <div className="flex w-full flex-wrap items-center justify-between gap-1.5 sm:gap-3">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-slate-950/70 px-2.5 py-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.4)] sm:gap-2 sm:px-3 sm:py-2">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-slate-950 px-2.5 py-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.4)] sm:gap-2 sm:px-3 sm:py-2">
             <span
               className="flex items-baseline gap-1.5 rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] sm:py-1 sm:text-[11.5px]"
               title="Your own checklist saved in this browser — not a checked qualification"
             >
-              <span className="font-bold text-amber-300">{trainee.level.name}</span>
-              <span className="text-white/60">
-                {trainee.xp.score} XP{trainee.level.next ? ` / ${trainee.level.next.xp}` : ''}
-              </span>
-              <span className="text-white/45">
-                · {triedCount} of {content.skills.length} tried
-              </span>
+              {triedCount === 0 ? (
+                <span className="text-white/60">{content.skills.length} skills to find</span>
+              ) : (
+                <>
+                  <span className="font-bold text-amber-300">{trainee.level.name}</span>
+                  <span className="text-white/60">
+                    {trainee.xp.score} XP{trainee.level.next ? ` / ${trainee.level.next.xp}` : ''}
+                  </span>
+                  <span className="text-white/45">
+                    · {triedCount} of {content.skills.length} tried
+                  </span>
+                </>
+              )}
             </span>
-            <span className="hidden text-[10.5px] text-white/50 sm:inline">saved in this browser</span>
+            <span className="hidden text-[10.5px] text-white/50 sm:inline">progress saved in this browser</span>
           </div>
 
-          <div className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-xl border border-white/10 bg-slate-950/70 px-1.5 py-1.5 sm:px-2 sm:py-2">
+          <div className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-xl border border-white/10 bg-slate-950 px-1.5 py-1.5 sm:px-2 sm:py-2">
             <button
               type="button"
               data-academy-map-keychain
@@ -657,10 +810,24 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
             >
               Keys
             </button>
-            <button type="button" className={BUTTON} onClick={() => engine.current?.zoomBy(-260)} title="Closer (wheel)">
+            {!webglError && (
+              <button
+                type="button"
+                data-academy-map-list
+                aria-pressed={listOpen}
+                className={`${BUTTON} ${listOpen ? 'border-amber-300/80 bg-amber-400/25' : ''}`}
+                onClick={() => setListOpen(open => !open)}
+                title="Every skill as a list you can search and use with the keyboard"
+              >
+                {listOpen ? 'Map' : 'List'}
+              </button>
+            )}
+            {!showList && (
+              <>
+            <button type="button" aria-label="Closer" className={BUTTON} onClick={() => engine.current?.zoomBy(-260)} title="Closer (wheel)">
               +
             </button>
-            <button type="button" className={BUTTON} onClick={() => engine.current?.zoomBy(260)} title="Further (wheel)">
+            <button type="button" aria-label="Further" className={BUTTON} onClick={() => engine.current?.zoomBy(260)} title="Further (wheel)">
               −
             </button>
             <button
@@ -672,16 +839,30 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
             >
               fit
             </button>
+              </>
+            )}
           </div>
         </div>
 
-        <div
+        {/* Give a first visitor a way straight to a playable result. The four-part game stays available. */}
+        {!openSkill && triedCount === 0 && (
+          <KitButton variant="primary" data-academy-door-start className="pointer-events-auto min-h-[48px] w-full sm:max-w-[350px]" onClick={() => setOpenSkillId('body')}>
+            Make a secret door with AI
+          </KitButton>
+        )}
+
+        {!building && <div
           data-academy-next={nextStep.kind}
-          className="pointer-events-auto flex w-full max-w-[640px] items-center gap-2 rounded-xl border border-amber-300/30 bg-slate-950/80 px-2.5 py-1.5 text-[11.5px] text-white/90 shadow-[0_10px_30px_rgba(0,0,0,0.4)] sm:w-auto sm:px-3 sm:text-[12px]"
+          className="pointer-events-auto flex w-full max-w-[640px] items-center gap-2 rounded-xl border border-amber-300/30 bg-slate-950 px-2.5 py-1.5 text-[11.5px] text-white/90 shadow-[0_10px_30px_rgba(0,0,0,0.4)] sm:w-auto sm:px-3 sm:text-[12px]"
         >
-          <span className="min-w-0 flex-1">
+          {nextStep.kind === 'do' && nextStep.first && (
+            <span className="min-w-0 flex-1 sm:hidden">{isAcademyPlay(nextStep.skill.id) ? ACADEMY_PLAY_TITLES[nextStep.skill.id].invite : 'New here? Start with this one.'}</span>
+          )}
+          <span className={`min-w-0 flex-1 ${nextStep.kind === 'do' && nextStep.first ? 'hidden sm:inline' : ''}`}>
             {nextStep.kind === 'do'
-              ? nextStep.first
+              ? isAcademyPlay(nextStep.skill.id)
+                ? ACADEMY_PLAY_TITLES[nextStep.skill.id].invite
+                : nextStep.first
                 ? `Start with ${nextStep.skill.name}: open it, copy the prompt into your AI, then tick it when you have tried it.`
                 : `Next up: ${nextStep.skill.name}${nextStep.skill.xp > 0 ? `, ${nextStep.skill.xp} XP` : ''}, about ${nextStep.skill.mins} min.`
               : `You have ticked all ${content.skills.length} skills on this map.`}
@@ -693,16 +874,16 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
               onClick={() => setOpenSkillId(nextStep.skill.id)}
               className="shrink-0 rounded-md border border-amber-300/50 bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold text-amber-50 transition hover:bg-amber-400/35 sm:text-[11.5px]"
             >
-              {nextStep.first ? `Open ${nextStep.skill.name}` : 'Open'}
+              {isAcademyPlay(nextStep.skill.id) ? ACADEMY_PLAY_TITLES[nextStep.skill.id].button : nextStep.first ? `Open ${nextStep.skill.name}` : 'Open'}
             </button>
           )}
-        </div>
+        </div>}
 
-        {agents.length > 0 && (
+        {agents.length > 0 && !firstLessons && !building && (
           <div
             data-academy-agents
             data-agents-open={agentsOpen ? '1' : '0'}
-            className={`pointer-events-auto w-full rounded-xl border-2 bg-slate-950/85 shadow-[0_14px_40px_rgba(0,0,0,0.5)] sm:mt-1 sm:w-[290px] ${
+            className={`pointer-events-auto w-full rounded-xl border-2 bg-slate-950 shadow-[0_14px_40px_rgba(0,0,0,0.5)] sm:mt-1 sm:w-[290px] ${
               agentsOpen ? 'p-2.5 sm:p-3' : 'px-2.5 py-1.5 sm:p-3'
             }`}
             style={{ borderColor: `${academyLaneColor(lane || 'core')}aa` }}
@@ -725,7 +906,7 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
                       ? 'border-amber-300/80 bg-amber-400/25 text-amber-50'
                       : 'border-white/15 bg-white/5 text-white/65 hover:bg-white/15 hover:text-white'
                   }`}
-                  title="Light up all 79 skills on the map"
+                  title={`Light up all ${content.skills.length} skills on the map`}
                 >
                   All
                 </button>
@@ -784,9 +965,14 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
         )}
       </div>
 
-      <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/45 px-3 py-1 text-[10.5px] uppercase tracking-[0.18em] text-white/55">
-        drag to move · wheel to zoom · click a skill
-      </div>
+      {!showList && !hintGone && (
+        <div
+          data-academy-map-hint
+          className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-950 px-3 py-1 text-[11px] text-white/65 sm:bottom-4"
+        >
+          {touch ? 'drag to move · pinch to zoom · tap a skill' : 'drag to move · wheel to zoom · click a skill'}
+        </div>
+      )}
 
       {sheetNode && (typeof document !== 'undefined' ? createPortal(sheetNode, document.body) : sheetNode)}
     </div>

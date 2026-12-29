@@ -21,7 +21,7 @@ import { AssetCard } from './AssetCard'
 import { CraftedPreviewPanel } from './ModelPreview'
 import { hasLocalCraftedThumb, localCraftedThumb, localCraftedThumbsVersion, subscribeLocalCraftedThumbs } from '../../lib/forge/crafted-thumb-local'
 import { derivePlayerCastSpawn } from '../../lib/player-avatar-runtime'
-import { CRAFT_SPAWN_DISTANCE, craftPlacement } from '../../lib/forge/craft-spawn'
+import { CRAFT_SPAWN_DISTANCE, craftFrame, craftPositionClear } from '../../lib/forge/craft-spawn'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 
 const COLUMNS_KEY = 'oasis.craftedGallery.columns'
@@ -175,7 +175,8 @@ export function useCraftedGalleryCount(open = true): number {
  */
 export function placeCraftedCopy(scene: CraftedScene, add: (scene: CraftedScene, options?: { library?: boolean }) => void, at = Date.now()): CraftedScene {
   const spawn = derivePlayerCastSpawn(CRAFT_SPAWN_DISTANCE)
-  const position = craftPlacement(spawn.position, derivePlayerCastSpawn(0).position, () => null).place(scene.objects)
+  const { from, forward } = craftFrame(spawn.position, derivePlayerCastSpawn(0).position)
+  const position = craftPositionClear(scene.objects, spawn.position, from, forward)
   const copy: CraftedScene = { ...scene, id: `${scene.id}-${at.toString(36)}`, position, createdAt: new Date(at).toISOString() }
   add(copy, { library: false })
   return copy

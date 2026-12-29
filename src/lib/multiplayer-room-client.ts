@@ -207,7 +207,8 @@ async function fetchRoomJoinClaim(worldId: string): Promise<RoomJoinClaimRespons
     cache: 'no-store',
   })
   if (!response.ok) {
-    throw new Error(`room join claim failed: HTTP ${response.status}`)
+    const said = response.status === 404 ? await response.json().catch(() => null) as { code?: unknown } | null : null
+    throw Object.assign(new Error(`room join claim failed: HTTP ${response.status}`), said?.code === 'world_not_found' ? { code: WORLD_DELETED_CODE } : {})
   }
   return response.json() as Promise<RoomJoinClaimResponse>
 }
@@ -263,6 +264,14 @@ export interface MultiplayerRoomConnectArgs extends MultiplayerRoomJoinOptions {
   onWorldSnapshot?: (snapshot: MultiplayerRoomWorldSnapshot) => void
   /** This world has a full room and this page landed in another one (WorldRoom.tellIfOverflow). */
   onRoomOverflow?: (info: { fullRoomPlayers: number; othersHere: number }) => void
+  /** This world was deleted by its maker: there is no room to come back to (WorldRoom.endDeleted). Said once. */
+  onWorldDeleted?: () => void
+}
+
+/** The room server's code for a deleted world, on a refused join and on a closed seat (deleted-worlds.ts there). */
+const WORLD_DELETED_CODE = 4410
+export function isWorldDeletedError(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === WORLD_DELETED_CODE
 }
 
 const DEBUG = typeof window !== 'undefined' && /\bmultiplayer=debug\b/.test(window.location.search)
@@ -393,6 +402,12 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
     throw new Error('Multiplayer room not configured (set NEXT_PUBLIC_OASIS_ROOM_URL to enable)')
   }
   log('connecting to', endpoint, 'worldId=', args.worldId)
+  let toldDeleted = false
+  const worldDeleted = () => {
+    if (toldDeleted) return
+    toldDeleted = true
+    args.onWorldDeleted?.()
+  }
   const client = new Client(endpoint)
 
   args.onConnectionState?.('connecting')
@@ -433,6 +448,7 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
     rememberRoom(args.worldId, room)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
+    if (isWorldDeletedError(error)) { worldDeleted(); throw error }
     console.error('[oasis-room] joinOrCreate failed', message)
     args.onConnectionState?.('error', message)
     throw error
@@ -576,6 +592,8 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
     try { args.onRoomOverflow?.({ fullRoomPlayers: info.fullRoomPlayers, othersHere: info.othersHere }) } catch { /* the notice is a courtesy */ }
   })
 
+  room.onMessage('worldDeleted', worldDeleted)
+
   room.onMessage('chat', (payload: unknown) => {
     const message = payload as MultiplayerRoomChatMessage
     if (!message || typeof message.text !== 'string' || message.worldId !== args.worldId) return
@@ -633,6 +651,7 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
   room.onLeave((code: number) => {
     log('room left, code=', code)
     rejectPendingCommands(`room left (${code})`)
+    if (code === WORLD_DELETED_CODE) worldDeleted()
     args.onConnectionState?.('closed', String(code))
   })
 

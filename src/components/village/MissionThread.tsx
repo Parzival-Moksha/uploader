@@ -77,6 +77,7 @@ export function MissionThread({ lane, mission, valor = 1, onSent, onClose, befor
   const finishing = isFinishingMission(identity)
   const finished = useMemo(() => missionFinished(lane, mission.markdown), [lane, mission.markdown])
   const unconfirmed = finished && headOf(mission.markdown)['done-delivery'] === 'pending'
+  const untold = !unconfirmed && !busy && !!headOf(mission.markdown)['send-waiting']
   const prevBusy = useRef(busy)
   const handledByMount = useRef(false)
   const load = useCallback(async () => {
@@ -140,6 +141,7 @@ export function MissionThread({ lane, mission, valor = 1, onSent, onClose, befor
   return <section data-mindcraft="mission-thread" data-lane={lane} className="flex min-h-0 shrink-0 flex-col gap-1 overflow-y-auto border-t border-white/15 pt-2" style={{ maxHeight: 'max(148px, 55%)' }} onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation() }}>
     <div className="flex shrink-0 items-center justify-between text-[13px] text-white/60"><span>Conversation{holder === 'silicon' ? ' · with the agents' : holder === 'carbon' ? ' · with you' : ''}</span><button type="button" onClick={() => void load()}>Refresh</button></div>
     {unconfirmed && <span className="text-[13px] text-amber-200" role="status">Done saved. Agent delivery unconfirmed.</span>}
+    {untold && <span className="text-[13px] text-amber-200" role="status">Your words are saved here, but the agent may not have been told.</span>}
     {!!thread.length && <div ref={threadBox} data-mindcraft="mission-thread-log" onScroll={event => { const box = event.currentTarget; atBottom.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24 }} className="min-h-0 overflow-y-auto overscroll-contain space-y-2 py-1 text-[15px]" style={{ maxHeight: 'min(16vh,160px)' }}>{thread.map((entry, i) => <div key={`${entry.at}:${i}`} className={entry.owner ? 'border-l-2 border-amber-200/50 pl-2' : 'border-l-2 border-sky-200/40 pl-2'}><div className="text-[12px] text-white/50">{entry.who} · {entry.at}</div><div className="whitespace-pre-wrap break-words">{entry.text}</div></div>)}</div>}
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1">
       <textarea aria-label="Message this mission" placeholder="Type or voice-type a message" rows={2} value={voice.text} disabled={busy} onChange={event => setDraftText(voiceKey, event.target.value)} onKeyDown={event => {

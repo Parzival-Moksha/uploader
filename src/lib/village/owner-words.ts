@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import type { RunNotes } from './own-mission'
 import { OWNER, headerValue, parseThread, withoutThread } from '../../../packages/oasis-agent-engine/src/mission-thread.js'
 
 interface Note { at: string; words: string; question: string }
@@ -78,6 +79,31 @@ export async function closingOwnerWords(store: string, file: string, markdown: s
     words.unshift(line.text)
   }
   return words.join('\n\n').trim()
+}
+
+// The notes he logs while his own timed mission runs stand in the mission's file too, under "## Notes", where any agent
+// can write. His page's notes leave their fingerprint here, one entry per run; every other line there is not his.
+const NOTES_PER_RUN = 500
+const runKey = (file: string, startedAt: number) => `run ${startedAt} ${file}`
+
+export async function noteRunWords(store: string, file: string, startedAt: number, line: string): Promise<void> {
+  await change(store, notes => {
+    const before = notes[runKey(file, startedAt)]?.notes
+    notes[runKey(file, startedAt)] = { kept: Date.now(), notes: [...(Array.isArray(before) ? before : []), { at: '', words: print(line), question: '' }].slice(-NOTES_PER_RUN) }
+  }).catch(error => console.error(`[mission words] run note not noted: ${error instanceof Error ? error.message : error}`))
+}
+
+/** A run's note lines, in their order: the ones his page wrote, and the rest. */
+export async function splitRunWords(store: string, file: string, startedAt: number, lines: string[]): Promise<RunNotes> {
+  const entry = (await readNotes(store))[runKey(file, startedAt)]
+  const left = fresh(entry) && Array.isArray(entry.notes) ? entry.notes.map(note => note?.words) : []
+  const out: RunNotes = { typed: [], others: [] }
+  for (const line of lines) {
+    const at = left.indexOf(print(line))
+    if (at >= 0) left.splice(at, 1) // one note, one line: a copied line has none
+    ;(at >= 0 ? out.typed : out.others).push(line)
+  }
+  return out
 }
 
 /** Done has taken them: a mission opened again starts without them. */

@@ -22,6 +22,7 @@ import * as THREE from 'three'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import { MissionCard3D, MATURITY_ACCENTS, type MissionData } from './MissionCard3D'
 import { useAudioManager, type SoundEvent } from '../../lib/audio-manager'
+import { ModelLoadBoundary } from './ModelLoadBoundary'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // CONSTANTS (exported for tests)
@@ -537,9 +538,11 @@ export function MindcraftWorld() {
       <BandWalls />
       <CenterDivider />
 
-      <Suspense fallback={null}>
-        <FlyingEnemyCurator targetMissionPos={targetMissionPos} isCurating={isCurating} />
-      </Suspense>
+      <ModelLoadBoundary path={FLYING_ENEMY_PATH}>
+        <Suspense fallback={null}>
+          <FlyingEnemyCurator targetMissionPos={targetMissionPos} isCurating={isCurating} />
+        </Suspense>
+      </ModelLoadBoundary>
 
       {placed.map(({ mission, position, rotation }) => (
         <PlacedMission

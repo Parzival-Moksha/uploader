@@ -1,11 +1,12 @@
-// The local key at the page server's door (see src/lib/local-token.ts). Without OASIS_LOCAL_TOKEN in the
-// server's environment this does nothing at all: the workshop and the hosted Oasis run as they always did.
+// The local key at the page server's door (see src/lib/local-token.ts). Without OASIS_LOCAL_TOKEN in the server's
+// environment no key is asked for, but /api still answers only this Oasis's own page and programs on this machine.
+// The hosted Oasis has its own door (scripts/demo/demo-server.mjs) and is left as it was.
 // Then "only what ships" (src/lib/only-what-ships-server.ts): in the owner's own Oasis a model, avatar,
 // animation or sound the package leaves out gets its shipped stand-in or a 404, as in a stranger's.
 import { NextResponse, type NextRequest } from 'next/server'
 
 import { FRAME_FENCE_MESSAGE, refusedInFrame } from '@/lib/frame-fence'
-import { LOCAL_TOKEN_COOKIE, localGate, localhostRedirect } from '@/lib/local-token'
+import { changesOnVisit, isApiPath, LOCAL_TOKEN_COOKIE, localGate, localhostRedirect, otherSiteRefusal, pageOrigins } from '@/lib/local-token'
 import { gateVerdict, isGatedPath, prepareGate, type GateList, type PreparedGate } from '@/lib/only-what-ships-gate'
 import { isHostedBuild } from './lib/hosted-build'
 
@@ -70,7 +71,17 @@ export async function middleware(request: NextRequest) {
     return new NextResponse(FRAME_FENCE_MESSAGE, { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8', 'x-frame-options': 'DENY' } })
   }
   const required = (process.env.OASIS_LOCAL_TOKEN || '').trim()
-  if (!required) return onlyWhatShips(request, '')
+  if (!required) {
+    // Everything that is not a plain look (a form sent to a page too), and every /api address.
+    const looks = request.method === 'GET' || request.method === 'HEAD'
+    if (!isHostedBuild() && process.env.OASIS_MODE !== 'hosted' && (!looks || isApiPath(request.nextUrl.pathname) || changesOnVisit(request.nextUrl.pathname))) {
+      const refusal = otherSiteRefusal({
+        host: request.headers.get('host'), origin: request.headers.get('origin'), secFetchSite: request.headers.get('sec-fetch-site'),
+      }, pageOrigins())
+      if (refusal) return NextResponse.json({ error: refusal }, { status: 403 })
+    }
+    return onlyWhatShips(request, '')
+  }
   // 127.0.0.1 has no key cookie (it lives on localhost): a page visit there goes to localhost instead.
   const moveTo = localhostRedirect({
     host: request.headers.get('host'), pathname: request.nextUrl.pathname, search: request.nextUrl.search,

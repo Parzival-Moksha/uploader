@@ -4,14 +4,21 @@
 // so @react-three/postprocessing and postprocessing stay off the initial Scene chunk
 // whenever all post effects are off (default on mobile / low-tier).
 
-import { useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { EffectComposer, Bloom, Vignette, ChromaticAberration } from '@react-three/postprocessing'
-import { BlendFunction } from 'postprocessing'
+import { BlendFunction, CopyPass, type EffectComposer as Composer } from 'postprocessing'
 import * as THREE from 'three'
 import { useInputManager } from '@/lib/input-manager'
+import { getFlopLevel, subscribeFlopLevel } from '@/lib/flop-saver'
 import { sprintRef } from '../CameraController'
-import { CHROMATIC_BASE, VIGNETTE_BASE, chromaticOffset, sprintCanRun, sprintEffect, vignetteDarkness } from '@/lib/post-effects'
+import { CHROMATIC_BASE, VIGNETTE_BASE, chromaticOffset, outputOnlySamples, sprintCanRun, sprintEffect, vignetteDarkness } from '@/lib/post-effects'
+
+function OutputOnly() {
+  const pass = useMemo(() => new CopyPass(), [])
+  useEffect(() => () => pass.dispose(), [pass])
+  return <primitive object={pass} />
+}
 
 export interface PostEffectsRigProps {
   bloomEnabled: boolean
@@ -31,6 +38,25 @@ export function PostEffectsRig({
   const chromaticRef = useRef<any>(null)
   const vignetteRef = useRef<any>(null)
   const offsetVec = useRef(new THREE.Vector2())
+  const composerRef = useRef<Composer>(null)
+  const effectSamples = useRef<number | null>(null)
+  const level = useSyncExternalStore(subscribeFlopLevel, getFlopLevel, () => 0)
+  const outputOnly = !bloomEnabled && !vignetteEnabled && !chromaticEnabled
+
+  useLayoutEffect(() => {
+    const composer = composerRef.current
+    if (!composer) return
+    // The copy pass keeps the linear target with less smoothing than the
+    // effects had. Restore the original AA when effects come back.
+    if (outputOnly) {
+      if (effectSamples.current === null) effectSamples.current = composer.multisampling
+      const samples = outputOnlySamples(level, effectSamples.current)
+      if (composer.multisampling !== samples) composer.multisampling = samples
+    } else if (effectSamples.current !== null) {
+      composer.multisampling = effectSamples.current
+      effectSamples.current = null
+    }
+  }, [outputOnly, level])
 
   useFrame(() => {
     const input = useInputManager.getState()
@@ -50,7 +76,8 @@ export function PostEffectsRig({
   })
 
   return (
-    <EffectComposer>
+    <EffectComposer ref={composerRef}>
+      {outputOnly ? <OutputOnly /> : <></>}
       {bloomEnabled ? (
         <Bloom
           intensity={bloomIntensity}

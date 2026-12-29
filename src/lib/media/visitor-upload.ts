@@ -5,6 +5,8 @@
 // its switch is on (the owner, 1 Dec 23:30: visitors may upload; the Innkeeper's switch, off at deploy).
 
 import { isHostedBuild } from '../hosted-build'
+import { pictureThatFits } from '../shrink-picture'
+import { UPLOAD_MAX_BYTES } from './upload-limits'
 
 export type UploadKind = 'picture' | 'video' | 'sound'
 const HOSTED = isHostedBuild()
@@ -45,8 +47,10 @@ export async function uploadMediaFile(file: File, opts: { kind: UploadKind; take
       }
       return { ok: true, url: data.url, name: file.name }
     }
+    // A phone photo is bigger than the route takes: it goes up smaller instead of being refused.
+    const sent = opts.kind === 'picture' ? await pictureThatFits(file, UPLOAD_MAX_BYTES.image) : file
     const form = new FormData()
-    form.append('file', file)
+    form.append('file', sent)
     const res = await fetch('/api/media/upload', { method: 'POST', body: form })
     const data = await res.json().catch(() => ({})) as { url?: string; name?: string; error?: string }
     if (!res.ok || !data.url) return { ok: false, line: data.error || 'Upload failed' }

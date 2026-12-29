@@ -88,8 +88,9 @@ export function AgentSetupWords({ agent }: { agent: EngineAgentState }) {
   const mode = agent.permissionMode || agent.effectivePermissionMode
   const thinking = isAcpRuntime(agent.runtime) ? null : agent.effort || (agent.resolvedEffort ? `${agent.resolvedEffort} (default)` : null)
   // Claude Code's own delete checks ask even in bypass and auto (the owner, 26 Nov: prompts while it said bypass).
+  const mayNot = agent.asksNote && !agent.effectivePermissionMode ? ' (may not ask)' : ''
   const stillAsks = mode === 'bypassPermissions' || mode === 'auto' ? ' (some deletes still ask)' : ''
-  const words = [modelLabel(agent), mode ? `mode ${mode}${stillAsks}` : null, thinking ? `thinking ${thinking}` : null].filter(Boolean)
+  const words = [modelLabel(agent), mode ? `mode ${mode}${stillAsks}${mayNot}` : null, thinking ? `thinking ${thinking}` : null].filter(Boolean)
   // A click opens its Settings page, where the mode is switched (the owner, 2026-11-24: "i cant flip them from the
   // oasis": since the header shows the mode as words, the words lead to the control).
   return (
@@ -515,7 +516,7 @@ const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false, 
                     ? <span data-thread-origin={/^an unverified sender/.test(entry.origin) ? 'unverified' : 'known'} title={`The engine says this came from ${entry.origin}`} className={/^an unverified sender/.test(entry.origin) ? 'rounded bg-rose-500/30 px-1 text-rose-100' : 'rounded bg-violet-400/20 px-1 text-violet-100'}>{/^an unverified sender/.test(entry.origin) ? 'unverified sender' : `from ${entry.origin.replace(/ (an agent of this village)$/, '')}`}</span>
                     : entry.engineNote
                     ? <span data-thread-engine-note title="The engine's carry-on note (after an engine restart, or on another Claude account), not your words" className="rounded bg-white/15 px-1 text-white/80">engine</span>
-                    : entry.state === 'seen' && !entry.origin ? 'prompt' : `you${entry.origin === 'the owner, on Telegram' ? ' · telegram' : entry.origin === 'the owner, by voice' ? ' · voice' : ''}`}
+                    : entry.state === 'seen' && !entry.origin ? 'prompt' : `you${entry.origin === 'the owner, on Telegram' ? ' · telegram' : entry.origin === 'the owner, by voice' ? ' · voice' : entry.origin === 'the owner, in Mindcraft' ? ' · Mindcraft' : ''}`}
                   {state ? (entry.state === 'waiting' ? <span data-thread-waiting={entry.waits?.why || 'fuel'} className="text-amber-200"> · {state}</span> : ` · ${state}`) : ''}{entry.priority === 'now' ? ' · urgent' : ''}
                 </span>
                 {!compact && <MessageTime ts={entry.ts} />}
@@ -602,12 +603,13 @@ const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false, 
       const color = entry.outcome === 'error' ? VILLAGE_STATUS_COLOR.error : entry.outcome === 'needs-decision' ? VILLAGE_STATUS_COLOR['needs-decision'] : VILLAGE_STATUS_COLOR.waiting
       // Time, steps, the tokens it wrote, and the context after it (the owner, 2026-11-23: "the checkpoint so I can
       // scroll back and see where the context stood"). The dollar figure is what the turn would cost at API prices;
-      // he pays a subscription, so it is only on hover, in those words.
+      // he pays a subscription, so it is only on hover, in those words. How much fits is said once, in the header: the
+      // model's own window here (1M) stood against the header's 400k, which is what this session can really use.
       const bits = [
         entry.durationMs !== null ? `${(entry.durationMs / 1000).toFixed(1)}s` : null,
         entry.numTurns ? `${entry.numTurns} step${entry.numTurns === 1 ? '' : 's'}` : null,
         typeof entry.outputTokens === 'number' ? `${formatTokens(entry.outputTokens)} tokens written` : null,
-        entry.contextTokens !== null ? `context ${formatTokens(entry.contextTokens)}${entry.contextWindow ? ` / ${formatTokens(entry.contextWindow)}` : ''}` : null,
+        entry.contextTokens !== null ? `context ${formatTokens(entry.contextTokens)}` : null,
       ].filter(Boolean)
       const why = turnReasonWords(entry.reason)
       const label = entry.outcome === 'error' ? 'error' : entry.outcome === 'needs-decision' && entry.reason !== 'question-text' && entry.reason !== 'permission-denied' ? 'needs you' : 'done'
@@ -636,6 +638,17 @@ const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false, 
         )
       }
       if (entry.action === 'use-api-key' && entry.agentId) return <UseApiKeyNotice text={entry.text} agentId={entry.agentId} className={`text-[10.5px] italic ${color} ${dim}`} />
+      if (entry.details) {
+        return (
+          <div className={`text-[10.5px] italic ${color} ${dim}`}>
+            {entry.text}
+            <details data-notice-details className="not-italic">
+              <summary className="w-fit cursor-pointer select-none hover:text-white">details</summary>
+              <div className="select-text break-words">{entry.details}</div>
+            </details>
+          </div>
+        )
+      }
       return <div className={`text-[10.5px] italic ${color} ${dim}`}>{entry.text}</div>
     }
     default:
@@ -1077,7 +1090,7 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
         )}
         {items.length === 0 && (subagent || !agent.live) && (
           <div className="py-3 text-center text-[11px] text-white/60">
-            {subagent ? 'Nothing from this subagent in the thread yet.' : agent.owned || agent.bridged ? 'No messages yet. Say hello.' : 'Waiting for the session to do something.'}
+            {subagent ? 'Nothing from this subagent in the thread yet.' : agent.unbuilt ? 'No messages to show: it could not start.' : agent.owned || agent.bridged ? 'No messages yet. Say hello.' : 'Waiting for the session to do something.'}
           </div>
         )}
         {shownItems.map(item => (

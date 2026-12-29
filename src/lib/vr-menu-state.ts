@@ -6,7 +6,7 @@ export type VrMenuAction =
   | { kind: 'page'; view: VrMenuView }
   | { kind: 'config-page'; page: VrConfigPage }
   | { kind: 'volume'; key: VrVolumeKey; dir: -1 | 1 }
-  | { kind: 'continue' | 'picture' | 'fps' | 'always-sprint' | 'turning' | 'dom-test' | 'shadows' | 'view-distance' | 'agent' | 'exit' | 'copy-invite' }
+  | { kind: 'continue' | 'picture' | 'fps' | 'always-sprint' | 'turning' | 'dom-test' | 'shadows' | 'view-distance' | 'agent' | 'exit' | 'copy-invite' | 'copy-own' }
 
 /** Use the desktop menu's definitions; never dispatch its DOM-only panel openers from an XR ray. */
 export function vrMenuAction(id: string, view: VrMenuView | 'world' | 'spells' | 'agents' | 'upgrade', hosted: boolean): VrMenuAction | null {
@@ -33,6 +33,7 @@ export function vrMenuAction(id: string, view: VrMenuView | 'world' | 'spells' |
   if (view === 'config' && id === 'vr-always-sprint') return { kind: 'always-sprint' }
   if ((view === 'config' || view === 'tiles') && id === 'vr-turning') return { kind: 'turning' }
   if (view === 'invite' && id === 'copy-invite') return { kind: 'copy-invite' }
+  if (hosted && view === 'own' && id === 'copy-own') return { kind: 'copy-own' }
   return null
 }
 

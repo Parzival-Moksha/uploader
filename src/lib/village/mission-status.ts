@@ -10,10 +10,26 @@ const DONE = new Set(['shipped', 'verified', 'done', 'closed', 'built', 'answere
 const ACTIVE = new Set(['open', 'agreed', 'doing', 'building', 'in', 'recruiting'])
 const STEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,150}$/
 
+/**
+ * Agents write the title above the fields, because it reads naturally. For the page that is the same mission: this
+ * gives the text back with the fields first (only when the block under the title starts with `state:`). The engine
+ * still reads the top of the file only, so a title on top wakes nobody.
+ */
+export function fieldsFirst(markdown: string): string {
+  const lines = String(markdown || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')
+  if (!lines[0].startsWith('# ')) return markdown
+  let start = 1
+  while (start < lines.length && !lines[start].trim()) start += 1
+  if (!/^state\s*:/i.test(lines[start] || '')) return markdown
+  let end = start
+  while (end < lines.length && lines[end].trim() && lines[end].includes(':') && !lines[end].startsWith('#')) end += 1
+  return [...lines.slice(start, end), '', lines[0], ...lines.slice(end)].join('\n')
+}
+
 /** A file's header lines (up to the first blank line or heading), keys lower-cased, first one wins. */
 export function headOf(text: string): Record<string, string> {
   const head: Record<string, string> = {}
-  for (const line of String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n')) {
+  for (const line of fieldsFirst(String(text || '')).replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n')) {
     if (!line.trim() || line.startsWith('#')) break
     const colon = line.indexOf(':')
     if (colon < 0) break

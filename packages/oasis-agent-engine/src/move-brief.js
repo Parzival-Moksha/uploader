@@ -1,7 +1,7 @@
 // The hand-over of a move, put together (index.js changeRuntime; scripts/move-quiz.mjs measures the same code on a frozen
 // thread): which rows of the thread go along (thread-brief.js), the summary of the rest (move-summary.js) and the note
 // around them (runtime-note.js). Tested: src/lib/__tests__/agent-engine-move-brief.test.ts.
-import { chooseThread, renderThread, talkOf, tokensOf } from './thread-brief.js';
+import { chooseThread, renderThread, talkOf, tokensOf, withDroppedJobs } from './thread-brief.js';
 import { HIS_MAX_OUT_CHARS, SUMMARY_MAX_OUT_CHARS, summarizeOlder } from './move-summary.js';
 import { condenseBrief, moveNote, namedRefs } from './runtime-note.js';
 
@@ -22,7 +22,8 @@ function wholeWords(e) {
  * other fields of moveNote. earlier: the brief of the move before, used only when the thread is not all there.
  * -> { noteFor(toModel, files) -> { note, brief, tokens }, late, stats }
  */
-export async function buildMoveBrief({ entries, complete = true, budget, summary: how = null, facts, earlier = null, clean = (t) => t }) {
+export async function buildMoveBrief({ entries: read, complete = true, budget, summary: how = null, facts, earlier = null, clean = (t) => t }) {
+  const entries = withDroppedJobs(read);
   const { kept, older, whole, recentFrom } = chooseThread(entries, budget, clean);
   // The summaries together are a quarter as long as the thread part at most (a small context has no room for more), half of it his.
   const room = Math.floor(budget * 0.6);
@@ -34,7 +35,7 @@ export async function buildMoveBrief({ entries, complete = true, budget, summary
   // One message can be too long for the newest part, which is then empty: the last ones before it stand in (Merge Goat 5585).
   const last = talkOf(kept).slice(-Math.max(12, talkOf(newest).length));
   const all = {
-    ...facts, summary: summary?.text || null, summaryBy: summary?.by || null, coverage: summary?.coverage || null, his: summary?.his || null,
+    ...facts, dropped: Boolean(entries.findLast((e) => !e.tool && e.who !== 'you')?.dropped), summary: summary?.text || null, summaryBy: summary?.by || null, coverage: summary?.coverage || null, his: summary?.his || null,
     earlier: complete ? null : earlier,
     refs: namedRefs(last.filter((e) => e.who === 'you').map((e) => `you: ${wholeWords(e)}`)),
   };

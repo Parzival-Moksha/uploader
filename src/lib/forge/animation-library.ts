@@ -14,6 +14,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { worldWalkable } from '../world-walkable'
+import { isHostedBuild } from '../hosted-build'
 import * as THREE from 'three'
 import ualCoreClips from './ual-core-clips.json'
 import type { VRM } from '@pixiv/three-vrm'
@@ -844,63 +845,72 @@ export async function loadAnimationClip(animId: string): Promise<THREE.Animation
 // ░▒▓ GLB packs contain multiple named clips. Cache the whole pack, extract by name. ▓▒░
 // ═══════════════════════════════════════════════════════════════════════════════
 
-const ualGlbCache = new Map<string, { animations: THREE.AnimationClip[]; scene: THREE.Group }>()
+interface UalPack { animations: THREE.AnimationClip[]; scene: THREE.Group }
+/** One reading per file, also for clips asked for at once: standing, walking and running each parsed the same pack (28 Dec). */
+const ualPacks = new Map<string, Promise<UalPack>>()
 
 /** The everyday clips live in a small core file too (scripts/build-ual-core.mjs): 254 KB over the wire instead of the
  *  pack's 2.9 MB. A clip found there is loaded from it; any other clip of the pack loads the whole pack, as before. */
+const UAL1_CORE_FILE = 'ual/UAL1_Core.glb'
 const UAL1_CORE = new Set<string>(ualCoreClips.UAL1)
 export function ualPackFile(filename: string, clipName: string | undefined): string {
-  return filename === 'ual/UAL1_Standard.glb' && clipName && UAL1_CORE.has(clipName) ? 'ual/UAL1_Core.glb' : filename
+  return filename === 'ual/UAL1_Standard.glb' && clipName && UAL1_CORE.has(clipName) ? UAL1_CORE_FILE : filename
+}
+
+function ualPack(file: string): Promise<UalPack> {
+  const known = ualPacks.get(file)
+  if (known) return known
+  const loading = loadUalPack(file)
+  ualPacks.set(file, loading)
+  loading.catch(() => { ualPacks.delete(file) }) // the next clip that needs it tries again
+  return loading
+}
+
+async function loadUalPack(file: string): Promise<UalPack> {
+  const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js')
+  if (ANIMLIB_DEBUG) console.log(`[AnimLib:UAL] Loading pack ${file}`)
+  // A pack waits until the world is walkable: it must not share the first seconds with the ground. At home the small
+  // core lies on this disk and your own body cannot show before it stands in it, so there it goes at once (28 Dec).
+  if (isHostedBuild() || file !== UAL1_CORE_FILE) await worldWalkable()
+  const loader = new GLTFLoader()
+  const gltf = await new Promise<UalPack>((resolve, reject) => {
+    loader.load(`${OASIS_BASE}/animations/${file}`, resolve as any, undefined, reject)
+  })
+
+  // ░▒▓ Extract rest rotations once per pack → stored under '__ual__' key ▓▒░
+  if (!mixamoRestCache.has('__ual__')) {
+    gltf.scene.updateWorldMatrix(true, true)
+    const restRotations = new Map<string, MixamoRestData>()
+    let hipsHeight = 1
+    const ualRestWorldQuat = new THREE.Quaternion()
+    const ualParentRestWorldQuat = new THREE.Quaternion()
+    gltf.scene.traverse((child) => {
+      if ((child as THREE.Bone).isBone) {
+        const name = child.name
+        child.getWorldQuaternion(ualRestWorldQuat)
+        if (child.parent) child.parent.getWorldQuaternion(ualParentRestWorldQuat)
+        else ualParentRestWorldQuat.identity()
+        restRotations.set(name, {
+          restWorldQuatInverse: ualRestWorldQuat.clone().invert(),
+          parentRestWorldQuat: ualParentRestWorldQuat.clone(),
+        })
+        if (name === 'pelvis') {
+          hipsHeight = child.position.y
+        }
+      }
+    })
+    if (restRotations.size > 0) {
+      mixamoRestCache.set('__ual__', restRotations)
+      mixamoHipsHeightCache.set('__ual__', hipsHeight)
+      if (ANIMLIB_DEBUG) console.log(`[AnimLib:UAL] Extracted ${restRotations.size} rest world rotations from ${file}, hipsY=${hipsHeight.toFixed(1)}`)
+    }
+  }
+  return { animations: gltf.animations, scene: gltf.scene }
 }
 
 async function loadUALClip(entry: LocalAnimation): Promise<THREE.AnimationClip | null> {
   try {
-    const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js')
-
-    const file = ualPackFile(entry.filename, entry.glbClipName)
-    const url = `${OASIS_BASE}/animations/${file}`
-    let pack = ualGlbCache.get(file)
-
-    if (!pack) {
-      if (ANIMLIB_DEBUG) console.log(`[AnimLib:UAL] Loading pack ${entry.filename}`)
-      // The pack (0.8 MB core) waits until the world is walkable: it must not share the first seconds with the ground.
-      await worldWalkable()
-      const loader = new GLTFLoader()
-      const gltf = await new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>((resolve, reject) => {
-        loader.load(url, resolve as any, undefined, reject)
-      })
-      pack = { animations: gltf.animations, scene: gltf.scene }
-      ualGlbCache.set(file, pack)
-
-      // ░▒▓ Extract rest rotations once per pack → stored under '__ual__' key ▓▒░
-      if (!mixamoRestCache.has('__ual__')) {
-        gltf.scene.updateWorldMatrix(true, true)
-        const restRotations = new Map<string, MixamoRestData>()
-        let hipsHeight = 1
-        const ualRestWorldQuat = new THREE.Quaternion()
-        const ualParentRestWorldQuat = new THREE.Quaternion()
-        gltf.scene.traverse((child) => {
-          if ((child as THREE.Bone).isBone) {
-            const name = child.name
-            child.getWorldQuaternion(ualRestWorldQuat)
-            if (child.parent) child.parent.getWorldQuaternion(ualParentRestWorldQuat)
-            else ualParentRestWorldQuat.identity()
-            restRotations.set(name, {
-              restWorldQuatInverse: ualRestWorldQuat.clone().invert(),
-              parentRestWorldQuat: ualParentRestWorldQuat.clone(),
-            })
-            if (name === 'pelvis') {
-              hipsHeight = child.position.y
-            }
-          }
-        })
-        if (restRotations.size > 0) {
-          mixamoRestCache.set('__ual__', restRotations)
-          mixamoHipsHeightCache.set('__ual__', hipsHeight)
-          if (ANIMLIB_DEBUG) console.log(`[AnimLib:UAL] Extracted ${restRotations.size} rest world rotations from ${entry.filename}, hipsY=${hipsHeight.toFixed(1)}`)
-        }
-      }
-    }
+    const pack = await ualPack(ualPackFile(entry.filename, entry.glbClipName))
 
     // Find the named clip
     const rawClip = pack.animations.find(a => a.name === entry.glbClipName)

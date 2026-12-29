@@ -25,6 +25,13 @@ export function playerBodyRetryDelay(failedAttempts: number): number {
   return PLAYER_BODY_RETRY_DELAYS_MS[index]
 }
 
+/** A body's file, in one read. three's own loader streams it through a second copy: 0.5 s on a busy page (Perf, 28 Dec). */
+export async function fetchBodyFile(url: string): Promise<ArrayBuffer> {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`${url} answered ${response.status}`)
+  return response.arrayBuffer()
+}
+
 export interface PlayerBodyLoadOptions<T> {
   load: () => Promise<T | null>
   onReady: (body: T) => void

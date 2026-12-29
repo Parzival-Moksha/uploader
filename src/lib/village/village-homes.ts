@@ -14,6 +14,8 @@ export interface VillageHome {
   y?: number
   /** Facing: 0 = +Z, like a station's rotationY. */
   yaw: number
+  /** One deliberately authored line for visitors to this home. Never derived from the agent's conversation. */
+  greeting?: string
   by: 'owner' | 'agent'
   at: number
 }
@@ -61,7 +63,7 @@ export interface HomesFile {
 }
 
 /** The ground an agent may build on around its home, and how much. Told to the agent in its card. */
-export const HOME = { buildRadius: 8, objects: 40, lights: 2, requestTtlMs: 60 * 60_000, maxRequests: 50, maxDone: 30 } as const
+export const HOME = { buildRadius: 8, objects: 40, lights: 2, requestTtlMs: 60 * 60_000, maxRequests: 50, maxDone: 30, maxGreeting: 160 } as const
 
 export const EMPTY_HOMES: HomesFile = { v: 1, version: 0, homes: {}, requests: [], done: [], villageWorld: null, calls: {}, rings: {}, stays: {} }
 
@@ -72,8 +74,11 @@ export function cleanHome(raw: unknown): VillageHome | null {
   const h = raw as Partial<VillageHome> | null
   if (!h || !finite(h.x) || !finite(h.z) || Math.abs(h.x) > LIMIT || Math.abs(h.z) > LIMIT) return null
   const y = finite(h.y) && Math.abs(h.y) <= LIMIT ? Math.round(h.y * 1000) / 1000 : undefined
+  const greeting = typeof h.greeting === 'string' && h.greeting.length <= HOME.maxGreeting
+    ? h.greeting.replace(/\s+/g, ' ').trim() : undefined
   return {
     x: Math.round(h.x * 100) / 100,
+    ...(greeting !== undefined ? { greeting } : {}),
     z: Math.round(h.z * 100) / 100,
     ...(y !== undefined ? { y } : {}),
     yaw: finite(h.yaw) ? Math.round(h.yaw * 1000) / 1000 : 0,
@@ -128,8 +133,12 @@ export function homeOf(file: HomesFile | null, world: string | null | undefined,
 /** The file with this agent's home in this world set (or cleared, with null). */
 export function withHome(file: HomesFile, world: string, key: string, home: VillageHome | null): HomesFile {
   const homes: HomesByWorld = { ...file.homes, [world]: { ...(file.homes[world] || {}) } }
-  if (home) homes[world][key] = home
-  else delete homes[world][key]
+  if (home) {
+    // Both setVillageHome's optimistic move and its POST replace the spot. Keep a line on a
+    // position-only edit. An explicit empty line or clearing the home takes it away.
+    const saved = file.homes[world]?.[key]?.greeting
+    homes[world][key] = saved && home.greeting === undefined ? { ...home, greeting: saved } : home
+  } else delete homes[world][key]
   if (!Object.keys(homes[world]).length) delete homes[world]
   return { ...file, version: file.version + 1, homes }
 }

@@ -285,25 +285,86 @@ export function stationAxes(rotationY: number): { forward: Vec3; right: Vec3 } {
   }
 }
 
+/** His look runs into a body when it passes its middle this close, metres (about half a body and its arms). */
+const LOOKED_AT = 0.45
+
+export interface StationAim {
+  position: Vec3
+  forward: Vec3
+  heights?: ReadonlyMap<string, number>
+}
+
+/** First hit on a standing body cylinder, or Infinity. Clip the horizontal crossing to the
+ * avatar's feet and crown so a nearer terrace cannot take a look that passes over or under it. */
+export function stationAimDepth(aim: StationAim, id: string, anchor: Vec3): number {
+  const [dx, dy, dz] = aim.forward
+  const x = anchor[0] - aim.position[0]
+  const z = anchor[2] - aim.position[2]
+  const horizontal = dx * dx + dz * dz
+  let enter = 0
+  let exit = Infinity
+  if (horizontal > 1e-10) {
+    const along = x * dx + z * dz
+    const cross = x * dz - z * dx
+    const chordSq = LOOKED_AT * LOOKED_AT * horizontal - cross * cross
+    if (chordSq < 0) return Infinity
+    const half = Math.sqrt(chordSq)
+    enter = Math.max(0, (along - half) / horizontal)
+    exit = (along + half) / horizontal
+  } else if (x * x + z * z > LOOKED_AT * LOOKED_AT || Math.abs(dy) < 1e-5) return Infinity
+
+  const measured = aim.heights?.get(id)
+  // Until a body loads, use the same 1.8 m as its click target in VillageStation.
+  const height = measured !== undefined && measured > 0.3 && measured < FACE_MAX + 1 ? measured : 1.8
+  const feet = anchor[1] - aim.position[1]
+  if (Math.abs(dy) > 1e-8) {
+    const bottom = feet / dy
+    const top = (feet + height) / dy
+    enter = Math.max(enter, Math.min(bottom, top))
+    exit = Math.min(exit, Math.max(bottom, top))
+  } else if (feet > 0 || feet + height < 0) return Infinity
+  return exit >= enter ? enter : Infinity
+}
+
 export function findNearestStation(
   actor: Vec3 | null | undefined,
   anchors: Record<string, Vec3>,
   radius: number,
   /** Ignore stations this far above / below the actor (a noclip camera flying over the village). */
   maxHeightDelta = Infinity,
+  /** The way he faces on the ground (x, z): in a crowd the one before him counts as nearer than one at his shoulder
+   * (at 90 degrees the distance counts three times, behind him five). Reach stays the real distance. */
+  facing: readonly [number, number] | null = null,
+  /** Only the first hit uses the camera origin. Reach and the fallback score stay relative to the player. */
+  aim: StationAim | null = null,
 ): string | null {
   if (!actor) return null
   let best: string | null = null
-  let bestDistance = radius
+  let bestDistance = Infinity
+  let looked: string | null = null
+  let lookedDistance = Infinity
+  const length = facing ? Math.hypot(facing[0], facing[1]) : 0
   for (const [id, anchor] of Object.entries(anchors)) {
     if (Math.abs(actor[1] - anchor[1]) > maxHeightDelta) continue
     const distance = Math.hypot(actor[0] - anchor[0], actor[2] - anchor[2])
-    if (distance <= bestDistance) {
+    if (distance > radius) continue
+    if (aim) {
+      const depth = stationAimDepth(aim, id, anchor)
+      if (depth < lookedDistance) {
+        looked = id
+        lookedDistance = depth
+      }
+    }
+    const ahead = facing && length > 1e-4 && distance > 1e-3
+      ? (facing[0] * (anchor[0] - actor[0]) + facing[1] * (anchor[2] - actor[2])) / (length * distance)
+      : 1
+    const counts = distance * (3 - 2 * ahead)
+    if (counts <= bestDistance) {
       best = id
-      bestDistance = distance
+      bestDistance = counts
     }
   }
-  return best
+  return looked ?? best
 }
 
 /** Pick a station by distance rank using the same reach and tie-breaking as the nearest-agent prompt. */
@@ -313,10 +374,12 @@ export function findNearbyStationAtIndex(
   radius: number,
   maxHeightDelta: number,
   index: number,
+  facing: readonly [number, number] | null = null,
+  aim: StationAim | null = null,
 ): string | null {
   const remaining = { ...anchors }
   for (let rank = 0; rank <= index; rank++) {
-    const id = findNearestStation(actor, remaining, radius, maxHeightDelta)
+    const id = findNearestStation(actor, remaining, radius, maxHeightDelta, facing, aim)
     if (id === null || rank === index) return id
     delete remaining[id]
   }

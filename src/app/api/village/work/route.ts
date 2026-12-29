@@ -19,7 +19,9 @@
 //   POST  { run: { start: { title | file, minutes: 60 | null, notify: "Anorak" | null } } }  start (null minutes: open-ended)
 //         { run: { save: { title, minutes, ease, impact, urgency } } }  into his list, for later
 //         { run: { note: "..." } }  a note on the running one · { run: { pause: true | false } } · { run: { notify: name | null } }
-//         { run: { end: true, startedAt? } }  end it: kept or not, minutes, XP; his notes go to the agent
+//         { run: { end: true, startedAt?, deliver?: 'page' } }  he pressed End: kept or not, minutes, XP; his notes go to
+//             the agent as his word. deliver 'page': `deliver` in the answer is what the page hands to the engine itself
+//             { run: { told: { startedAt, agent } } }  the engine took them
 //         { run: { commit: { title, at: ms, minutes, notify } } }  commit one for a day and a time (bonus if kept) · { run: { uncommit: id } }
 //         { run: { start: { commit: id, notify } } }  start a committed one
 //         { run: { extend: 300 } }  more time on the timed one (from now if its time is up)
@@ -31,7 +33,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
-import { cancelOwnCommit, commitOwnMission, extendOwnMission, endOwnMission, noteOwnMission, notifyOwnMission, ownMissionNotes, pauseOwnMission, saveOwnMission, startOwnMission, declareAgentMission, editManualTime, reportAgentWork, reportWorkBeat, setWorkSettings, switchWorkMission, workDaySummary, workAgentHours, workMindcraft, workMissionTimers, workHours, workMissionActivity, workRebuilt, workVowSnapshot } from '@/lib/work-vow-server'
+import { cancelOwnCommit, commitOwnMission, confirmRunTold, extendOwnMission, endOwnMission, noteOwnMission, notifyOwnMission, ownMissionNotes, pauseOwnMission, saveOwnMission, startOwnMission, declareAgentMission, editManualTime, reportAgentWork, reportWorkBeat, setWorkSettings, switchWorkMission, workDaySummary, workAgentHours, workMindcraft, workMissionTimers, workHours, workMissionActivity, workRebuilt, workVowSnapshot } from '@/lib/work-vow-server'
 import { clientLabel, isAutomationRequest, type AgentWorkReport } from '@/lib/village/work-vow'
 import { fromOasisPage } from '@/lib/village/own-mission'
 
@@ -172,8 +174,13 @@ async function ownMissionRequest(run: Record<string, unknown>): Promise<[unknown
   if (run.end === true || run.end === 'due') {
     // 'due': a page's clock says the time is up; the book ends it only if its own clock agrees.
     // done: he said it is done (kept, whatever the minutes); false: not done; absent: the timer's own end.
-    const result = await endOwnMission(typeof run.startedAt === 'number' ? run.startedAt : undefined, Date.now(), run.end === 'due', typeof run.done === 'boolean' ? run.done : undefined)
+    const result = await endOwnMission(typeof run.startedAt === 'number' ? run.startedAt : undefined, Date.now(), run.end === 'due', typeof run.done === 'boolean' ? run.done : undefined,
+      run.end === true ? (run.deliver === 'page' ? { hold: [] } : {}) : undefined)
     return result.ok ? [result] : fail(result)
+  }
+  if (run.told && typeof run.told === 'object') {
+    const told = run.told as Record<string, unknown>
+    if (typeof told.startedAt === 'number') return [{ ok: true, snapshot: await confirmRunTold(told.startedAt, agentOf(told.agent)?.replace(/\s+/g, ' ') || '') }]
   }
   return [{ error: 'run is { start } | { save } | { note } | { pause } | { notify } | { end: true }' }, { status: 400 }]
 }

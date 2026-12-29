@@ -12,6 +12,7 @@ import { matchesControl } from '@/lib/controls/keybindings'
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useThree } from '@react-three/fiber'
+import { useKitStyle } from '@/components/ui-kit'
 
 import {
   AwayTracker, getAwayState, getServerAwayState, registerRestNow, setAwayState, subscribeAwayState,
@@ -95,19 +96,34 @@ export function useAwayState() {
 /** The dim and its one line, over everything, while resting (and not hidden: then nobody sees it). */
 export function AwayOverlay() {
   const away = useAwayState()
+  const kit = useKitStyle()
   if (!away.resting || away.reason === 'hidden') return null
   return (
     <div
       data-testid="oasis-away-overlay"
-      className="fixed inset-0 z-[calc(var(--z-notice)_+_10)] flex items-center justify-center pointer-events-none select-none"
+      className="fixed inset-0 z-[calc(var(--z-notice)_+_10)] flex items-center justify-center px-4 pointer-events-none select-none"
       style={{ background: 'rgba(2, 6, 23, 0.55)' }}
     >
-      <span
-        className="font-mono text-sm tracking-[0.2em] uppercase"
-        style={{ color: '#e2e8f0', textShadow: '0 1px 0 #000, 0 0 8px rgba(0,0,0,0.9)' }}
+      <div
+        data-testid="oasis-away-plate"
+        data-kit-style={kit}
+        data-compact
+        role="status"
+        aria-live="polite"
+        className="kit-panel items-center justify-center max-w-full px-5 py-1.5 max-[500px]:px-3 max-[500px]:py-1 text-center"
+        style={{
+          ['--kit-glass-bg' as string]: 'rgba(10, 12, 18, 0.88)',
+          ['--kit-glass-blur' as string]: 'blur(12px)',
+          filter: 'drop-shadow(0 12px 28px rgba(0, 0, 0, 0.65))',
+        }}
       >
-        Resting. Move to wake.
-      </span>
+        <span
+          className="font-mono text-xs sm:text-sm tracking-[0.16em] sm:tracking-[0.2em] uppercase"
+          style={{ color: 'var(--kit-fg, #efe6d2)' }}
+        >
+          Resting. Move to wake.
+        </span>
+      </div>
     </div>
   )
 }

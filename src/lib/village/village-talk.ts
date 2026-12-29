@@ -23,7 +23,7 @@ const STAMP = /^\s*\[Oasis from: ([^\]\n]+)\]/i
  * The engine's own phrases, exactly (engine origin.js originWords; Merge Goat on 7e78bf4e: one rule in both places).
  * Anything else that merely starts with "the owner" is nobody's word for him: unverified.
  */
-const OWNER_WORDS = new Set(['the owner, in the oasis', 'the owner, by voice', 'the owner, on telegram'])
+const OWNER_WORDS = new Set(['the owner, in the oasis', 'the owner, by voice', 'the owner, on telegram', 'the owner, in mindcraft'])
 
 /** The kind and name in the engine's words ('Hustler (an agent of this village)', 'the owner, by voice', 'your schedule'). */
 function fromWords(words: string): TurnFrom {

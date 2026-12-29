@@ -3,6 +3,7 @@
 // (pnpm dev, this page's server), the agent engine (pnpm dev:engine, the village's agents) and the relay
 // (pnpm dev:relay, the Hermes / OpenClaw bridges). Pure: ConnectionWarning.tsx feeds it what it sees.
 
+import { isLocalHost } from '../components/LocalServiceWorkerGuard'
 import type { EngineConnectionStatus } from '../store/slices/agentEngineSlice'
 import { INVALID_ENGINE_URL } from './agent-engine-url'
 
@@ -12,6 +13,16 @@ export const ENGINE_GRACE_MS = 8_000
 export const SERVER_FAILS_DOWN = 2
 /** So many in a row (about a minute): trying again has not helped. */
 export const SERVER_FAILS_LONG = 6
+
+/**
+ * The page was opened at another address than this computer's own (a phone, a second laptop). The engine listens on the
+ * Oasis's computer only, so there it is out of reach, not off, and there is nothing to start (Anorakdev, 25 Dec).
+ */
+export function openedOnAnotherDevice(hostname = typeof window === 'undefined' ? 'localhost' : window.location.hostname): boolean {
+  return !isLocalHost(hostname)
+}
+export const OTHER_DEVICE_TITLE = 'On another device'
+export const OTHER_DEVICE_LINE = 'Agents are summoned on the computer the Oasis runs on.'
 
 export interface WatchInput {
   now: number
@@ -28,6 +39,8 @@ export interface WatchInput {
   engineOutdated?: boolean
   /** Why a restart would be refused now (the update route's engine folder check), said under the notice. */
   engineBlocked?: string | null
+  /** The engine found its saved list of agents damaged at this start (its own sentence): the village looks empty, and is not. */
+  listBroken?: string | null
   /**
    * The Oasis server answered 401 (local-token.ts: "This Oasis asks for its local key"): it runs, this browser just
    * has not got its key (another browser, or 127.0.0.1 instead of localhost). The engine refuses it for the same reason.
@@ -40,6 +53,8 @@ export interface WatchInput {
    * Oasis is built as the package's edition since 28 Nov and showed the package's start line to strangers).
    */
   hosted?: boolean
+  /** openedOnAnotherDevice(): an engine that does not answer is no alarm there. */
+  otherDevice?: boolean
   /** In somebody's online world: `visitor` came by a link and runs nothing, `own` stands there with their own Oasis. */
   online?: 'visitor' | 'own' | null
 }
@@ -47,7 +62,7 @@ export interface WatchInput {
 /** What a visitor of the hosted Oasis is told while its server does not answer. */
 export const HOSTED_SERVER_DOWN = 'Nothing saves or loads until it is back. It usually returns by itself within a minute; reload the page if it does not.'
 
-export type WarningId = 'oasis' | 'engine' | 'engine-old' | 'relay' | 'key'
+export type WarningId = 'oasis' | 'engine' | 'engine-old' | 'relay' | 'key' | 'saved-list'
 
 export interface ConnectionWarningLine {
   id: WarningId
@@ -58,7 +73,7 @@ export interface ConnectionWarningLine {
 
 /** How a packaged Oasis is started (scripts/oasis.mjs start; its launcher opens the browser with the key). */
 export const START_PACKAGED = 'Start the Oasis again: `node scripts/oasis.mjs start` in its folder, or open the oasis file there (oasis.command on a Mac, oasis.cmd on Windows, oasis.sh on Linux); with the Claude Code plugin, /oasis.'
-export const KEY_DETAIL = 'Open it with `node scripts/oasis.mjs open` in its folder (or /oasis with the Claude Code plugin): that opens your default browser with the key. For another browser on this machine, `node scripts/oasis.mjs link` puts the address with the key on the clipboard; paste it there. 127.0.0.1 instead of localhost has no key either.'
+export const KEY_DETAIL = 'Open the Oasis from its icon on your desktop: that brings the key along. No icon? `node scripts/oasis.mjs open` in its folder, or /oasis with the Claude Code plugin. For another browser on this machine, `node scripts/oasis.mjs link` puts the address with the key on the clipboard; paste it there. 127.0.0.1 instead of localhost has no key either.'
 
 export function connectionWarnings(input: WatchInput): ConnectionWarningLine[] {
   const out: ConnectionWarningLine[] = []
@@ -79,7 +94,9 @@ export function connectionWarnings(input: WatchInput): ConnectionWarningLine[] {
   }
   // A public site has no agent engine or relay of the visitor's to start: only the server line.
   if (input.hosted || input.online === 'visitor') return out
-  const engine = input.engine
+  // On another device the engine is out of reach, not broken, and the reader can do nothing about it: no red alarm. The
+  // summon window and the plaza sign say where agents are summoned (Anorakdev, 25 Dec).
+  const engine = input.otherDevice && input.engine?.status !== 'open' ? null : input.engine
   if (engine?.status === 'offline' && engine.error === INVALID_ENGINE_URL) {
     out.push({ id: 'engine', title: 'Agent engine offline', detail: INVALID_ENGINE_URL })
   } else if (engine && engine.status !== 'disabled' && engine.status !== 'open' && input.now - engine.since >= ENGINE_GRACE_MS) {
@@ -87,10 +104,11 @@ export function connectionWarnings(input: WatchInput): ConnectionWarningLine[] {
     out.push({
       id: 'engine',
       title: 'Agent engine offline',
-      detail: `Your agents can't hear you. ${start ? start.replace(/\.$/, '') : 'Run pnpm dev:engine'}${retryIn !== null ? ` · retry in ${retryIn}s` : ''}.`,
+      detail: `Your agents can't hear you. ${start ? start.replace(/\.$/, '') : 'You can still explore'}${retryIn !== null ? ` · retry in ${retryIn}s` : ''}.`,
       action: 'retry-engine',
     })
   }
+  if (input.listBroken && engine?.status === 'open') out.push({ id: 'saved-list', title: 'Your agents are not back', detail: input.listBroken })
   if (input.engineOutdated && engine?.status === 'open') {
     // There is no ENGINE window since the supervisor (29 Nov): the Restart is in Settings > Misc, next to Agent engine.
     // The reason first when a restart would be refused (the owner, 6 Dec: two presses, nothing restarted, nothing said why).

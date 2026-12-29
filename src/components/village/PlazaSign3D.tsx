@@ -9,6 +9,7 @@
 
 import { Suspense, useRef, useState } from 'react'
 import { useFrame, type ThreeEvent } from '@react-three/fiber'
+import { pressedWorldButton } from '@/lib/first-quests/outside-press'
 import { Text } from '@react-three/drei'
 import * as THREE from 'three'
 
@@ -68,7 +69,7 @@ export function PlazaSign3D({ position, title, titleColor = '#a7f3d0', button, l
       <group key="button" position={[0, cy, 0.012]}>
         <mesh
           onClick={(event) => { stop(event); button.onPress() }}
-          onPointerDown={stop}
+          onPointerDown={(event) => { stop(event); pressedWorldButton(event.nativeEvent) }}
           onPointerOver={(event) => { stop(event); setHover(true); document.body.style.cursor = 'pointer' }}
           onPointerOut={() => { setHover(false); document.body.style.cursor = '' }}
         >

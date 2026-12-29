@@ -78,15 +78,55 @@ export function worthMoving({ kind, resetMs } = {}) {
   return !Number.isFinite(resetMs) || resetMs > MOVE_MS;
 }
 
+/** Longest a mark lasts, whatever the kind: a time the app named counts up to 8 days. Also the ceiling at load, so a wrong clock never shuts an app out for weeks. */
+export const MAX_OUT_MS = 8 * 24 * HOUR + 5000;
+const OUT_KINDS = new Set(['balance', 'window', 'rate']);
+const OUT_APPS = new Set([...PLAN_APPS, 'pi', 'opencode']);
+
 /** Apps whose plan refused an agent, until when. An agent is not moved into one of these. */
 export class AppsOut {
-  constructor() { this.until = new Map(); this.misses = new Map(); }
-  /** -> until when (ms). No reset time told: 1 h, doubling while it keeps refusing, at most 6 h. */
-  mark(app, { kind, resetMs } = {}, now = Date.now()) {
+  constructor({ file = null, now = Date.now } = {}) {
+    this.file = file;
+    this.now = now;
+    this.until = new Map();
+    this.kind = new Map();
+    this.misses = new Map();
+    this.closed = new Map();
+    if (this.file) this.load(this.now());
+  }
+  /** Load persisted marks (app, until, kind only): missing/broken/odd file -> no marks; drop expired; cap at MAX_OUT_MS, in the file too (else every restart would start the wait anew). */
+  load(now = this.now()) {
+    if (!this.file) return;
+    const raw = readJson(this.file);
+    const apps = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw.apps : null;
+    if (!apps || typeof apps !== 'object' || Array.isArray(apps)) return;
+    for (const [app, row] of Object.entries(apps)) {
+      if (!OUT_APPS.has(app) || !row || typeof row !== 'object' || Array.isArray(row)) continue;
+      if (!OUT_KINDS.has(row.kind)) continue;
+      if (typeof row.until !== 'number' || !Number.isFinite(row.until) || row.until <= now) continue;
+      this.until.set(app, Math.min(row.until, now + MAX_OUT_MS));
+      this.kind.set(app, row.kind);
+    }
+    if (Object.entries(apps).some(([app, row]) => this.until.get(app) !== row?.until)) this.save(now);
+  }
+  /** Persist only { app: { until, kind } } for unexpired known apps (never raw error text). */
+  save(now = this.now()) {
+    if (!this.file) return;
+    const apps = {};
+    for (const [app, until] of this.until) {
+      if (!OUT_APPS.has(app) || typeof until !== 'number' || !Number.isFinite(until) || until <= now) continue;
+      const kind = this.kind.get(app);
+      apps[app] = { until, kind: OUT_KINDS.has(kind) ? kind : 'window' };
+    }
+    try { writeJson(this.file, { v: 1, apps }); } catch { /* in-memory mark still holds */ }
+  }
+  /** -> until when (ms). A time the app named counts. None told: a rate limit 1 min, a balance 6 h, a window 1 h, doubling while it keeps refusing, at most 6 h. */
+  mark(app, { kind, resetMs } = {}, now = this.now()) {
+    const cleanKind = OUT_KINDS.has(kind) ? kind : 'window';
     let until;
-    if (Number.isFinite(resetMs)) until = now + Math.min(Math.max(0, resetMs), 8 * 24 * HOUR) + 5000;
-    else if (kind === 'rate') until = now + 60_000;
-    else if (kind === 'balance') until = now + 6 * HOUR;
+    if (Number.isFinite(resetMs)) until = now + Math.min(Math.max(0, resetMs) + 5000, MAX_OUT_MS);
+    else if (cleanKind === 'rate') until = now + 60_000;
+    else if (cleanKind === 'balance') until = now + 6 * HOUR;
     else {
       // Several agents refused in the same outage are one miss, not one each.
       const again = this.out(app, now);
@@ -95,12 +135,40 @@ export class AppsOut {
       this.misses.set(app, n);
       until = now + Math.min(HOUR * 2 ** (n - 1), 6 * HOUR);
     }
-    if (until > (this.until.get(app) || 0)) this.until.set(app, until);
+    if (until > (this.until.get(app) || 0)) {
+      this.until.set(app, until);
+      this.kind.set(app, cleanKind);
+      this.save(now);
+    }
     return this.until.get(app);
   }
-  out(app, now = Date.now()) { const t = this.until.get(app) || 0; return t > now ? t : 0; }
-  /** A turn finished on it: it has usage again. */
-  worked(app) { this.until.delete(app); this.misses.delete(app); }
+  out(app, now = this.now()) { const t = this.until.get(app) || 0; return t > now ? t : 0; }
+  /** A turn finished on it: it has usage again, and it opens. */
+  worked(app, now = this.now()) {
+    const had = this.until.delete(app);
+    this.kind.delete(app);
+    this.misses.delete(app);
+    this.closed.delete(app);
+    if (had) this.save(now);
+  }
+  /**
+   * It did not open for an agent that was moved there. agentId: only for this agent (it refused what this one was moved
+   * with), else for everybody. No agent is moved there for 1 h, doubling each time it stays closed, at most 6 h.
+   */
+  shut(app, why, { agentId = null, now = Date.now() } = {}) {
+    const key = agentId ? `${app} ${agentId}` : app;
+    const was = this.closed.get(key);
+    if (was?.until > now) return was;
+    const n = (was?.n || 0) + 1;
+    const is = { n, why, until: now + Math.min(HOUR * 2 ** (n - 1), 6 * HOUR) };
+    this.closed.set(key, is);
+    return is;
+  }
+  shutRow(app, agentId, now) { return [app, `${app} ${agentId}`].map((k) => this.closed.get(k)).find((x) => x?.until > now) || null; }
+  /** -> why it is closed for this agent, or null */
+  shutFor(app, agentId, now = Date.now()) { return this.shutRow(app, agentId, now)?.why || null; }
+  /** -> until when (ms), or 0: an agent does not go home into an app that does not open either. */
+  shutUntil(app, agentId, now = Date.now()) { return this.shutRow(app, agentId, now)?.until || 0; }
 }
 
 /**
@@ -245,14 +313,16 @@ export function returnDue(home, { now = Date.now(), outUntil = 0, claudeBack = n
 }
 
 /** home: the app it goes back to (its first one, when a second plan ran out too) and about when; none after an empty balance. */
-export function movedLine({ from, to, home = null, until = null, asks = '', now = Date.now() }) {
+export function movedLine({ from, to, home = null, until = null, asks = '', closed = null, now = Date.now() }) {
   const back = home ? `It goes back when ${home} has usage again (about ${clockOf(until, now)}).` : `${from} has no balance left, so it stays there until you move it back.`;
-  return `${from}'s plan ran out: moved to ${to}, with the messages that were waiting. ${asks ? `${asks} ` : ''}${back}`;
+  return `${closed ? `${from} did not open (${closed})` : `${from}'s plan ran out`}: moved to ${to}, with the messages that were waiting. ${asks ? `${asks} ` : ''}${back}`;
 }
 export function stuckLine({ from, why, until, now = Date.now() }) {
   return `${from}'s plan ran out, and it could not move (${why.join('; ').slice(0, 240)}): its messages wait${until > now ? ` until ${clockOf(until, now)}` : ''}.`;
 }
-export function backLine({ home, from }) {
+/** closed: why the app it was moved to did not open, when that is what brings it back. */
+export function backLine({ home, from, closed = null }) {
+  if (closed) return `${from} did not open (${closed}): back on ${home}, with the messages that were waiting.`;
   return `${home} has usage again: back from ${from}.`;
 }
 

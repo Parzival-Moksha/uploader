@@ -245,6 +245,8 @@ export class Network {
     this.heardApiAt = -Infinity;
     this.heardAt = -Infinity;
     this.why = null;
+    /** The last break that is over: { from, to, reason? }. What an app did during it says nothing about the app. */
+    this.lastBreak = null;
     this.checking = null;
     this.lastAskedAt = 0;
   }
@@ -343,6 +345,7 @@ export class Network {
         this.log(`network: ${r.state} now (${r.why})`);
       } else if (online && this.offline) {
         offlineFor = { from: this.offlineSince, to: t, ...(this.reason === 'offline' ? {} : { reason: this.reason }), ...(this.blind === 'all' ? { blind: true } : {}) };
+        this.lastBreak = offlineFor;
         this.offlineSince = null;
         this.reason = null;
         changed = 'up';

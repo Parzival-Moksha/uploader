@@ -31,7 +31,7 @@ import { extractPartialCraftData } from '../../lib/craft-stream'
 import { beginCraft } from '../../lib/craft-activity'
 import { addToSceneLibrary, getSceneLibrary } from '../../lib/forge/scene-library'
 import { derivePlayerCastSpawn } from '../../lib/player-avatar-runtime'
-import { CRAFT_SPAWN_DISTANCE, craftPlacement } from '../../lib/forge/craft-spawn'
+import { STREAM_DISTANCE, craftPlacement, streamStart } from '../../lib/forge/craft-spawn'
 import { findMissingLocalGeneratedImageIds, localGeneratedImageExists } from '../../lib/generated-images'
 import { useUILayer } from '@/lib/input-manager'
 import { AssetCard, RegenAllButton } from './AssetCard'
@@ -70,6 +70,10 @@ import { isLocalOasisPage } from '../../lib/oasis-profile'
 import { isRetiredAgentWindow } from '../../lib/agent-window-types'
 import { Roll } from '@/components/ui-kit/Roll'
 import { CONJURE_PORTAL_URL } from '@/lib/oasis-origins'
+import { deleteFromLibrary, uploadToLibrary } from '@/lib/media/library-files'
+import { showNotice } from './GlobalNotice'
+import { controlCode, keyShort } from '@/lib/controls/keybindings'
+import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const DEMO_ROUTER_PATH = `${OASIS_BASE}/ab12`.replace(/\/{2,}/g, '/')
@@ -742,24 +746,18 @@ function MediaTab({ cols, onRequestDelete }: { cols: number; onRequestDelete: (t
   // Upload handler
   const handleUpload = useCallback(async (files: FileList | null) => {
     if (!files) return
-    for (const file of Array.from(files)) {
-      const formData = new FormData()
-      formData.append('file', file)
-      await fetch('/api/media/upload', { method: 'POST', body: formData })
-    }
+    const refused = await uploadToLibrary(Array.from(files), useOasisStore.getState().activeWorldId)
+    if (refused.length) showNotice(refused.join('\n'), 'warn', { sticky: true })
     fetchMedia() // Refresh list
     if (fileInputRef.current) fileInputRef.current.value = ''
   }, [fetchMedia])
 
   // Delete handler
   const handleDelete = useCallback(async (url: string) => {
-    await fetch('/api/media/delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
-    })
+    const failed = await deleteFromLibrary(url, mediaItems.find(m => m.url === url)?.name || 'It')
+    if (failed.length) showNotice(failed[0], 'warn', { sticky: true })
     fetchMedia()
-  }, [fetchMedia])
+  }, [fetchMedia, mediaItems])
 
   // Use-as-tile handler for uploaded images
   const handleUseAsTile = useCallback((imageUrl: string) => {
@@ -1460,14 +1458,12 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
     setPrompt('')
     setActiveCrafts(n => n + 1)
     // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
-    const spawn = derivePlayerCastSpawn(CRAFT_SPAWN_DISTANCE)
-    const endCraft = beginCraft(craftPrompt, spawn.position)
+    const stoodAt = derivePlayerCastSpawn(0).position
+    const at = streamStart(stoodAt, derivePlayerCastSpawn(STREAM_DISTANCE).position)
+    const endCraft = beginCraft(craftPrompt, at)
     // ░▒▓ WORLD ISOLATION — capture origin world at craft start ▓▒░
     const originWorldId = useOasisStore.getState().activeWorldId
-    // Pieces that reach back toward the player push the whole scene further on, checked from where he stood and from
-    // where he stands now while he is in this world (craft-spawn.ts): never on him or round him.
-    const placement = craftPlacement(spawn.position, derivePlayerCastSpawn(0).position,
-      () => useOasisStore.getState().activeWorldId === originWorldId ? derivePlayerCastSpawn(0).position : null)
+    const place = craftPlacement(at, stoodAt)
 
     // Build iterative context — include previous scene if exists
     const lastScene = craftedScenes[craftedScenes.length - 1]
@@ -1485,7 +1481,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
       name: 'Crafting...',
       prompt: craftPrompt,
       objects: [],
-      position: spawn.position,
+      position: at,
       model: craftModel,
       createdAt: new Date().toISOString(),
     }
@@ -1533,7 +1529,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
 
         // New objects found — update the scene so they materialize in the 3D view
         if (partial.objects.length > lastObjectCount) {
-          updateCraftedScene(sceneId, { objects: [...partial.objects], position: placement.place(partial.objects) })
+          updateCraftedScene(sceneId, place(partial.objects))
           lastObjectCount = partial.objects.length
         }
       }
@@ -1544,8 +1540,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
         id: sceneId,
         name: finalParsed.name || 'Unnamed Scene',
         prompt: craftPrompt,
-        objects: finalParsed.objects,
-        position: placement.place(finalParsed.objects),
+        ...place(finalParsed.objects),
         createdAt: placeholderScene.createdAt,
         model: craftModel,
       }
@@ -2503,6 +2498,12 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
               </div>
             ) : (
               <div className="space-y-2">
+                {/* G belongs to this window while it is open; the beam needs the cursor on the thing. */}
+                {!isProbablyMobileDevice() && (
+                  <p className="text-[11px] leading-snug opacity-80" data-placed-move-hint>
+                    To move a picked thing: close this window, point at it and press {keyShort(controlCode('carry'))}.
+                  </p>
+                )}
                 {/* ── CONJURED ── */}
                 {worldConjuredAssetIds.length > 0 && (
                   <>

@@ -611,6 +611,8 @@ function main() {
     NODE_ENV: 'production',
     ...(PARTY_DATABASE ? { DATABASE_URL: `file:${PARTY_DATABASE.split(path.sep).join('/')}` } : {}),
     OASIS_LAN: '1',
+    // Guests' pages name the party's own address; the proxy above turns only Host into this server's.
+    OASIS_PAGE_ORIGINS: `http://${host}${PUBLIC_PORT === 80 ? '' : `:${PUBLIC_PORT}`}`,
     OASIS_DATA_DIR: DATA_DIR,
     OASIS_URL: `http://127.0.0.1:${WEB_PORT}`,
     NEXT_PUBLIC_OASIS_URL: `http://127.0.0.1:${WEB_PORT}`,

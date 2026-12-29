@@ -10,6 +10,7 @@
 // that band; water a little lower (Neon Harbor, -1.4) is not ground. Answers are cached per CELL metres, so walking costs a few rays a second.
 
 import * as THREE from 'three'
+import { STEP } from './solids'
 
 export const CELL = 0.5
 export const STEP_UP = 3
@@ -131,17 +132,44 @@ export function groundHeightAt(scene: THREE.Object3D, worldKey: string, x: numbe
 }
 
 /**
+ * The open floor: the base at y = 0 (or the sculpted terrain), which holds walkers also in a world without a ground
+ * preset. `walked`: this walker has walked on it since arriving. `raise`: how far their feet are above it now.
+ * Without this a solid doorstep in such a world let people up and never down (27 Dec).
+ */
+export interface OpenFloor { walked: boolean; raise: number }
+
+const ON_BASE = 0.05
+const RAISED = 0.005
+
+/** What `walked` holds for: this world, with its crafted scenes as they stand now. A mark made while a floor was still
+ *  growing in is dropped with the answers asked then. */
+export function openFloorKey(world: string): string {
+  return `${world}#${settled}`
+}
+
+/**
  * The step from (fromX, fromZ) to (toX, toZ), kept on the ground: the whole step if it lands on ground (or the
  * player is not on ground now: nothing traps them), else only its x or its z part, else no step. Pure apart from
- * `under`, so it is tested with a fake one.
+ * `under` and what it notes in `open`, so it is tested with a fake one.
  */
 export function guardStep(
   fromX: number, fromZ: number, toX: number, toZ: number,
   under: (x: number, z: number) => boolean | null,
+  open?: OpenFloor,
 ): { x: number; z: number; blocked: boolean } {
   const here = under(fromX, fromZ)
-  if (here !== true) return { x: toX, z: toZ, blocked: false }
+  // A floor level with the base is an island's top: the void round it is not the open floor.
+  if (open && here === true && open.raise <= RAISED) open.walked = false
+  if (here !== true) {
+    // Nothing counted here nor a step on, feet on the base: they walk the open floor. (Both ends, so that one cell at an
+    // island's edge, read from its middle, does not count.)
+    if (open && here === false && Math.abs(open.raise) <= ON_BASE && under(toX, toZ) === false) open.walked = true
+    return { x: toX, z: toZ, blocked: false }
+  }
   if (under(toX, toZ) !== false) return { x: toX, z: toZ, blocked: false }
+  // Off a doorstep, back onto the open floor they came over: a drop they could step up. An island's top lies level with
+  // the base, so its edge still holds.
+  if (open?.walked && open.raise > RAISED && open.raise <= STEP) return { x: toX, z: toZ, blocked: false }
   // Sliding along the edge: only a part of the step that moves (a straight step's other part is standing still).
   if (toX !== fromX && under(toX, fromZ) === true) return { x: toX, z: fromZ, blocked: true }
   if (toZ !== fromZ && under(fromX, toZ) === true) return { x: fromX, z: toZ, blocked: true }

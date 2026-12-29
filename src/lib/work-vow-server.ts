@@ -7,9 +7,9 @@ import { promises as fs, readdirSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { withMissionLock } from '../../packages/oasis-agent-engine/src/mission-file-lock.js'
-import { headerValue, missionAgent, setHeader, threadStamp } from '../../packages/oasis-agent-engine/src/mission-thread.js'
+import { markSendWaiting, sendTold, sendWaiting, headerValue, missionAgent, setHeader, threadStamp } from '../../packages/oasis-agent-engine/src/mission-thread.js'
 import { completionMessage, completionSource, finishMissionText, missionFinished, type FinishRequest } from './village/mission-completion'
-import { closingOwnerWords, dropOwnerWords } from './village/owner-words'
+import { closingOwnerWords, dropOwnerWords, noteRunWords, splitRunWords } from './village/owner-words'
 
 import { missionsDir } from './oasis-settings'
 import { backupBeforeWrite, bookWriteRefusal, droppedDays } from './work-book-guard'
@@ -17,9 +17,9 @@ import { appendMissionLog } from './village/village-mission-edit'
 import { missionForAgent } from './village/mission-dispatch'
 import { isMissionFile, parseMission, type Mission } from './village/village-missions'
 import { ANSWER_MAX, answerCarbonMission, askingAgent, isCarbonFile, parseCarbonMission } from './village/carbon-missions'
-import { questionsDir, rewriteBoard, tellAgent, tellAnswer, type EngineAgent } from './village/carbon-server'
+import { MINDCRAFT_TIMER, questionsDir, rewriteBoard, tellAgent, tellAnswer, type EngineAgent, type PageNote } from './village/carbon-server'
 import { meScript } from './village/agent-scripts'
-import { START_NOW_BONUS_PCT, appendRunLine, dateOf, addOwnNote, commitBonusPct, commitReminder, commitStateAt, finishOwnMissionText, clockOf, formatRunNote, markCommitted, markRunStart, ownMissionFileName, ownMissionText, ownNotes, runLine, COMMIT_GRACE_MS, type Commitment, type RunResult } from './village/own-mission'
+import { START_NOW_BONUS_PCT, appendRunLine, dateOf, addOwnNote, commitBonusPct, commitReminder, commitStateAt, finishOwnMissionText, clockOf, formatRunNote, markCommitted, markRunStart, markRunTold, ownMissionFileName, ownMissionText, ownNotes, runLine, COMMIT_GRACE_MS, type Commitment, type RunNotes, type RunResult } from './village/own-mission'
 import { engine } from './village/carbon-server'
 import { appendOwnerLedgerSpan } from './village/ledger-stats-server'
 import { missionMultiplier } from './village/mission-xp'
@@ -681,6 +681,7 @@ const completionPath = ({ lane, file }: Pick<FinishRequest, 'lane' | 'file'>) =>
 /** Never retry an ambiguous engine send. A retry/reload can read its receipt, even if an agent
  * has already replied. An immediate reopen or another completion supersedes this one. */
 export async function confirmCompletion(input: FinishRequest, receipt: string) {
+  if (!receipt) return // a mission that was never finished has no receipt either: the two would match
   const target = completionPath(input)
   await withFile(target, async () => {
     const current = await readText(target)
@@ -747,7 +748,8 @@ export function completeWorkMission(input: FinishRequest, agents: EngineAgent[])
       next = { ...next, commits: next.commits.map(c => c.file === file && commitStateAt(c, now) === 'pending' ? { ...c, state: 'cancelled' } : c) }
     }
     const result = finishMissionText(input, current, receipt, agent, threadStamp(new Date(now)), ended?.result ?? null,
-      carbon ? await closingOwnerWords(ownerWordsPath(), file, current) : '')
+      carbon ? await closingOwnerWords(ownerWordsPath(), file, current) : '',
+      ended?.result ? await splitRunWords(ownerWordsPath(), file, ended.result.startedAt, ownNotes(current)) : undefined)
     const messages = []
     if (agent) messages.push({ agent, text: completionMessage(input, carbon?.title || silicon?.title || file, result.noAnswer,
       notesAgent?.id === agent.id ? result.runNote : '', { tools: meScript(), file: target }, result.taken) })
@@ -772,8 +774,13 @@ export function completeWorkMission(input: FinishRequest, agents: EngineAgent[])
   }))
 }
 
+/** The owner pressed End on the page: the notes are the owner's word. hold: the page hands them to the engine itself. */
+export type EndPress = { hold?: PageNote[] }
+/** In the file until the engine took them (mission-thread.js send-waiting), as with a Send. */
+const runSendId = (startedAt: number) => `run-${startedAt}`
+
 /** A task an agent gave him, done as a timed mission and kept (or done open-ended): the task is answered "done" and its asker told. */
-async function finishForTask(forFile: string, result: RunResult): Promise<void> {
+async function finishForTask(forFile: string, result: RunResult, press?: EndPress): Promise<void> {
   const target = ownMissionPath(forFile)
   if (!target) return
   // The run, in the task's own file, whatever came of it.
@@ -793,45 +800,53 @@ async function finishForTask(forFile: string, result: RunResult): Promise<void> 
       return parseCarbonMission(forFile, next)
     } catch { return null }
   })
-  if (mission) await tellAnswer(mission, answer, 'answered', took)
+  if (mission) await tellAnswer(mission, answer, 'answered', took, press ? 'Mindcraft' : MINDCRAFT_TIMER, press?.hold)
 }
 
-async function afterRun(result: RunResult, notify: string | null, forFile?: string): Promise<string> {
-  if (forFile) await finishForTask(forFile, result).catch(() => {})
+/** Returns who gets the notes. Without `press` it was the clock, or another mission took over: the timer's own name. */
+async function afterRun(result: RunResult, notify: string | null, forFile?: string, press?: EndPress): Promise<string> {
+  const as = press ? 'Mindcraft' : MINDCRAFT_TIMER
+  const split = (lines: string[]) => splitRunWords(ownerWordsPath(), result.file, result.startedAt, lines)
+  if (forFile) await finishForTask(forFile, result, press).catch(() => {})
   // A task of his list keeps its own header (answered above); only his own missions get the own-mission result.
   const target = forFile === result.file ? null : ownMissionPath(result.file)
   if (forFile === result.file) {
     let told = ''
     if (notify) {
       const taskPath = ownMissionPath(forFile)
-      const notes = taskPath ? await withFile(taskPath, async () => { try { return ownNotes(await readText(taskPath)) } catch { return [] as string[] } }) : []
-      const sent = await tellAgent(notify, formatRunNote(result, notes), taskPath ? forFile : null)
+      const notes = await split(taskPath ? await withFile(taskPath, async () => { try { return ownNotes(await readText(taskPath)) } catch { return [] as string[] } }) : [])
+      const sent = await tellAgent(notify, formatRunNote(result, notes, !press), taskPath ? forFile : null, as, press?.hold)
       told = sent.startsWith('sent to ') ? sent.slice('sent to '.length) : ''
     }
+    const taskFile = press?.hold?.length ? ownMissionPath(forFile) : null
+    if (taskFile) await withFile(taskFile, async () => { await fs.writeFile(taskFile, markSendWaiting(await readText(taskFile), runSendId(result.startedAt)), 'utf8') }).catch(() => {})
     await rewriteBoard()
     return told
   }
-  let notes: string[] = []
+  let notes: RunNotes = { typed: [], others: [] }
   if (target) {
     // Behind any note still being written.
-    try { notes = ownNotes(await withFile(target, () => readText(target))) } catch { /* the file is gone: the run is still in the book */ }
+    try { notes = await split(ownNotes(await withFile(target, () => readText(target)))) } catch { /* the file is gone: the run is still in the book */ }
   }
   let told = ''
   if (notify) {
-    const sent = await tellAgent(notify, formatRunNote(result, notes), target ? result.file : null)
+    const sent = await tellAgent(notify, formatRunNote(result, notes, !press), target ? result.file : null, as, press?.hold)
     told = sent.startsWith('sent to ') ? sent.slice('sent to '.length) : ''
   }
+  // In the page's hands it is not told yet: confirmRunTold writes it once the engine took it.
+  const sure = press?.hold ? '' : told
   if (target) {
     // Read again right before writing: a note that came in while the agent was being told stays.
     const wrote = await withFile(target, async () => {
       try {
-        await fs.writeFile(target, finishOwnMissionText(await readText(target), result, told), 'utf8')
+        const finished = finishOwnMissionText(await readText(target), result, sure)
+        await fs.writeFile(target, press?.hold?.length ? markSendWaiting(finished, runSendId(result.startedAt)) : finished, 'utf8')
         return true
       } catch { return false }
     })
     if (wrote) await rewriteBoard()
   }
-  if (told) {
+  if (sure) {
     await serial(async () => {
       const book = await readBook()
       if (book.lastRun?.startedAt !== result.startedAt) return
@@ -843,7 +858,32 @@ async function afterRun(result: RunResult, notify: string | null, forFile?: stri
   return told
 }
 
-export type OwnMissionOutcome = { ok: true; snapshot: WorkSnapshot; file?: string; ended?: RunResult } | { ok: false; status: number; error: string }
+/**
+ * The page handed the notes of the run that began at `startedAt` to the engine, and the engine took them all. told: the
+ * agent who got the notes ('' when only the task's asker was told).
+ */
+export async function confirmRunTold(startedAt: number, told: string, now = Date.now()): Promise<WorkSnapshot> {
+  const { snapshot, run } = await serial(async () => {
+    const book = await readBook()
+    const run = book.lastRun?.startedAt === startedAt ? book.lastRun : null
+    if (run && told && !run.told) {
+      run.told = told
+      for (const day of Object.values(book.days)) for (const r of day.runs || []) if (r.startedAt === startedAt && r.file === run.file) r.told = told
+      await writeBook(book)
+    }
+    return { snapshot: snapshotOf(book, now), run }
+  })
+  const target = run && ownMissionPath(run.file)
+  if (target) await withFile(target, async () => {
+    const text = await readText(target)
+    if (!sendWaiting(text).includes(runSendId(startedAt))) return
+    const own = told && parseCarbonMission(run.file, text).by.trim().toLowerCase() === 'owner'
+    await fs.writeFile(target, sendTold(own ? markRunTold(text, run, told) : text, runSendId(startedAt)), 'utf8')
+  }).catch(() => {})
+  return snapshot
+}
+
+export type OwnMissionOutcome = { ok: true; snapshot: WorkSnapshot; file?: string; ended?: RunResult; deliver?: PageNote[]; tells?: string } | { ok: false; status: number; error: string }
 
 const cleanMinutes = (minutes: number | null) => (minutes !== null && Number.isFinite(minutes) && minutes > 0 ? Math.min(24 * 60, Math.round(minutes)) : null)
 
@@ -1015,7 +1055,7 @@ export async function saveOwnMission(input: { title: string; minutes: number | n
 }
 
 /** End the running own mission now (`startedAt`: only that run; `onlyIfDue`: only if its time is up by the book). */
-export async function endOwnMission(startedAt?: number, now = Date.now(), onlyIfDue = false, done?: boolean): Promise<OwnMissionOutcome> {
+export async function endOwnMission(startedAt?: number, now = Date.now(), onlyIfDue = false, done?: boolean, press?: EndPress): Promise<OwnMissionOutcome> {
   const closed = await serial(async () => {
     const book = await readBook()
     const result = closeRun(book, now, startedAt, onlyIfDue, done)
@@ -1024,8 +1064,9 @@ export async function endOwnMission(startedAt?: number, now = Date.now(), onlyIf
   })
   if (!closed.result) return { ok: true, snapshot: closed.snapshot }
   // The file, the agent and the board before answering, so the page shows who was told.
-  const told = await afterRun(closed.result, closed.notify, closed.forFile)
-  return { ok: true, snapshot: { ...closed.snapshot, lastRun: closed.snapshot.lastRun ? { ...closed.snapshot.lastRun, told } : null }, ended: { ...closed.result, told } }
+  const tells = await afterRun(closed.result, closed.notify, closed.forFile, press)
+  const told = press?.hold ? '' : tells
+  return { ok: true, snapshot: { ...closed.snapshot, lastRun: closed.snapshot.lastRun ? { ...closed.snapshot.lastRun, told } : null }, ended: { ...closed.result, told }, ...(press?.hold ? { deliver: press.hold, tells } : {}) }
 }
 
 /** Pause the timer (the book stops counting it) or go on. */
@@ -1080,6 +1121,8 @@ export async function noteOwnMission(note: string, now = Date.now()): Promise<{ 
       const next = addOwnNote(current, text.slice(0, ANSWER_MAX), now)
       await fs.writeFile(target, next, 'utf8')
       noteHolder.__oasisLastOwnNote = { target, text, at: now }
+      const line = ownNotes(next).at(-1)
+      if (book.active && line) await noteRunWords(ownerWordsPath(), book.active.file, book.active.startedAt, line)
       return { ok: true as const, notes: ownNotes(next) }
     } catch {
       return { ok: false as const, status: 404, error: 'the mission file is gone' }

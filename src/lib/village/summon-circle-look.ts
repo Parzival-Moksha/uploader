@@ -35,11 +35,12 @@ export function idleLook(t: number): CircleLook {
   return { opacity: 1, glow: 0.75 + 0.25 * breath, scale: 1, spin: 0.18, beam: 0, rise: 0.35 }
 }
 
-/** The summon sequence, `t` seconds since it began; null once it is over. */
-export function castLook(t: number): CircleLook | null {
-  if (t < 0 || t >= CAST_TOTAL_S) return null
+/** The summon sequence, `t` seconds since it began; null once it is over. `held`: seconds it stays open for a body
+ *  that is not there yet (summon-cast.ts) before it burns out. */
+export function castLook(t: number, held = 0): CircleLook | null {
+  if (t < 0 || t >= CAST_TOTAL_S + held) return null
   const open = smooth(t / CAST_OPEN_S)
-  const burn = clamp01((t - CAST_BURN_AT_S) / (CAST_TOTAL_S - CAST_BURN_AT_S))
+  const burn = clamp01((t - held - CAST_BURN_AT_S) / (CAST_TOTAL_S - CAST_BURN_AT_S))
   // The flare: a sharp rise in the first fifth of the burn-out, then the fade.
   const flare = burn < 0.2 ? smooth(burn / 0.2) : 1 - smooth((burn - 0.2) / 0.8)
   const pulse = 0.12 * Math.sin(t * 7)

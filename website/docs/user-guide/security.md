@@ -14,7 +14,9 @@ built to let them work: it is not another layer of guardrails.
   Oasis's own included.
 
 Plainly: with Strict off, another program or agent on your computer can also answer a card for you, give an agent
-always-allowed commands, or switch an agent to bypass. That is the trust the Oasis runs on.
+always-allowed commands, switch an agent to bypass, start a new agent that asks nothing, or move an agent to an app
+where it asks nothing. That is the trust the Oasis runs on. Not every app can ask: Pi never does, OpenCode only if its
+own settings say so, Grok follows its own settings, and an agent on Gemini asks nothing unless you pick a mode.
 
 ## If you want it otherwise: Strict permissions
 
@@ -26,9 +28,14 @@ always-allowed commands, or switch an agent to bypass. That is the trust the Oas
   code to reply (`YES <code>`, ten minutes, once), or, without Telegram, a Yes/No window the Oasis opens itself
   (Windows and macOS; Linux with `zenity` or `kdialog`, else the change is refused). "Always allow" on a card still
   lets that one call run at once.
+- The same yes is needed when another agent or program starts an agent with more freedom than a plain new one has: a
+  wider mode, Claude in Chrome, or something of which the Oasis cannot tell whether it asks (a program of its own,
+  another machine). Nothing is changed before your yes. A move to another app never gives an agent more freedom
+  than it had. Where the new app cannot ask, the move is refused unless you pick that yourself. Agents that already
+  run keep the mode they have when you switch Strict on.
 - A card can't be answered with an agent's own key or over the engine's plain web address.
-- Every "Always allow", every switch up and every agent started in bypass is told to you (Telegram, or a line in the
-  Oasis page until you click **Seen**).
+- Every "Always allow", every switch up, also by a move, and every agent started with more freedom than a plain new one
+  is told to you, your own presses too (Telegram, or a line in the Oasis page until you click **Seen**).
 - Removing permissions never needs you. Switching Strict off again asks for your yes, unless someone edits its
   settings file directly, which any program running as you can do.
 

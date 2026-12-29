@@ -146,6 +146,11 @@ const SIDEWAYS_CARDS_CSS = `
 const BAR_CSS = `
 [data-three-spells-bar][data-kit-style="forged"] { border: 3px solid transparent; border-image: url(/ui/rail/plate-gold.png) 46 / 14px / 2px stretch; border-radius: 0; background: linear-gradient(180deg, rgba(14,15,20,0.96), rgba(8,9,13,0.98)); backdrop-filter: none; box-shadow: 0 8px 26px rgba(0,0,0,0.6); }
 @media (pointer: coarse) { [data-three-spells-idle][data-object-selected] { display: none; } }
+/* The narrowest phones have no room between Menu and Fullscreen: one row lower, right of the rail and left of the frame counter (Anorakdev, 27 Dec). That is the quest card's place, so it waits while one stands (Merge Goat). */
+@media (max-width: 370px) {
+  [data-three-spells-idle] { top: 58px !important; padding-right: 72px !important; }
+  :root:has([data-first-quests]) [data-three-spells-idle] { display: none; }
+}
 [data-three-spells-bar] .kit-btn { padding: 6px 14px 5px; font-size: 11px; letter-spacing: 0.1em; white-space: nowrap; }
 @media (max-width: 560px) { [data-three-spells-bar] .kit-btn { padding: 5px 9px 4px; font-size: 10px; letter-spacing: 0.06em; } }
 /* A short upright phone (481 to 699 px tall): the sky and ground choosers are one swipeable strip on the left, ending 116 px short of the right edge, so they never stand on the stick (the dock steps aside) or on the Jump / Dash column (Merge Kid, a236361: the bottom row covered Dash and Jump at 320x568). */

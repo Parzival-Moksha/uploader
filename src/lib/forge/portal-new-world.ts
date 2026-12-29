@@ -19,7 +19,7 @@ export async function placePortalToNewWorld(args: { variant: PortalGateVariant; 
   // One world per placement: the ghost goes at once, so a second click cannot make a second world.
   store.cancelPlacement()
   try {
-    const meta = await createWorld(args.world.name.trim() || 'New World', '🌀', args.world.visibility ? { visibility: args.world.visibility } : {})
+    const meta = await createWorld(args.world.name.trim() || 'New World', '🌀', { ground: true, ...(args.world.visibility ? { visibility: args.world.visibility } : {}) })
     useOasisStore.getState().refreshWorldRegistry()
     return useOasisStore.getState().placePortalGateAt({
       variant: args.variant,

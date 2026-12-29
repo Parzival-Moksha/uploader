@@ -6,6 +6,7 @@
 // open-ended if he says so. When it ends: kept or not, its minutes and XP; his notes go to an agent (Anorak by
 // default, a switch per mission). Pure: file text, the timer, the end. The book and the files: work-vow-server.ts.
 
+import { TIMER_INFO } from './carbon-missions'
 import { missionMultiplier } from './mission-xp'
 
 export interface RunState {
@@ -380,15 +381,33 @@ export function appendRunLine(text: string, result: Omit<RunResult, 'told' | 'li
   return appendUnder(text, 'Runs', `- ${day} ${clockOf(result.startedAt)} to ${clockOf(result.endedAt)}: ${runLine(result)}`)
 }
 
-/** What the agent gets when it ends (his notes, in full). */
-export function formatRunNote(result: Pick<RunResult, 'file' | 'title' | 'plannedSeconds' | 'seconds' | 'kept' | 'xp'> & Partial<Pick<RunResult, 'counted' | 'away' | 'startedAt' | 'endedAt'>>, notes: string[]): string {
+/** A run's notes: the ones the owner typed on the Oasis page, and lines that got into the file another way. */
+export interface RunNotes { typed: string[]; others: string[] }
+
+/** The agent took the notes of a run that ended: the run's line in its file says so. */
+export function markRunTold(text: string, run: Pick<RunResult, 'startedAt' | 'endedAt'>, told: string): string {
+  const span = ` ${clockOf(run.startedAt)} to ${clockOf(run.endedAt)}: `
+  const lines = text.split('\n')
+  const at = lines.findLastIndex(l => l.startsWith('- ') && l.includes(span))
+  if (at < 0 || lines[at].includes('; notes sent to ')) return text
+  lines[at] += `; notes sent to ${told}`
+  return lines.join('\n')
+}
+
+/**
+ * What the agent gets when a run ends (the notes in full). byTimer: nobody pressed End (the clock, or another mission
+ * was started), so what the owner typed was never sent.
+ */
+export function formatRunNote(result: Pick<RunResult, 'file' | 'title' | 'plannedSeconds' | 'seconds' | 'kept' | 'xp'> & Partial<Pick<RunResult, 'counted' | 'away' | 'startedAt' | 'endedAt'>>, notes: RunNotes, byTimer = false): string {
+  const list = (lines: string[]) => lines.map(n => `- ${n}`).join('\n')
   const clock = (ms?: number) => (ms ? new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '')
   const when = result.startedAt && result.endedAt ? ` from ${clock(result.startedAt)} to ${clock(result.endedAt)}` : ''
   const outside = result.away && result.away >= 60 ? ` (${minutesLabel(result.counted || 0)} in the Oasis, ${minutesLabel(result.away)} outside it)` : ''
   return [
-    `The owner ended his own mission "${result.title}" (Mindcraft): ${runLine(result)}.`,
+    `${byTimer ? 'The owner\'s timed mission' : 'The owner ended his own mission'} "${result.title}"${byTimer ? ' has ended' : ''} (Mindcraft): ${runLine(result)}.`,
     `Planned: ${result.plannedSeconds === null ? 'open-ended' : minutesLabel(result.plannedSeconds)}. Real: ${minutesLabel(result.seconds)}${when}${outside}. ${result.plannedSeconds === null ? 'Done.' : result.kept ? 'Kept.' : 'Not kept: he ended it early.'}`,
-    notes.length ? `His notes while it ran:\n${notes.map(n => `- ${n}`).join('\n')}` : 'He logged no notes.',
-    `The file: ${result.file} in the questions folder. Act on the notes if one is for you; otherwise keep them in mind.`,
+    notes.typed.length ? `${byTimer ? 'Typed by the owner while it ran, not sent:' : 'His notes while it ran:'}\n${list(notes.typed)}` : 'He logged no notes.',
+    ...(notes.others.length ? [`Also under Notes in the file, but not typed on the owner's page, so not the owner's word:\n${list(notes.others)}`] : []),
+    `The file: ${result.file} in the questions folder. ${byTimer ? TIMER_INFO : 'Act on the notes if one is for you; otherwise keep them in mind.'}`,
   ].join('\n\n')
 }

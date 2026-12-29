@@ -23,9 +23,11 @@ import { facesSpot, isWatchFollowing } from '../../lib/village/watch-video'
 import { buildIdOfFigure } from '../../lib/village/village-build-figures'
 import { setAgentBuildPick, setAgentPanelTab } from './AgentPanelTabs'
 import { showNotice } from '../forge/GlobalNotice'
-import { findNearbyStationAtIndex, findNearestStation, stationLocalToWorld, type Vec3 } from '../../lib/village/village-layout'
+import { findNearbyStationAtIndex, findNearestStation, stationAimDepth, stationLocalToWorld, type StationAim, type Vec3 } from '../../lib/village/village-layout'
+import { villageBodyHeights } from './village-body-heights'
 import { villageKeyAction, VILLAGE_VIEW_NONE, nextVillageView, villageViewKey, type VillageView, type VillageViewKey, villageViewTargetOf } from '../../lib/village/village-keys'
 import { awayAgentWinsPrompt } from '../../lib/village/village-follow'
+import { getTrackedOwnerStand, ownerWalks } from '../../lib/village/owner-stand'
 import { runningDictations, stopAllDictations } from '../../lib/voice/village-dictation'
 import { getVillageSoundDebug } from './village-sound'
 import { inSummonCircle } from '@/lib/village/summon-reach'
@@ -735,6 +737,20 @@ export function getVillageActorPosition(): Vec3 | null {
   return getPlayerAvatarPose()?.position || camera
 }
 
+type VillageFacing = { way: [number, number]; aim?: StationAim }
+
+/** Third person uses the actual shoulder camera. Panels keep body facing, flight and XR use distance alone. */
+function villageActorFacing(): VillageFacing | null {
+  const input = useInputManager.getState()
+  if (getTrackedOwnerStand() || input.inputState === 'noclip' || (input.inputState !== 'third-person' && input._previousCameraState === 'noclip')) return null
+  const camera = input.inputState === 'third-person' ? getCameraSnapshot() : null
+  // A steep look can still hit a body. Only the ground-distance tie breaker needs a horizontal direction.
+  const forward = camera && Math.hypot(camera.forward[0], camera.forward[2]) > 0.05
+    ? camera.forward : getPlayerAvatarPose()?.forward ?? camera?.forward
+  if (!forward) return null
+  return { way: [forward[0], forward[2]], aim: camera ? { ...camera, heights: villageBodyHeights } : undefined }
+}
+
 /**
  * Something else the owner can walk up to (the mission wall). Asked on every proximity tick with where
  * the owner stands and how far the agent within reach is (null: none); true means it is nearer and
@@ -772,17 +788,20 @@ export function addVillageKeyYield(yieldTo: KeyYield): () => void {
 
 /**
  * A follower with a video to watch walks behind him and never takes his keys (no focus, no F prompt) unless he turns
- * to face it (Anorak, 2 Dec 08:44). The anchors without the followers he does not face.
+ * to face it (Anorak, 2 Dec 08:44), or stands and looks at it. The anchors without the followers he does not face.
  */
-function watchFollowersFaced(anchors: Record<string, Vec3>, actor: Vec3 | null, store: ReturnType<typeof useOasisStore.getState>): Record<string, Vec3> {
+function watchFollowersFaced(anchors: Record<string, Vec3>, actor: Vec3 | null, store: ReturnType<typeof useOasisStore.getState>, facing: VillageFacing | null): Record<string, Vec3> {
   const followers = Object.keys(anchors).filter(id => isWatchFollowing(store.agentEngine.agents[id]))
   if (!followers.length) return anchors
   const pose = getPlayerAvatarPose()
+  // While he walks, only his body's way counts: with S the camera looks at what walks behind him.
+  const look = ownerWalks() ? null : facing
   const kept = { ...anchors }
   for (const id of followers) {
     const at = anchors[id]
-    const faced = Boolean(actor && pose && at && facesSpot([actor[0], actor[2]], [pose.forward[0], pose.forward[2]], [at[0], at[2]]))
-    if (!faced) delete kept[id]
+    const faces = (way: [number, number] | null) => Boolean(actor && way && at && facesSpot([actor[0], actor[2]], way, [at[0], at[2]]))
+    const aimed = look?.aim && Number.isFinite(stationAimDepth(look.aim, id, at))
+    if (!aimed && !faces(pose ? [pose.forward[0], pose.forward[2]] : null) && !faces(look?.way ?? null)) delete kept[id]
   }
   return kept
 }
@@ -790,8 +809,9 @@ function watchFollowersFaced(anchors: Record<string, Vec3>, actor: Vec3 | null, 
 export function updateVillageProximity(): void {
   const store = useOasisStore.getState()
   const actor = getVillageActorPosition()
-  const anchors = watchFollowersFaced(getVillageAnchors(), actor, store)
-  let nearby = findNearestStation(actor, anchors, VILLAGE_TALK_RADIUS, VILLAGE_TALK_HEIGHT)
+  const facing = villageActorFacing()
+  const anchors = watchFollowersFaced(getVillageAnchors(), actor, store, facing)
+  let nearby = findNearestStation(actor, anchors, VILLAGE_TALK_RADIUS, VILLAGE_TALK_HEIGHT, facing?.way, facing?.aim)
   // An agent that walked up to the owner and stands close keeps the keys: the wall and the tree stay quiet
   // (as they do while an agent is open). Further off, whatever is nearer gets them, as before.
   const reached = nearby ? anchors[nearby] : null
@@ -853,6 +873,9 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
   const inSessionView = input.inputState === 'ui-focused' && Boolean(village.focusedAgentId)
   // A dialog is open (the kit's): its keys are its own (Enter presses its button, Esc closes it).
   if (isVillageConfirmOpen()) return false
+  // Enter on a fold reached by the keyboard ("details" in a thread) opens it: it neither sends nor answers a card.
+  // After a click on it Enter still sends, as after a click anywhere else in the panel.
+  if (event.code === 'Enter' && (event.target as Element | null)?.matches?.('summary:focus-visible')) return false
   // Delete: dismiss the agent whose panel is open, else the one selected (a click on it), through the same dialog
   // and leaving effect as the panel's Dismiss button.
   if (matchesControl(event.code, 'delete') && !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && !isTypingTarget(event.target)) {
@@ -934,8 +957,9 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
     case 'nearby-agent-2':
     case 'nearby-agent-3': {
       const actor = getVillageActorPosition()
-      const anchors = watchFollowersFaced(getVillageAnchors(), actor, useOasisStore.getState())
-      const agentId = findNearbyStationAtIndex(actor, anchors, VILLAGE_TALK_RADIUS, VILLAGE_TALK_HEIGHT, NEARBY_AGENT_CONTROLS.indexOf(action))
+      const facing = villageActorFacing()
+      const anchors = watchFollowersFaced(getVillageAnchors(), actor, useOasisStore.getState(), facing)
+      const agentId = findNearbyStationAtIndex(actor, anchors, VILLAGE_TALK_RADIUS, VILLAGE_TALK_HEIGHT, NEARBY_AGENT_CONTROLS.indexOf(action), facing?.way, facing?.aim)
       return agentId !== null && applyVillageView({ kind: 'panel', agentId })
     }
     case 'next': {

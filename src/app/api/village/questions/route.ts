@@ -4,7 +4,8 @@
 //   POST  { file, answer, state?: 'answered' | 'parked', took?, expected }  his answer, written into the file's
 //         header (state, answered or parked, answer, took). `expected` is the text he was looking at: a file that
 //         changed underneath is not overwritten (409). Then Anorakdev gets a message with the file and the answer.
-// Local requests only; automated pages may read but never answer.
+// Local requests only; automated pages may read but never answer. A POST speaks as the owner (his answer, his score), so
+// only his page may make one. What he answered in a talk, `me.mjs answered` writes into the file: his words, and who heard them.
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -13,6 +14,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { questionsDir, rewriteBoard, tellAgent, tellAnswer } from '@/lib/village/carbon-server'
 import { ANSWER_MAX, setCarbonScore, nowMissions, answerCarbonMission, askingAgent, formatAnswerForAsker, formatAnswerNote, resolveAsker, formatUnclearNote, formatAttachmentFailedNote, noteAttachmentFailed, isCarbonFile, markUnclear, parseCarbonMission, sortCarbon } from '@/lib/village/carbon-missions'
+import { fromOasisPage } from '@/lib/village/own-mission'
 import { isAutomationRequest } from '@/lib/village/work-vow'
 import { withMissionMedia } from '@/lib/village/mission-media'
 import { withCarbonCoverPreviews } from '@/lib/village/carbon-cover-server'
@@ -90,6 +92,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
+  if (!fromOasisPage(request.headers.get('origin'), request.headers.get('host'))) return NextResponse.json({ error: 'Only the Oasis page can answer or score a mission here. If the owner answered you in a talk: node me.mjs answered <file> "<their words>".' }, { status: 403 })
   const body = await request.json().catch(() => null) as { file?: unknown; answer?: unknown; state?: unknown; took?: unknown; expected?: unknown; unclear?: unknown; score?: unknown; attachmentFailed?: unknown } | null
   if (isAutomationRequest(request.headers.get('user-agent'), body)) return NextResponse.json({ error: 'automated pages cannot answer missions' }, { status: 403 })
   const file = questionPath(body?.file)

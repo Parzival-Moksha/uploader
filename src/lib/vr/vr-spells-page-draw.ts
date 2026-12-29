@@ -29,7 +29,7 @@ export function vrSpellRows(options: {
   const locked = new Set(options.locked ?? [])
   const hand: VrListRow = {
     hit: 'hand', name: 'Hand · Select / Interact', icon: '✋',
-    sub: 'Right grip to move. Stick ?? depth, ?? size.',
+    sub: 'Right grip to move, twice for a floor. Stick: depth and size.',
     current: !options.selectedId, disabled: false,
     ...(!options.selectedId ? { tag: 'IN HAND', tagColor: '#67e8f9' } : {}),
   }

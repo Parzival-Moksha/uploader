@@ -3,21 +3,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { writeFile, mkdir } from 'fs/promises'
 import path from 'path'
+import { UPLOAD_MAX_BYTES } from '@/lib/media/upload-limits'
 
 export const runtime = 'nodejs'
 
 type MediaType = 'image' | 'video' | 'audio'
 
-// ─═̷─ Per-type size caps. Keep in sync with the client mirror in
-// src/components/forge/UploadPanel.tsx (MAX_BYTES). nginx body cap on
-// openclaw.04515.xyz is 25 MB, so anything above that is rejected at
-// the proxy before reaching us — bump deploy/openclaw.04515.xyz.nginx.conf
-// in tandem if you raise these. ─═̷─
-const MAX_SIZE_BY_TYPE: Record<MediaType, number> = {
-  image: 2 * 1024 * 1024,   // 2 MB
-  audio: 10 * 1024 * 1024,  // 10 MB
-  video: 20 * 1024 * 1024,  // 20 MB
-}
+// Per-type size caps, shared with the page that says them (lib/media/upload-limits.ts).
+const MAX_SIZE_BY_TYPE: Record<MediaType, number> = UPLOAD_MAX_BYTES
 
 const EXTENSION_MEDIA_TYPE: Record<string, MediaType> = {
   '.png': 'image',

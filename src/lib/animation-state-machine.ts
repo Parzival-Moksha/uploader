@@ -19,9 +19,10 @@ import * as THREE from 'three'
 import type { VRM } from '@pixiv/three-vrm'
 import { loadAnimationClip, retargetClipForVRM, retargetUALClipForVRM, isUALAnimation, getClipTravel } from './forge/animation-library'
 import { buildAuthoredClip, isAuthoredClip } from './forge/authored-clips'
-import { locomotionClipId } from './forge/locomotion-set'
+import { locomotionClipId, mixamoGaitsAvailable } from './forge/locomotion-set'
 import { measureStrideSpeed, pickGait, strideContacts, strideTimeScale, type Gait } from './forge/stride-speed'
 import { MOVE_CLIPS, MOVE_CLIP_IDS, type MoveSide } from './forge/move-side'
+import { PlayerStride } from './forge/player-stride'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -30,21 +31,25 @@ import { MOVE_CLIPS, MOVE_CLIP_IDS, type MoveSide } from './forge/move-side'
 export type AnimState = 'idle' | 'walk' | 'run' | 'sprint' | 'custom'
 
 export interface AnimationControllerConfig {
+  gaitSource?: 'local' | 'remote'
   crossfadeDuration?: number  // seconds, default 0.3
   walkSpeedThreshold?: number // velocity magnitude below which we idle
   runSpeedThreshold?: number  // velocity magnitude above which we run
   sprintSpeedThreshold?: number // velocity above which we sprint
   runTimeScale?: number       // animation playback speed for run (default 1)
   sprintTimeScale?: number    // animation playback speed for sprint (default 1)
+  playerStride?: boolean      // only the locally controlled body, with an explicit gait
 }
 
 const DEFAULT_CONFIG: Required<AnimationControllerConfig> = {
+  gaitSource: 'local',
   crossfadeDuration: 0.3,
   walkSpeedThreshold: 0.5,
   runSpeedThreshold: 3.0,
   sprintSpeedThreshold: 7.0,
   runTimeScale: 1,
   sprintTimeScale: 1,
+  playerStride: false,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -64,6 +69,7 @@ const UPPER_HOLD_BONES = ['spine', 'chest', 'upperChest', 'neck', 'rightShoulder
 export class AnimationController {
   private mixer: THREE.AnimationMixer
   private vrm: VRM
+  private readonly playerStride: PlayerStride | null
   private config: Required<AnimationControllerConfig>
   private vrmCacheKey: string  // unique per VRM skeleton (prevents cross-avatar cache poisoning)
 
@@ -112,6 +118,7 @@ export class AnimationController {
     this.vrm = vrm
     this.mixer = new THREE.AnimationMixer(vrm.scene)
     this.config = { ...DEFAULT_CONFIG, ...config }
+    this.playerStride = this.config.playerStride ? new PlayerStride(vrm, this.mixer) : null
 
     // VRM-specific cache key from hips bone — prevents T-pose on avatar switch
     const hipsNode = vrm.humanoid.getNormalizedBoneNode('hips' as any)
@@ -126,18 +133,18 @@ export class AnimationController {
 
   // ── CLIP LOADING ─────────────────────────────────────────────────────
 
-  private loadClip(animId: string): Promise<THREE.AnimationClip | null> {
+  private loadClip(animId: string, explicitSource?: string): Promise<THREE.AnimationClip | null> {
     if (this.clips.has(animId)) return Promise.resolve(this.clips.get(animId)!)
     // Already loading: the same load. (It returned null here, so of two asking at once one never got the clip: the
     // gun's gesture and its held pose both ask when it is armed, 30 Nov.)
     const pending = this.loadingPromises.get(animId)
     if (pending) return pending
-    const load = this.loadClipOnce(animId).finally(() => this.loadingPromises.delete(animId))
+    const load = this.loadClipOnce(animId, explicitSource).finally(() => this.loadingPromises.delete(animId))
     this.loadingPromises.set(animId, load)
     return load
   }
 
-  private async loadClipOnce(animId: string): Promise<THREE.AnimationClip | null> {
+  private async loadClipOnce(animId: string, explicitSource?: string): Promise<THREE.AnimationClip | null> {
     if (this.clips.has(animId)) return this.clips.get(animId)!
 
     this.loadingClips.add(animId)
@@ -150,8 +157,7 @@ export class AnimationController {
         this.clips.set(animId, built)
         return built
       }
-      // walk / run / sprint come from the set picked in Settings > Experiments (Mixamo or the free Quaternius loops)
-      const sourceId = locomotionClipId(animId)
+      const sourceId = explicitSource ?? locomotionClipId(animId, this.config.gaitSource)
       const rawClip = await loadAnimationClip(sourceId)
       if (!rawClip) {
         console.warn(`[AnimController] Failed to load clip: ${animId}`)
@@ -198,6 +204,7 @@ export class AnimationController {
 
   /** Load these clips again (the walk set changed): the next transition uses the new ones. */
   reloadClips(ids: string[]): void {
+    this.playerStride?.dispose()
     for (const id of ids) {
       this.clips.delete(id)
       this.naturalSpeeds.delete(id)
@@ -209,10 +216,25 @@ export class AnimationController {
     }
   }
 
+  // The animation panel can send custom:walk (an exact Mixamo clip). Its load and its
+  // action must stay separate from walk (the room's ordinary gait), in either order.
+  private customClipKey(id: string): string {
+    if (this.config.gaitSource === 'remote' && (id === 'walk' || id === 'run' || id === 'sprint') && mixamoGaitsAvailable()) {
+      return `custom:${id}`
+    }
+    return id
+  }
+
   /** Pre-load a custom animation clip (dance, combat, emote) */
   async preloadClip(animId: string): Promise<boolean> {
-    const clip = await this.loadClip(animId)
-    return clip !== null
+    const key = this.customClipKey(animId)
+    if (key === animId) return (await this.loadClip(animId)) !== null
+    if (await this.loadClip(key, animId)) return true
+    // A local installation can be missing an individual FBX. The shipped loop still plays.
+    const fallback = await this.loadClip(animId)
+    if (!fallback || this.disposed) return false
+    this.clips.set(key, fallback)
+    return true
   }
 
   // ── STATE TRANSITIONS ────────────────────────────────────────────────
@@ -234,7 +256,7 @@ export class AnimationController {
     // Determine the clip ID
     let clipId: string
     if (state === 'custom' && customAnimId) {
-      clipId = customAnimId
+      clipId = this.customClipKey(customAnimId)
     } else if ((state === 'walk' || state === 'run' || state === 'sprint') && this.moveSide && this.clips.has(MOVE_CLIPS[this.moveSide])) {
       clipId = MOVE_CLIPS[this.moveSide]
     } else if (state === 'run' && this.lean && this.clips.has(LEAN_CLIPS[this.lean])) {
@@ -249,7 +271,7 @@ export class AnimationController {
       // Clip not loaded — async load with generation guard (prevents stale callback)
       const gen = ++this.transitionGeneration
       if (state === 'custom' && customAnimId) {
-        this.loadClip(customAnimId).then(loaded => {
+        this.preloadClip(customAnimId).then(loaded => {
           if (loaded && !this.disposed && this.transitionGeneration === gen) {
             // Its options too: a once-only gesture that loaded late used to loop (no 'loop: false' passed on).
             this.transitionTo(state, customAnimId, options)
@@ -288,6 +310,8 @@ export class AnimationController {
     this.transitionGeneration++
 
     this.beginRootAbsorb()
+    // A turn, a strafe or an emote must not keep the previous step underneath it.
+    if (state === 'idle' || state === 'custom' || clipId !== state) this.playerStride?.stop()
 
     // Crossfade
     const newAction = this.mixer.clipAction(clip)
@@ -512,6 +536,8 @@ export class AnimationController {
     if (this.currentAction && (state === 'walk' || state === 'run' || state === 'sprint')) {
       const natural = this.naturalSpeeds.get(this.playingRunClip && MOVE_CLIP_IDS.has(this.playingRunClip) ? this.playingRunClip : state)
       if (natural) this.currentAction.timeScale = strideTimeScale(speed, natural)
+      if (requested === state && this.playingRunClip === state) this.playerStride?.fit(this.currentAction, state, speed, this.clips)
+      else this.playerStride?.stop()
     }
   }
 
@@ -526,7 +552,7 @@ export class AnimationController {
       this.stepClock.action = null
       return 0
     }
-    const contacts = this.contacts.get(state)
+    const contacts = this.playerStride?.contactsFor(action) ?? this.contacts.get(state)
     if (!contacts || contacts.length === 0) return null
     const duration = action.getClip().duration
     if (!(duration > 0)) return null
@@ -560,6 +586,7 @@ export class AnimationController {
   /** Update the mixer. Call every frame with delta time. */
   update(delta: number): void {
     this.applyUpperHold(delta)
+    this.playerStride?.beforeMix(delta)
     this.mixer.update(delta)
   }
 
@@ -623,6 +650,7 @@ export class AnimationController {
   /** Stop all animations and clean up. Call on unmount. */
   dispose(): void {
     this.disposed = true
+    this.playerStride?.dispose()
     this.mixer.stopAllAction()
     // Uncache from Three.js internal arrays to allow GC
     for (const clip of this.clips.values()) {

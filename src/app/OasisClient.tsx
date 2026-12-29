@@ -33,16 +33,18 @@ import { LocalOnlineUIProvider } from '@/components/online/LocalOnlineUIProvider
 import { ProfilePill } from '@/components/auth/ProfilePill'
 import { isUnifiedAuthEnabled } from '@/lib/auth/unified-auth'
 import { isHostedBuild } from '../lib/hosted-build'
+import { addressBarCode, normalizeWorldShortCode } from '@/lib/world-code-format'
+import { noteWorldCode } from '@/lib/forge/world-persistence'
 
 const Scene = dynamic(() => import('@/components/Scene'), {
   ssr: false,
   loading: () => null,
 })
-const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
 export default function OasisClient({ initialWorldId, fallbackWorldId }: { initialWorldId?: string; fallbackWorldId?: string }) {
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const viewingWorldId = useOasisStore(s => s.viewingWorldId)
+  const viewingWorldMeta = useOasisStore(s => s.viewingWorldMeta)
   const worldRegistry = useOasisStore(s => s.worldRegistry)
   const switchWorld = useOasisStore(s => s.switchWorld)
   const enterViewMode = useOasisStore(s => s.enterViewMode)
@@ -64,6 +66,7 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
   const [capabilities, setCapabilities] = useState<ClientOasisCapabilities>(DEFAULT_LOCAL_CAPABILITIES)
   const deepLinkAttemptRef = useRef<string | null>(null)
   const deepLinkCompletedRef = useRef(false)
+  const openedByCode = useRef(false)
   const sessionStartedAtRef = useRef<number>(Date.now())
   const lastVisitedWorldRef = useRef<string | null>(null)
   const latestSessionContextRef = useRef({
@@ -78,9 +81,9 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
     else delete window.__oasisPreferredWorldId
     // The first quests wait until this world is on screen (a /forms or /powerpoint link is never their home).
     noteQuestLink(initialWorldId || null)
-    const shortCode = new URLSearchParams(window.location.search).get('short')
-    if (initialWorldId && shortCode && /^\d{4,6}$/.test(shortCode)) window.__oasisPreferredShortCode = shortCode
-    else delete window.__oasisPreferredShortCode
+    // A saved ?short= can be stale. Use it only as a hint and wait for this world's own code.
+    openedByCode.current = Boolean(initialWorldId && normalizeWorldShortCode(new URLSearchParams(window.location.search).get('short')))
+    delete window.__oasisPreferredShortCode
     if (fallbackWorldId) window.__oasisFallbackWorldId = fallbackWorldId
     else delete window.__oasisFallbackWorldId
   }, [fallbackWorldId, initialWorldId])
@@ -94,7 +97,8 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
   useEffect(() => {
     const shortCodes: Record<string, string> = {}
     for (const world of worldRegistry) {
-      if (world.shortCode) shortCodes[world.id] = world.shortCode
+      const shown = addressBarCode(world)
+      if (shown) shortCodes[world.id] = shown
     }
     window.__oasisWorldShortCodes = shortCodes
   }, [worldRegistry])
@@ -186,14 +190,12 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
   }, [activeWorldId, enterViewMode, initialWorldId, ready, switchWorld, viewingWorldId, worldRegistry])
 
   useEffect(() => {
-    if (!ready || !initialWorldId) return
-    if (activeWorldId !== initialWorldId && viewingWorldId !== initialWorldId) return
-    const shortCode = window.__oasisPreferredShortCode
-    if (!shortCode || !/^\d{4,6}$/.test(shortCode)) return
-    const expectedPath = `${OASIS_BASE}/${encodeURIComponent(shortCode)}`
-    if (window.location.pathname === expectedPath || typeof window.history?.replaceState !== 'function') return
-    try { window.history.replaceState({}, '', expectedPath + window.location.search + window.location.hash) } catch {}
-  }, [activeWorldId, initialWorldId, ready, viewingWorldId])
+    if (!ready || !initialWorldId || !openedByCode.current || window.__oasisPreferredWorldId !== initialWorldId) return
+    const meta = viewingWorldId === initialWorldId ? viewingWorldMeta
+      : activeWorldId === initialWorldId ? worldRegistry.find(world => world.id === initialWorldId) : null
+    if (!meta?.visibility) return
+    noteWorldCode({ id: initialWorldId, visibility: meta.visibility, shortCode: meta.shortCode })
+  }, [activeWorldId, initialWorldId, ready, viewingWorldId, viewingWorldMeta, worldRegistry])
 
   useEffect(() => {
     latestSessionContextRef.current = {
@@ -278,16 +280,17 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
       <LocalOnlineUIProvider enabled={localOnlineEnabled}>
         <main className="w-full h-screen bg-black">
           {mounted && isUnifiedAuthEnabled() && <ProfilePill />}
-          {/* The world draws behind the intro until its shaders are ready. */}
           {collabBare ? <CollabInviteCard /> : (
             <>
               {mounted && isCollabSite() && isCollabGuest() && <GuestVoiceNotice />}
-              {!webglRefused && <IntroOverlay />}
               {ready && <WebglBoundary onRefused={onWebglRefused}><Scene /></WebglBoundary>}
             </>
           )}
         </main>
       </LocalOnlineUIProvider>
+      {/* The world draws behind the intro until its shaders are ready. It stands outside the provider above: that one
+          mounts everything inside it again when the page is ready, and the picture was gone for 0.14 s then (27 Dec). */}
+      {!collabBare && !webglRefused && <IntroOverlay />}
     </OasisModeProvider>
   )
 }

@@ -129,6 +129,8 @@ export function saveIntroChoice(choice: IntroChoice): void {
 export const INTRO_FADE_IN_MS = 350
 export const INTRO_VISIBLE_MS = 3000
 export const INTRO_FADE_OUT_MS = 700
+/** At home the picture waits until everything big stands (introHomeFadeAt); after that a long fade is only more waiting. */
+export const HOME_FADE_OUT_MS = 400
 export const INTRO_SHADER_CAP_MS = 2500
 /** If the canvas never shows up (a failed load), the overlay still leaves after this long. */
 export const INTRO_HARD_CAP_MS = 10000
@@ -171,11 +173,49 @@ export function introWorldOnScreenAt(i: { nowMs: number; walkableAt: number | nu
 
 export type IntroPhase = 'showing' | 'leaving' | 'gone'
 
-/** Only budget extra shader time if the local world is playable at least one
- * fade before the normal exit. Later starts in Oasis Dusk spent the entire
- * allowance and still stalled after the picture cleared. */
-export function canWaitForLocalDraw(walkableAtMs: number, normalFadeAtMs: number): boolean {
-  return walkableAtMs + INTRO_FADE_OUT_MS <= normalFadeAtMs
+/**
+ * At home: the longest the picture stays once you can walk, for the drawn world and the bodies of the agents near you.
+ * Not longer than this on purpose: in a full village three quick frames in a row, or the last near body, can take
+ * seconds, and a picture that waits for them only keeps you from the world (27 Dec: 4 s after you could walk).
+ */
+export const HOME_READY_CAP_MS = 750
+
+/**
+ * At home: how long the picture waits for the big things in your first view (a house whose file is still being read, or
+ * whose shaders are not ready). A file that never comes holds it no longer than this: until 5.6 s after the picture came
+ * up, or 3.5 s after you can walk on a PC that gets there late. In nine measured starts of the homes world everything
+ * stood between 4.1 and 5.6 s, whether you could walk at 1.1 or at 2 s (27 Dec).
+ */
+export const HOME_VIEW_UNTIL_MS = 5600
+export const HOME_VIEW_CAP_MS = 3500
+
+/**
+ * When the picture of a home Oasis starts to fade: nothing big missing in the first view (up to the limit
+ * above), and the world drawn and the agents near you there (at most HOME_READY_CAP_MS). Never before its normal
+ * time (the title is read), never before you can walk, and never past the hard cap: a slow PC does not sit in front of it.
+ */
+export function introHomeFadeAt(i: { mountedAt: number; sceneAt: number | null; playableAt: number | null; readyAt: number | null; viewAt: number | null }): number {
+  const last = i.mountedAt + INTRO_HARD_CAP_MS - HOME_FADE_OUT_MS
+  if (i.playableAt === null || i.sceneAt === null) return last
+  const first = Math.max(i.playableAt, i.sceneAt + INTRO_VISIBLE_MS - INTRO_FADE_OUT_MS)
+  const near = Math.min(i.readyAt ?? Infinity, i.playableAt + HOME_READY_CAP_MS)
+  const view = Math.min(i.viewAt ?? Infinity, Math.max(i.mountedAt + HOME_VIEW_UNTIL_MS, i.playableAt + HOME_VIEW_CAP_MS))
+  return Math.min(last, Math.max(first, near, view))
+}
+
+/** The phase that belongs to a fade that starts at `fadeAt` and lasts `fadeMs`. */
+export function phaseOfFade(nowMs: number, fadeAt: number, fadeMs = INTRO_FADE_OUT_MS): IntroPhase {
+  if (nowMs >= fadeAt + fadeMs) return 'gone'
+  return nowMs >= fadeAt ? 'leaving' : 'showing'
+}
+
+/** A fade that starts right now runs from the first frame that shows it: a long frame just then would otherwise swallow a
+ * short fade, and the picture would be gone at one stroke. A page that draws nothing (a hidden tab) waits this long. */
+export const UNSEEN_FADE_MS = 3000
+
+export function fadeFromFirstFrame(exit: Pick<Animation, 'ready' | 'startTime'>, nowMs: number, begins: (atMs: number) => void): void {
+  begins(nowMs + UNSEEN_FADE_MS)
+  exit.ready.then(() => { if (typeof exit.startTime === 'number') begins(exit.startTime) }, () => undefined)
 }
 
 /** The normal fade starts at the same time on a ready page. A late draw can
@@ -190,10 +230,7 @@ export function introFadeAt(mountedAtMs: number, sceneAtMs: number | null, playa
 }
 
 export function introPhase(nowMs: number, mountedAtMs: number, sceneAtMs: number | null, playableAtMs?: number | null, drawnAtMs?: number | null): IntroPhase {
-  const end = introFadeAt(mountedAtMs, sceneAtMs, playableAtMs, drawnAtMs) + INTRO_FADE_OUT_MS
-  if (nowMs >= end) return 'gone'
-  if (nowMs >= end - INTRO_FADE_OUT_MS) return 'leaving'
-  return 'showing'
+  return phaseOfFade(nowMs, introFadeAt(mountedAtMs, sceneAtMs, playableAtMs, drawnAtMs))
 }
 
 // ── Glyphs ────────────────────────────────────────────────────────────────────────────────────

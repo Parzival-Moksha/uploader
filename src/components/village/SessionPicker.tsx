@@ -14,6 +14,7 @@ import { useUILayer } from '../../lib/input-manager'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import type { EngineAgentSnapshot, EngineHermesProfileState, EngineSessionMeta, NewAgentDefaultView, SpawnAgentArgs } from '../../lib/agent-engine-types'
 import { filterSessions, pickSuggestions } from '../../lib/village/village-sessions'
+import { withoutGuideWords } from '../../lib/village/guide'
 import { filterCodexSessions, matchesAgentSearch } from '../../lib/village/agents-search'
 import { resolveSummonPreselection, supportsContinueTab } from '../../lib/village/plans-failover'
 import { AgentSearchBar } from './AgentSearchBar'
@@ -23,7 +24,8 @@ import { FOLDER_SOURCE_WORD, pickDefaultFolder, type HermesProfile } from '../..
 import { VILLAGE_PICKER_LAYER, focusVillageAgent, openVillagePicker } from './village-actions'
 import { takeSummonRequest, type SummonKind } from './summon-request'
 import { afterSummon, showSummonCircle } from './summon-arrival'
-import { START_PACKAGED } from '../../lib/connection-watch'
+import { expectSummonShow } from './summon-cast'
+import { openedOnAnotherDevice, OTHER_DEVICE_LINE, START_PACKAGED } from '../../lib/connection-watch'
 import { SummonAvatarPicker, randomSummonAvatar } from './SummonAvatarPicker'
 import { CODEX_BODY, GROK_BODY, hermesProfileLabel, hermesProfileState, kindStates, pickHermesProfile, useEngineRuntimes, type KindState, type SummonRuntime } from './summon-runtimes'
 import { ACP_MODE_LABEL, CODEX_MODES } from './agent-mode'
@@ -167,12 +169,16 @@ function spawnWith(args: SpawnAgentArgs, choices: SpawnChoices): Promise<EngineA
   // Codex's first summon may fetch its adapter first (engine): give it time.
   // Codex's and Any model's (Pi, about 150 MB) first summons set them up once in the engine: give them time.
   const spawned = args.runtime === 'codex' || args.runtime === 'pi' ? client.cmd('spawnAgent', args, { timeoutMs: 10 * 60_000 }) : client.spawnAgent(args)
+  const show = expectSummonShow(Object.keys(useOasisStore.getState().agentEngine.agents))
   return spawned.then(agent => {
+    // A runtime that gives its session later has its show later: it is not kept out of sight for that.
+    if (agent.sessionId) show.claim(agent.id)
+    else show.cancel()
     if ((!args.runtime || args.runtime === 'claude') && choices.account && choices.account !== 'auto') {
       client.setAccount(agent.id, choices.account).catch(error => showNotice(`It started, but the account could not be set: ${describeError(error)}`, 'error'))
     }
     return agent
-  })
+  }, (error: unknown) => { show.cancel(); throw error })
 }
 
 /** The engine does not answer: what to do, in the words of this kind of install. */
@@ -613,7 +619,7 @@ function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode
       </div>
       {extras}
       <div className="text-[12px] opacity-55">
-        {runtime === 'opencode' ? 'OpenCode runs here on the models and providers you set up in OpenCode (its free models need no sign-in). It does not ask before its edits or commands (it has one mode here: asks nothing).' : runtime === 'grok' ? 'Grok runs here on your own Grok sign-in (xAI).' : runtime === 'gemini' ? "Gemini runs here through Google's own Antigravity program, on your own Google sign-in." : 'Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key).'} It has every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.
+        {runtime === 'opencode' ? 'OpenCode runs here on the models and providers you set up in OpenCode (its free models need no sign-in). It does not ask before its edits or commands (it has one mode here: asks nothing).' : runtime === 'grok' ? 'Grok runs here on your own Grok sign-in (xAI).' : runtime === 'gemini' ? "Gemini runs here through Google's own Antigravity program, on your own Google sign-in." : 'Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key).'} It has every Oasis world tool; those that spend money or make, clear or switch a world ask you first only while Strict permissions is on (Settings).
       </div>
       {state.hint && <div className={`rounded-lg px-3 py-2 text-[12.5px] ${/^(Getting Codex ready|Setting Codex up failed)/.test(state.hint) ? 'border border-amber-300/40 bg-amber-400/10 text-amber-100' : 'opacity-60'}`} data-summon-codex-setup>{state.hint}</div>}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -647,7 +653,9 @@ function NewMazed({ state, avatar, role, onDone, onError, onEdit, extras }: {
     setBusy(true)
     onError(null)
     try {
+      const show = expectSummonShow(Object.keys(useOasisStore.getState().agentEngine.agents))
       const resident = addMazedResident({ name: label, voice, role: role.trim(), avatarUrl: avatar })
+      show.claim(resident.id)
       useOasisStore.getState().agentEngineDispatch({ type: 'mazed/sync', residents: getMazedResidents() })
       afterSummon(resident.id, { avatar, role: role.trim(), here: true })
       focusVillageAgent(resident.id)
@@ -796,7 +804,7 @@ function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, onE
         <option value="anthropic">Anthropic style</option>
       </KitSelectField>
       {extras}
-      <div className="text-[12px] opacity-55">Pick a model that can use tools, or it can talk but not build. It runs here, on your machine or your key, with every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.</div>
+      <div className="text-[12px] opacity-55">Pick a model that can use tools, or it can talk but not build. It runs here, on your machine or your key, with every Oasis world tool. Pi, the program that drives it, never asks: it runs commands and changes files by itself. World tools that spend money or make, clear or switch a world ask you first only while Strict permissions is on (Settings).</div>
       {state.hint && <div className={`rounded-lg px-3 py-2 text-[12.5px] ${/failed/.test(state.hint) ? 'border border-amber-300/40 bg-amber-400/10 text-amber-100' : 'opacity-60'}`}>{state.hint}</div>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <FolderLine folder={folder.path} note={folderNote} onChange={onBrowse} />
@@ -849,7 +857,7 @@ function SessionRow({ session, choices, onDone, onError }: { session: EngineSess
     <div className="flex items-center justify-between gap-3 px-1 py-2.5" style={{ borderBottom: HAIRLINE }} data-summon-session>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="truncate text-[13.5px] font-bold" title={session.firstPrompt || session.title}>{session.title}</span>
+          <span className="truncate text-[13.5px] font-bold" title={session.firstPrompt || session.title}>{withoutGuideWords(session.title)}</span>
           {session.live && (
             <span className="rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-[0.1em] text-amber-100" title={`open in pid ${session.live.pid} (${session.live.entrypoint || session.live.kind || ''})`}>
               open · {session.live.status || 'live'}
@@ -1103,6 +1111,8 @@ export function SessionPicker() {
   const [opencodeModel, setOpencodeModel] = useState('')
   const [lastCwd, setLastCwd] = useState('')
   const [pickedCwd, setPickedCwd] = useState('')
+  /** The picked folder is a new one: it is made when the agent is summoned. */
+  const [pickedNew, setPickedNew] = useState(false)
   const [browsing, setBrowsing] = useState(false)
   const [error, setError] = useState<PickerError | null>(null)
   const userPickedKindRef = useRef(false)
@@ -1218,8 +1228,8 @@ export function SessionPicker() {
   if (!open) return null
 
   const fallback = pickDefaultFolder(lastCwd, recentFolders, summonDefaults?.workspace || '')
-  const folder = pickedCwd ? { path: pickedCwd, create: false } : fallback
-  const folderNote = pickedCwd ? '' : fallback.path ? FOLDER_SOURCE_WORD[fallback.source] : ''
+  const folder = pickedCwd ? { path: pickedCwd, create: pickedNew } : fallback
+  const folderNote = pickedCwd ? (pickedNew ? 'new, made when you summon' : '') : fallback.path ? FOLDER_SOURCE_WORD[fallback.source] : ''
   const hermes = kind === 'hermes'
   const choices: SpawnChoices = hermes ? { model: hermesModel, permissionMode: hermesMode, account: 'auto' } : claude
 
@@ -1306,7 +1316,7 @@ export function SessionPicker() {
           agents wait for it, so its cards stay reachable while the engine is off. */}
       {!connected && !realtimeChoice ? (
         <div className="rounded-xl border border-amber-300/30 bg-amber-400/10 px-4 py-3 text-[13px] text-amber-100">
-          {ENGINE_OFFLINE}
+          {openedOnAnotherDevice() ? OTHER_DEVICE_LINE : ENGINE_OFFLINE}
         </div>
       ) : (
         <>
@@ -1482,7 +1492,7 @@ export function SessionPicker() {
         <FolderBrowser
           initialPath={folder.path}
           recent={recentFolders}
-          onPick={dir => { userEditedFormRef.current = true; setPickedCwd(dir); setBrowsing(false) }}
+          onPick={(dir, isNew) => { userEditedFormRef.current = true; setPickedCwd(dir); setPickedNew(Boolean(isNew)); setBrowsing(false) }}
           onClose={() => setBrowsing(false)}
         />
       )}

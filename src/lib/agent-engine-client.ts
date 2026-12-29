@@ -6,6 +6,7 @@
 // retrying with exponential backoff and the slice reports `offline`; nothing else in the
 // Oasis depends on it.
 
+import { NoAnswerError } from './change-words'
 import { withLocalToken } from './local-token'
 import { INVALID_ENGINE_URL, resolveAgentEngineUrl } from './agent-engine-url'
 import type {
@@ -42,8 +43,8 @@ export { DEFAULT_AGENT_ENGINE_URL, resolveAgentEngineUrl } from './agent-engine-
  */
 export const ENGINE_OLDER_THAN_PAGE = 'The agent engine is older than this page: restart it in Menu > Settings > Misc (Restart next to Agent engine).'
 export const ENGINE_OUTDATED_EVENT = 'oasis:engine-outdated'
-/** Only a head start: everything works without them, so an older engine that lacks them announces nothing. */
-const OPTIONAL_COMMANDS: ReadonlySet<string> = new Set<EngineCommandName>(['warmVoiceMessage', 'canOnlineTravel', 'voicePiece'])
+/** Everything works without them (a head start, or a menu that then says it cannot tell), so an older engine that lacks them announces nothing. */
+const OPTIONAL_COMMANDS: ReadonlySet<string> = new Set<EngineCommandName>(['warmVoiceMessage', 'canOnlineTravel', 'voicePiece', 'moveOffers'])
 /** Widened permissions the engine tells the page about when there is no Telegram (confirm.js): { lines } (SecurityNotices). */
 export const ENGINE_SECURITY_EVENT = 'oasis:engine-security'
 /** A new line of his log (detail: { entry }); OwnerLogList.tsx keeps the list. */
@@ -262,7 +263,7 @@ export class AgentEngineClient {
     return new Promise((resolve, reject) => {
       const timer = this.setTimer(() => {
         if (!this.pending.delete(id)) return
-        reject(new Error(`Agent engine did not answer ${name} within ${Math.round(timeoutMs / 1000)}s`))
+        reject(new NoAnswerError(`Agent engine did not answer ${name} within ${Math.round(timeoutMs / 1000)}s`))
       }, timeoutMs)
       this.pending.set(id, { resolve: resolve as (data: unknown) => void, reject, timer, cmd: name })
       try {
@@ -740,7 +741,7 @@ export class AgentEngineClient {
   private rejectPending(reason: string): void {
     for (const [id, pending] of this.pending) {
       this.clearTimer(pending.timer)
-      pending.reject(new Error(`${reason} before ${pending.cmd} finished`))
+      pending.reject(new NoAnswerError(`${reason} before ${pending.cmd} finished`))
       this.pending.delete(id)
     }
   }

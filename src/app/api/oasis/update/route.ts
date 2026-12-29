@@ -8,6 +8,7 @@
 //            phase: idle | building | proving | ready | swapping | failed ("ready" only once the copy passed its check)
 //   POST { action: 'build' }  -> 202: build beside the running copy and prove it, in the background
 //   POST { action: 'switch' } -> 202: swap to the ready copy (about 2 s; the old copy comes back if the new one fails)
+// Every POST is refused (403) from a copy of the Oasis on another port (oasis-own-page.ts).
 // The work is scripts/oasis-village-build.mjs (status, start, swap-start), run as its own process: a switch restarts
 // this page server, so nothing of it may live inside it.
 import { execFile } from 'node:child_process'
@@ -17,6 +18,7 @@ import path from 'node:path'
 import { NextRequest, NextResponse } from 'next/server'
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { engineHttpBase } from '@/lib/agent-engine-http'
+import { notOwnPage } from '@/lib/oasis-own-page'
 import { villageView, type VillageStatus } from '@/lib/oasis-village-update'
 
 export const dynamic = 'force-dynamic'
@@ -124,6 +126,8 @@ export async function POST(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
   if (!isVillage()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  const copy = await notOwnPage()
+  if (copy) return NextResponse.json({ error: copy }, { status: 403 })
   const body = await request.json().catch(() => ({})) as { action?: string }
   if (body.action === 'engine-when-idle' || body.action === 'engine-cancel-idle') {
     try { await engineWhenIdle(body.action === 'engine-cancel-idle') } catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 409 }) }

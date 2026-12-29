@@ -4,13 +4,15 @@
 // spells?... otherwise people just don't know what to do"; Anorak's design): for someone who has never opened Spells,
 // after their first steps or 8 seconds, whichever comes first, the Spells button glows and pulses and a small label
 // leans against it, "Cast a spell". No box over the world they just arrived in; it never takes a tap (pointer-events
-// none); it is gone for good the first time the spell book opens (remembered in this browser). One nudge only.
+// none). Give it eight seconds of screen time outside the guided quests. A cast, opening the book or choosing
+// Free Play retires it for good in this browser.
 // Local Oasis: the same, but not for someone who has already used the Oasis (a menu style chosen counts as that).
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useInputManager } from '@/lib/input-manager'
 import { LEFT_ALONE_EVENT } from '@/lib/first-quests/free-play'
-import { firstQuestionOwed, subscribeFirstQuests } from '@/lib/first-quests/state'
+import { firstQuestsRunning, subscribeFirstQuests } from '@/lib/first-quests/state'
+import { beamHolding, subscribeBeam } from '@/lib/forge/ultrahand-bridge'
 
 const DONE_KEY = 'oasis-spells-nudge-done'
 const SPELLS_BUTTON = '[aria-label="Spells menu"]'
@@ -24,6 +26,8 @@ const QUEST_CARD = '[data-first-quests]:not([data-first-quests="welcome"])'
 const ROOM_CARD = '[data-online-sign]'
 const WARNING_CARD = '[data-connection-warning] [data-warning]'
 const VOICE_OVERLAY = '[data-voice-overlay]'
+// The open Agents list (VillageAgentsMenu) stands right beside the rail on a computer: the pill lay on its first agent's name.
+const AGENTS_LIST = '[data-agents-list]'
 const FULL_PILL_W = 150
 const ARROW_PILL_W = 44
 const LEAN_PX = 7
@@ -66,6 +70,8 @@ function blockingCardBoxes(): Box[] {
   document.querySelectorAll(ROOM_CARD).forEach(el => push(el.firstElementChild ?? el))
   document.querySelectorAll(WARNING_CARD).forEach(push)
   document.querySelectorAll(VOICE_OVERLAY).forEach(push)
+  document.querySelectorAll(AGENTS_LIST).forEach(push)
+  document.querySelectorAll('[data-home-greeting]').forEach(push)
   return boxes
 }
 
@@ -84,16 +90,27 @@ function markDone(): void {
   try { window.localStorage.setItem(DONE_KEY, '1') } catch { /* private mode */ }
 }
 
+// Shoot arms a spell without opening the book. Listen even before the nudge can appear.
+export function listenForSpellDismissal(onDone: () => void): () => void {
+  const finish = () => { markDone(); onDone() }
+  const events = [LEFT_ALONE_EVENT, 'oasis:spellbook-opened', 'oasis:spell-cast']
+  for (const event of events) window.addEventListener(event, finish)
+  return () => { for (const event of events) window.removeEventListener(event, finish) }
+}
+
 export function SpellsNudge({ hosted }: { hosted: boolean }) {
   const studioOpen = useInputManager(state => state._uiLayerStack.includes('studio-station-panel'))
-  // One thing at a time: nothing points at Spells while the first question waits for its answer.
-  const questionOwed = useSyncExternalStore(subscribeFirstQuests, firstQuestionOwed, () => true)
-  const [phase, setPhase] = useState<'waiting' | 'shown' | 'done'>('waiting')
+  // The guided walk and the closing choices already tell a newcomer what to do.
+  const questRunning = useSyncExternalStore(subscribeFirstQuests, firstQuestsRunning, () => true)
+  // Nor while he holds something with the beam: its key plates may hang right where the pill leans.
+  const holding = useSyncExternalStore(subscribeBeam, beamHolding, () => false)
+  const [phase, setPhase] = useState<'waiting' | 'shown' | 'expired' | 'done'>('waiting')
   const [rect, setRect] = useState<DOMRect | null>(null)
   const [shape, setShape] = useState<PillShape>('full')
 
   // Wait for the first steps or 8 s.
   useEffect(() => {
+    if (phase !== 'waiting') return
     if (alreadyDone(hosted)) { setPhase('done'); return }
     const show = () => setPhase(current => (current === 'waiting' ? 'shown' : current))
     const timer = window.setTimeout(show, 8000)
@@ -103,24 +120,23 @@ export function SpellsNudge({ hosted }: { hosted: boolean }) {
     window.addEventListener('keydown', onKey)
     window.addEventListener('touchstart', onTouch, { passive: true })
     return () => { window.clearTimeout(timer); window.removeEventListener('keydown', onKey); window.removeEventListener('touchstart', onTouch) }
-  }, [hosted])
+  }, [hosted, phase])
 
-  // Free Play taken as the first answer: left alone, for good.
+  const done = phase === 'done'
   useEffect(() => {
-    const onFree = () => { markDone(); setPhase('done') }
-    window.addEventListener(LEFT_ALONE_EVENT, onFree)
-    return () => window.removeEventListener(LEFT_ALONE_EVENT, onFree)
-  }, [])
+    if (!done) return listenForSpellDismissal(() => setPhase('done'))
+  }, [done])
 
   // While shown: follow the button, and end for good when the spell book opens (or the button is pressed).
   useEffect(() => {
-    if (phase !== 'shown') return
+    if (phase !== 'shown' || questRunning) return
     const onPress = (event: Event) => {
       const target = event.target as Element | null
       if (target?.closest?.(SPELLS_BUTTON)) { markDone(); setPhase('done') }
     }
     const tick = () => {
       if (document.querySelector(SPELL_BOOK_OPEN)) { markDone(); setPhase('done'); return }
+      if (document.querySelector('.oasis-intro')) { setRect(null); return }
       const button = document.querySelector(SPELLS_BUTTON)
       const box = button ? button.getBoundingClientRect() : null
       setRect(box)
@@ -132,9 +148,17 @@ export function SpellsNudge({ hosted }: { hosted: boolean }) {
     window.addEventListener('click', onPress, true)
     window.addEventListener('resize', tick)
     return () => { window.clearInterval(interval); window.removeEventListener('click', onPress, true); window.removeEventListener('resize', tick) }
-  }, [phase])
+  }, [phase, questRunning])
 
-  if (studioOpen || questionOwed || phase !== 'shown' || !rect || rect.width === 0) return null
+  const visible = !studioOpen && !questRunning && !holding && phase === 'shown' && !!rect?.width
+  useEffect(() => {
+    if (!visible) return
+    // Let an ignored hint expire for this visit. A later cast still counts as learning the control.
+    const timer = window.setTimeout(() => setPhase(current => current === 'shown' ? 'expired' : current), 8000)
+    return () => window.clearTimeout(timer)
+  }, [visible])
+
+  if (!visible || !rect) return null
   const midY = rect.top + rect.height / 2
   return (
     <div aria-hidden className="pointer-events-none fixed inset-0" style={{ zIndex: 'calc(var(--z-hud) + 60)' }} data-spells-nudge>

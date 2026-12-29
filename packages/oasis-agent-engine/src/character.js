@@ -106,6 +106,16 @@ export const DECISION_LINE = 'If you need a decision from the owner, write a mis
 export const ASK_LATER = askLaterLine({ questionsDir: QUESTIONS_DIR, grillFile: GRILL_FILE });
 // Claude Code's own delete checks ask the owner even in bypass and cannot be remembered; one sat 3 h 20 min on 26 Nov.
 export const DELETE_LINE = 'Delete by named path: no rm with wildcards, on a path built by a command, or on your working folder (those ask the owner even in bypass)';
+// The way that asks nobody (Anorakdev, 26 Dec): a script that takes full paths inside the scratch and Temp folders only and
+// never goes through a link. Said only where the machine's settings name it (settings.js dropTool), with "or leave them",
+// since no sweep takes loose files. And only to an agent whose mode asks nothing (index.js characterFor): one that asks
+// first gets a card for any delete, and no rule lets it delete without one (start-rules.js).
+/** The line about it, or '' without the script, or for an agent whose own list does not let it run that. */
+export function dropLine(tool, allows = null) {
+  const call = `powershell -NoProfile -File ${/\s/.test(tool) ? `"${tool}"` : tool} -Path`;
+  if (!tool || (allows && !allows.command(`${call} C:/oasis-scratch/x/a.txt`))) return '';
+  return `Your own scratch files and folders, and only yours: ${call} <full path> "<full path with a space>" (spaces between them, no commas; one refused and nothing goes), or leave them`;
+}
 // Pirate, 21 Dec: a PowerShell 5.1 Invoke-WebRequest without -UseBasicParsing hung as a background task and held his turn
 // open 9 h 47 min, past two of the owner's messages (stuck-turn.js tells Anorak of such a turn now).
 export const SHELL_LINE = 'PowerShell 5.1: Invoke-WebRequest only with -UseBasicParsing -TimeoutSec 15; end each turn with no background task of yours still running (one keeps your turn open)';
@@ -264,7 +274,7 @@ export function serializeCard({ fields = {}, who = '' }) {
  * The note an agent reads: who it is, in a few lines. No `]` inside (the thread hides `[Oasis you: …]` blocks,
  * normalize.js). `tools`: the path of scripts/me.mjs, so the agent can look at itself and around, and edit its card.
  */
-export function characterNote(card, { file = '', tools = '', showFiles = true, memory = '', allows = null, inbox = false, harness = null } = {}) {
+export function characterNote(card, { file = '', tools = '', showFiles = true, memory = '', allows = null, inbox = false, harness = null, dropTool = '' } = {}) {
   const f = card.fields || {};
   // A KEPT agent (its allowed list only; the summoned Tyler) is offered only what its list allows (Anorak 8 Dec, after
   // Hustler's ninth release test: the card said one thing, the list refused it, twice): `allows` is its list's judge,
@@ -298,7 +308,7 @@ export function characterNote(card, { file = '', tools = '', showFiles = true, m
   if (showFiles === 'shell' && tools) parts.push(`To attach a Markdown document, web page (.html), picture, audio file or video to your Oasis thread, run node "${tools}" send "<file path>" in your shell. Use a file in your working folder or your own Oasis scratch folder. It opens or plays in the thread.`);
   // Its folder's memory, shared with every runtime working there (memory.js; the owner, 2 Dec: the exocortex).
   if (memory) parts.push(memory);
-  if (!allows || allows.command('rm x')) parts.push(DELETE_LINE, SHELL_LINE);
+  if (!allows || allows.command('rm x')) parts.push(...[DELETE_LINE, dropLine(dropTool, allows), SHELL_LINE].filter(Boolean));
   if (askLater) parts.push(ASK_LATER);
   // The village tells "needs you" from "finished" by this (2026-11-21): a mission file walks the agent up to the owner,
   // a reply ending with a question no longer does.

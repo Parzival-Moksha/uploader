@@ -10,6 +10,8 @@
 // A "guess" is the carbon answer: an agent's estimate of the owner's reply, kept next to the real
 // one so both can be compared later.
 
+import { fieldsFirst } from './mission-status'
+
 export interface MissionLogEntry {
   /** `2026-11-10`, or '' when the line has no date. */
   date: string
@@ -157,7 +159,7 @@ function clampScore(value: number): number {
  * what changed (for the log, so scores have a history to learn from).
  */
 export function setMissionHeader(markdown: string, patch: MissionHeaderPatch): { markdown: string; changes: string[] } {
-  const lines = markdown.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n')
+  const lines = fieldsFirst(markdown).replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n')
   let end = 0
   while (end < lines.length && lines[end].trim() && lines[end].includes(':') && !lines[end].startsWith('#')) end += 1
   const header = lines.slice(0, end)

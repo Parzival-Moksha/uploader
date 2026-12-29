@@ -164,3 +164,13 @@ export function vrCurrentSource(previous: XRInputSource | undefined, hand: strin
   if (previous && current.includes(previous)) return previous
   return hand ? current.find(source => source.handedness === hand) : current[index]
 }
+
+/**
+ * Three hears of a controller only from the session's inputsourceschange, and listens for that from setSession on. The
+ * world is readied for some seconds before that, and a controller that came in meanwhile stayed dead for the whole visit.
+ * Called right after setSession has begun: tells it of every controller already there. One it knows keeps its place.
+ */
+export function vrAnnounceInputSources(session: XRSession) {
+  const added = Array.from(session.inputSources ?? [])
+  if (added.length) session.dispatchEvent(Object.assign(new Event('inputsourceschange'), { session, added, removed: [] }))
+}

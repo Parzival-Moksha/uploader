@@ -181,5 +181,18 @@ export function planNotice({ runtime, kind, until, now = Date.now() }) {
   return `${name[0].toUpperCase()}${name.slice(1)} ${what}. The messages here are kept, not lost: they go out at ${clockOf(until, now)}, or as soon as someone writes here again.`;
 }
 
+const SIGN_IN = /\bauth(?:entication|orization)?\b[^\n]{0,40}\b(?:required|failed|expired|missing)\b|not (?:signed|logged) in|\b(?:sign|log) ?in\b|unauthori[sz]ed|\b(?:HTTP|status|code|error)\b[ :=(]{0,3}(?:status |code ){0,2}401\b|^\W*401\W*$|\b(?:invalid|incorrect|wrong|expired|missing)[^\n]{0,20}\bapi[-_ ]?key|\btoken\b[^\n]{0,20}\bexpired|\bexpired[^\n]{0,20}\btoken|no (?:api key|credentials)/i;
+/** The app opened, and refused its first prompt because nobody is signed in there. error: the prompt's error; reply: what it said (Hermes says it there). */
+export function signInRefusal({ runtime, error = null, data = null, reply = '' } = {}) {
+  if (error) return SIGN_IN.test(`${error} ${typeof data === 'string' ? data : data?.message || data?.details || ''}`);
+  return runtime === 'hermes' && hermesFailureReply(reply) && SIGN_IN.test(String(reply));
+}
+
+/**
+ * Why an app did not take an agent in, for the lines other agents see and the log: fixed words only. What the app said
+ * can hold a key ("Incorrect API key provided: ..."; Hacker, 25 Dec); its own words stay in the thread of that agent.
+ */
+export const closedWords = (text) => (signInRefusal({ error: String(text || '') || 'none' }) ? 'it asks for a sign-in' : failureWords(text));
+
 /** Said to an agent whose turn was cut off after it had already done things: not to do them twice. */
 export const PLAN_CONTINUE = '[Oasis: your last turn was cut off because its plan ran out of usage. Part of it may already be done (check before doing anything twice). Carry on and finish answering what follows.]';

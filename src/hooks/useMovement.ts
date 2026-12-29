@@ -22,6 +22,8 @@ import { useOasisStore } from '../store/oasisStore'
 import { isAvatarLocomotionReady } from '../lib/avatar-locomotion-ready'
 import { clearLiveObjectTransform, setLiveObjectTransform } from '../lib/live-object-transforms'
 import { AGENT_WALL_PIN_SETTLE_S } from '../lib/village/agent-solids'
+import { locomotionSpeed } from '../lib/forge/move-speeds'
+import { iceChillActive } from '../lib/forge/ice-chill'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // INTERNAL STATE — refs that survive across frames without triggering renders
@@ -111,7 +113,7 @@ export function useMovement(
         blockedForRef.current = 0
       }
       const [tx, , tz] = moveTarget
-      const speed = moveSpeed || 3
+      const speed = locomotionSpeed(moveSpeed || 3, false, Boolean(objectId) && iceChillActive(objectId || ''))
       const prevX = group.position.x
       const prevZ = group.position.z
       const dx = tx - prevX

@@ -21,7 +21,8 @@ const SIDE = 1.4
 const ROW = 1.6
 /** The way to the new place is looked at this often: less than a body's width, so no wall is stepped through. */
 const LOOK = 0.2
-/** How long the one who came waits for the world's shapes; after that they stay where they are. */
+/** How long the one who came waits for the world's shapes once the room has said who stands where; after that they stay. The
+ *  room itself may come as late as it likes (27 Dec: two whose room came after half a minute stayed inside each other). */
 const WAIT_MS = 30_000
 /** Farther from the landing than this, they walked, or something else put them there. */
 const MOVED = 0.2
@@ -136,9 +137,10 @@ export function withRoomBodies(shapes: SolidQuery): SolidQuery {
 /** One landing in an Online World or in the demo, until it is settled: stepped aside once, or stayed. */
 export class ArrivalStep {
   private from: WorldSpawn | null = null
-  private until = 0
+  /** Null until the room has spoken. */
+  private until: number | null = null
 
-  begin(spawn: WorldSpawn, now = performance.now()) { this.from = spawn; this.until = now + WAIT_MS }
+  begin(spawn: WorldSpawn) { this.from = spawn; this.until = null }
   end() { this.from = null }
   get waiting() { return this.from !== null }
 
@@ -146,7 +148,8 @@ export class ArrivalStep {
   next(at: Place, others: readonly Place[] | null, ground: ArrivalGround | null, now = performance.now(), seat = 0): [number, number, number] | null {
     if (!this.from) return null
     const [sx, , sz] = this.from.position
-    if (now >= this.until || !ground || Math.hypot(at[0] - sx, at[2] - sz) > MOVED) { this.end(); return null }
+    if (others) this.until ??= now + WAIT_MS
+    if ((this.until !== null && now >= this.until) || !ground || Math.hypot(at[0] - sx, at[2] - sz) > MOVED) { this.end(); return null }
     if (!others || ground.shapes.loading || !stands(ground, at)) return null
     const { yaw } = this.from
     this.end()

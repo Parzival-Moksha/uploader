@@ -18,3 +18,21 @@ export function closeHostedSkillSheet(): boolean {
   close()
   return true
 }
+
+/** A lesson another part of the page wants open: the skill map opens it, as it comes up or at once if it is up. */
+let askedSkill: string | null = null
+const askListeners = new Set<() => void>()
+
+export function askHostedSkill(skillId: string | null): void {
+  askedSkill = skillId
+  if (skillId) askListeners.forEach(listener => listener())
+}
+
+export function onHostedSkillAsked(listener: () => void): () => void {
+  askListeners.add(listener)
+  return () => { askListeners.delete(listener) }
+}
+
+export function askedHostedSkill(): string | null {
+  return askedSkill
+}

@@ -1,6 +1,7 @@
 import { THREAD_TEXT_MAX } from '../../../packages/oasis-agent-engine/src/mission-thread.js'
 import type { MissionLane } from '../../lib/village/mission-list'
 import { activeIsMission, type WorkActive } from '../../lib/village/work-vow'
+import { deliverNotes, pageDelivers } from './mindcraft-deliver'
 import { getWorkVowState, prepareMissionDone, stopMissionWork } from './work-vow-client'
 import { nowChanged } from '../../lib/village/mission-board-events'
 import { refreshVillageMissions } from './village-missions-client'
@@ -54,16 +55,22 @@ export async function postMissionThreadMessage({
     const response = await fetch('/api/village/mission-thread', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ lane, file, text: take.text, ...(deliveryId ? { deliveryId } : {}) }),
+      body: JSON.stringify({ lane, file, text: take.text, ...(deliveryId ? { deliveryId } : {}), ...pageDelivers() }),
     })
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
     take.sent()
+    let told: string = data.told || 'Sent'
+    if (Array.isArray(data.deliver) && data.deliver.length) {
+      const taken = (await deliverNotes(data.deliver)).every(Boolean)
+      told = taken ? `sent to ${data.deliver[0].agentName}` : 'Saved, but the agent was not told'
+      if (taken) await fetch('/api/village/mission-thread', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lane, file, delivered: data.sendId }) }).catch(() => {})
+    }
     // Answering ends the Start timer (the owner, 10 Dec). His own timed run is ended from its strip, never from here.
     if (countedAtSend && !countedAtSend.run && activeIsMission(countedAtSend, file, lane)) void stopMissionWork(file, lane, countedAtSend.startedAt)
     if (lane === 'carbon') void refreshVillageMissions()
     const holder = data.holder === 'silicon' || data.holder === 'carbon' ? data.holder : undefined
-    return { ok: true, thread: data.thread || [], holder, takesWords: data.takesWords === true, told: data.told || 'Sent' }
+    return { ok: true, thread: data.thread || [], holder, takesWords: data.takesWords === true, told }
   } catch (problem) {
     return { ok: false, error: problem instanceof Error ? problem.message : String(problem) }
   } finally {
@@ -93,15 +100,21 @@ export async function finishMission({ lane, file, expected, takeDraft }: {
     const response = await fetch('/api/village/mission-done', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ lane, file, expected: revision, text: take.text, ...clock.fields }),
+      body: JSON.stringify({ lane, file, expected: revision, text: take.text, ...clock.fields, ...pageDelivers() }),
     })
     const data = await response.json()
     if (!response.ok || data.ok !== true) return { error: data.error || 'Could not finish. Your words are still here.', stale: response.status === 409 }
     take.sent()
     clock.saved(data.snapshot)
+    let warning: string | undefined = data.warning
+    if (Array.isArray(data.deliver) && data.deliver.length) {
+      if ((await deliverNotes(data.deliver)).every(Boolean)) {
+        await fetch('/api/village/mission-done', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lane, file, delivered: data.receipt }) }).catch(() => {})
+      } else warning = 'Done saved. Agent delivery could not be confirmed.'
+    }
     if (lane === 'carbon') void refreshVillageMissions()
     nowChanged()
-    return { ok: true, warning: data.warning }
+    return { ok: true, warning }
   } catch (problem) {
     return { error: problem instanceof Error ? problem.message : 'Could not finish. Your words are still here.' }
   } finally {

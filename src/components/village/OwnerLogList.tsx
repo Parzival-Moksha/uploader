@@ -41,7 +41,7 @@ export function OwnerLogList({ onOpened }: { onOpened?: () => void }) {
   const connectedAt = useOasisStore(s => (s.agentEngine.connection.status === 'open' ? s.agentEngine.connection.connectedAt : null))
   useEffect(() => { if (connectedAt) load(connectedAt) }, [connectedAt])
   const { entries: list, missing: notYet } = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  if (notYet) return <div className="kit-hint py-1">Your log starts after the agent engine's next restart.</div>
+  if (notYet) return <div className="kit-hint py-1">Your log starts after the agent engine&apos;s next restart.</div>
   if (!list.length) return <div className="kit-hint py-1">Nothing yet that concerns you.</div>
   const now = Date.now()
   return (

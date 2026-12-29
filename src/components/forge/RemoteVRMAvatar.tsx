@@ -20,15 +20,18 @@
 // VRMUtils.deepCloneVrm when @pixiv/three-vrm ships it (3.5 does not).
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import React, { forwardRef, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import React, { forwardRef, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Billboard, Html } from '@react-three/drei'
 import { useFrame, useLoader } from '@react-three/fiber'
 import * as THREE from 'three'
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
+import { worldSkyLight } from '../../lib/forge/environment-intensity-sync'
+import { wearsUnlitLook } from '../../lib/forge/vrm-ibl-materials'
 import { disposeOwnedBodyScene } from '../../lib/forge/player-body-loader'
-import { applyVrmIblMaterials } from '../../lib/forge/vrm-ibl-materials'
+import { applyVrmIblWhenReady, dropPendingVrmLook } from '../../lib/forge/vrm-ibl-materials'
+import { precompileObject } from '../../lib/forge/scene-warmup'
 import {
   applyLivingFaceFrame,
   applySoftEyeContact,
@@ -59,6 +62,7 @@ import { VillageCorpseDrop, useVillageCombatPose } from '../village/VillageComba
 import { REMOTE_CAST_GESTURE_MS, getRemoteCast, isEventDrivenAnim } from '../../lib/remote-cast'
 import { isPowerjumpAnim } from '../../lib/forge/powerjump-signal'
 import { PLAYER_IDLE_SPEED, remoteGait } from '../../lib/forge/move-speeds'
+import { IceFeet } from './bolts/ice-bolt/frozen-flame'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
 import { capMaterialTextures, PHONE_OTHER_BODY_TEXTURE_MAX } from '../../lib/forge/texture-cap'
 import { useCollabGlb } from '../../lib/collab/collab-avatar-client'
@@ -98,6 +102,37 @@ const RUN_SPEED = 4.2
 const SPRINT_SPEED = 7.5
 const CROSSFADE_SECONDS = 0.15
 
+type RemoteClipRequest = { controller: AnimationController; state: string; once: boolean }
+
+/** Repeated room frames share one request. A stop, another clip or another body retires it. */
+export function stepRemoteAnimation(
+  controllerRef: React.RefObject<AnimationController | null>,
+  requestRef: React.MutableRefObject<RemoteClipRequest | null>,
+  state: string,
+  speed: number,
+  once: boolean,
+): void {
+  const controller = controllerRef.current
+  if (!controller) { requestRef.current = null; return }
+  const previous = requestRef.current
+  if (state.startsWith('custom:') && state !== 'custom:') {
+    if (previous?.controller === controller && previous.state === state && previous.once === once) return
+    const request = { controller, state, once }
+    requestRef.current = request
+    const id = state.slice('custom:'.length)
+    void controller.preloadClip(id).then(ok => {
+      if (ok && controllerRef.current === controller && requestRef.current === request) {
+        controller.transitionTo('custom', id, { loop: !once })
+      }
+    })
+    return
+  }
+  requestRef.current = null
+  if (previous && controller.state === 'custom') controller.transitionTo('idle')
+  // Snapshot timing can exaggerate a corner. Keep the sender's gait, but idle if snapshots stop.
+  controller.updateFromVelocity(speed, remoteGait(state))
+}
+
 /**
  * Choose mouth animation for a remote player: live collab voice takes priority over text-chat bubble visemes
  * whenever the voice stream carries speech energy, falling back to chat visemes when silent.
@@ -128,16 +163,18 @@ export function resolveRemoteAvatarLipSync(
 // the VRM-failure path render identically.
 // ═══════════════════════════════════════════════════════════════════════════
 
-function PillBody({ color, displayName, avatarUrl, profileAvatarUrl, bubble }: { color: string; displayName: string; avatarUrl?: string; profileAvatarUrl?: string; bubble?: string }) {
+function PillBody({ color, sign }: { color: string; sign: React.RefObject<THREE.Group> }) {
+  useEffect(() => { sign.current?.position.setY(PILL_TAG_HEIGHT) }, [sign])
+  const sky = worldSkyLight() ?? 1 // the world's own light from the start: at dusk it glowed until the next sync
   return (
     <group name="remote-pill-body">
       <mesh castShadow position={[0, 0.88, 0]} raycast={() => null}>
         <cylinderGeometry args={[0.22, 0.28, 0.9, 18]} />
-        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.18} roughness={0.52} metalness={0.12} />
+        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.18} roughness={0.52} metalness={0.12} envMapIntensity={sky} />
       </mesh>
       <mesh castShadow position={[0, 1.46, 0]} raycast={() => null}>
         <sphereGeometry args={[0.22, 18, 12]} />
-        <meshStandardMaterial color="#f8fafc" emissive={color} emissiveIntensity={0.08} roughness={0.48} metalness={0.08} />
+        <meshStandardMaterial color="#f8fafc" emissive={color} emissiveIntensity={0.08} roughness={0.48} metalness={0.08} envMapIntensity={sky} />
       </mesh>
       <mesh position={[0, 1.15, 0.28]} raycast={() => null}>
         <boxGeometry args={[0.42, 0.08, 0.06]} />
@@ -147,9 +184,35 @@ function PillBody({ color, displayName, avatarUrl, profileAvatarUrl, bubble }: {
         <ringGeometry args={[0.34, 0.42, 32]} />
         <meshBasicMaterial color={color} transparent opacity={0.54} />
       </mesh>
-      <NameTag displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} color={color} bubble={bubble} />
     </group>
   )
+}
+
+/** A loading body mostly takes a moment: only the name until then, no stand-in that flashes up and goes (27 Dec). */
+export const STAND_IN_AFTER_MS = 1000
+/** Counted from when the player is seen: most of the loading can pass before their place is known (first-place.ts). */
+export function StandInWhileLoading(props: React.ComponentProps<typeof PillBody>) {
+  const place = useRef<THREE.Group>(null)
+  const seenAt = useRef<number | null>(null)
+  const [late, setLate] = useState(false)
+  useFrame(() => {
+    if (late) return
+    for (let node: THREE.Object3D | null = place.current; node; node = node.parent) if (!node.visible) return
+    seenAt.current ??= performance.now()
+    if (performance.now() - seenAt.current >= STAND_IN_AFTER_MS) setLate(true)
+  })
+  return <group ref={place}>{late && <PillBody {...props} />}</group>
+}
+
+const PILL_TAG_HEIGHT = 1.9
+/**
+ * A player's one name sign. It stands from the first moment and stays while the body, or a stand-in, comes under it: with
+ * a sign each, the name was gone for a tenth of a second in between (Citizens' film, 28 Dec). Whatever stands there moves
+ * `sign` to its own height.
+ */
+function NameOver({ sign, ...tag }: { sign: React.RefObject<THREE.Group> } & Omit<React.ComponentProps<typeof NameTag>, 'height'>) {
+  useLayoutEffect(() => { sign.current?.position.setY(PILL_TAG_HEIGHT) }, [sign])
+  return <group ref={sign}><NameTag {...tag} height={0} /></group>
 }
 
 /** Above this body's head, not at one height for all (a tall body had the name across its face). Measured once. */
@@ -305,9 +368,8 @@ function VRMBodyFrom({
   onNoBody,
   avatarUrl,
   cacheKey,
-  displayName,
-  profileAvatarUrl,
   color,
+  sign,
   speedRef,
   animStateRef,
   animOnceRef,
@@ -320,9 +382,9 @@ function VRMBodyFrom({
   onNoBody?: () => void
   avatarUrl: string
   cacheKey: string
-  displayName: string
-  profileAvatarUrl?: string
   color: string
+  /** The name sign (NameOver); this body moves it above its head once it is seen. */
+  sign: React.RefObject<THREE.Group>
   speedRef: React.MutableRefObject<number>
   animStateRef: React.MutableRefObject<string>
   animOnceRef?: React.MutableRefObject<boolean>
@@ -333,9 +395,8 @@ function VRMBodyFrom({
   const vrmRef = useRef<VRM | null>(null)
   const farClock = useRef({ pending: 0, frame: 0, at: new THREE.Vector3() })
   const animControllerRef = useRef<AnimationController | null>(null)
-  const lastCustomAnimRef = useRef<string | null>(null)
+  const clipRequestRef = useRef<RemoteClipRequest | null>(null)
   const lastCastAtRef = useRef<number | null>(null)
-  const effectiveStateRef = useRef('idle')
   const blinkOffset = useMemo(() => peerBlinkOffset(cacheKey), [cacheKey])
   const moodStateRef = useRef<LivingFaceMoodWeights>({ happy: 0.1, angry: 0, sad: 0, surprised: 0, relaxed: 0.06 })
   const eyeStateRef = useRef(createSoftEyeContactState())
@@ -355,6 +416,9 @@ function VRMBodyFrom({
   const appliedEnvRef = useRef<THREE.Texture | null>(null)
   const borrowedEnvMapsRef = useRef(new WeakSet<THREE.Texture>())
   const [vrm, setVrm] = useState<VRM | null>(null)
+  /** Its first clip has posed it; the frame loop shows it as soon as it wears the sky's light too. */
+  const posedRef = useRef(false)
+  const ringRef = useRef<THREE.Mesh>(null)
 
   useEffect(() => {
     const nativeVrm = gltf.userData.vrm as VRM | undefined
@@ -405,11 +469,16 @@ function VRMBodyFrom({
       mesh.receiveShadow = true
     })
 
+    nameTagHeight(loaded) // measured as it was loaded, before a clip bends it and before it stands anywhere
+    // Hidden from its first frame: the effect that waits for the idle clip runs only after this body was drawn once.
+    loaded.scene.visible = false
+    posedRef.current = false
     vrmRef.current = loaded
     appliedEnvRef.current = null
     eyeStateRef.current.hasPrev = false
     setVrm(loaded)
 
+    const nameSign = sign.current
     // Cleanup: dispose the parsed VRM + GPU resources when this peer leaves
     // (sessionId churn, world swap, or remount). Without this, drei's
     // useLoader cache balloons across peer joins — each one's geometries,
@@ -417,6 +486,8 @@ function VRMBodyFrom({
     // ensures we're not stomping a VRM another peer still uses.
     return () => {
       try {
+        nameSign?.position.setY(PILL_TAG_HEIGHT) // no longer above this body: a tall one's name hung high over nobody
+        dropPendingVrmLook(loaded)
         if (createdGlbVrm) disposeHumanoidVRM(createdGlbVrm)
         else disposeOwnedBodyScene(loaded.scene, borrowedEnvMapsRef.current)
       } catch {}
@@ -429,6 +500,7 @@ function VRMBodyFrom({
   useEffect(() => {
     if (!vrm) return
     const controller = new AnimationController(vrm, {
+      gaitSource: 'remote',
       crossfadeDuration: CROSSFADE_SECONDS,
       walkSpeedThreshold: PLAYER_IDLE_SPEED,
       runSpeedThreshold: RUN_SPEED,
@@ -442,9 +514,9 @@ function VRMBodyFrom({
     controller.preloadClip('idle').then(ok => {
       if (animControllerRef.current !== controller) return
       if (ok) {
-        controller.transitionTo('idle')
+        // The controller starts idle itself. Its download can finish after a requested gesture.
         // One frame for the mixer to pose the skeleton before it is seen.
-        requestAnimationFrame(() => { if (animControllerRef.current === controller) vrm.scene.visible = true })
+        requestAnimationFrame(() => { if (animControllerRef.current === controller) posedRef.current = true })
       } else {
         vrm.scene.visible = true
       }
@@ -454,7 +526,10 @@ function VRMBodyFrom({
     return () => {
       window.clearTimeout(reveal)
       controller.dispose()
-      if (animControllerRef.current === controller) animControllerRef.current = null
+      if (animControllerRef.current === controller) {
+        animControllerRef.current = null
+        clipRequestRef.current = null
+      }
     }
   }, [vrm])
 
@@ -469,12 +544,17 @@ function VRMBodyFrom({
     // (no R3F state in a useEffect), so without this remote players render
     // as silhouettes against a lit world.
     if (state.scene.environment && appliedEnvRef.current !== state.scene.environment) {
-      applyVrmIblMaterials(v, state.scene.environment, {
-        disposeReplaced: true,
-        borrowedEnvMaps: borrowedEnvMapsRef.current,
-      })
+      void applyVrmIblWhenReady(v, state.scene.environment, { borrowedEnvMaps: borrowedEnvMapsRef.current }, precompileObject)
       appliedEnvRef.current = state.scene.environment
     }
+
+    if (posedRef.current && !(state.scene.environment && wearsUnlitLook(v))) {
+      posedRef.current = false
+      v.scene.visible = true
+    }
+    if (ringRef.current) ringRef.current.visible = v.scene.visible
+    // The parent is VillageCorpseDrop's group: the name sinks with a body that is knocked down.
+    if (v.scene.visible) sign.current?.position.setY(nameTagHeight(v) + (v.scene.parent?.position.y ?? 0))
 
     const controller = animControllerRef.current
     // A far body on a phone animates every third frame with the time gathered since (PHONE_FAR_BODY_M).
@@ -550,31 +630,10 @@ function VRMBodyFrom({
       if (lastCastAtRef.current !== castNow.at) {
         // A new cast restarts the gesture, even the same one again.
         lastCastAtRef.current = castNow.at
-        lastCustomAnimRef.current = null
+        clipRequestRef.current = null
       }
     }
-    effectiveStateRef.current = networkAnimState
-    if (controller && networkAnimState.startsWith('custom:')) {
-      const animId = networkAnimState.slice('custom:'.length)
-      // A hit's flinch or knock-down, and a cast's gesture, play once and hold their last frame.
-      const loop = !once
-      if (animId && lastCustomAnimRef.current !== animId) {
-        lastCustomAnimRef.current = animId
-        controller.preloadClip(animId).then(ok => {
-          if (ok && animControllerRef.current === controller && effectiveStateRef.current === `custom:${animId}`) {
-            controller.transitionTo('custom', animId, { loop })
-          }
-        })
-      } else if (animId && controller.state !== 'custom') {
-        controller.transitionTo('custom', animId, { loop })
-      }
-      return
-    }
-    // A custom clip just ended (a knock-down got up, a dance stopped): back to idle, not frozen on its last frame.
-    if (lastCustomAnimRef.current !== null && controller?.state === 'custom') controller.transitionTo('idle')
-    lastCustomAnimRef.current = null
-    // Snapshot timing can exaggerate a corner. Keep the sender's gait, but idle if snapshots stop.
-    controller?.updateFromVelocity(speedRef.current, remoteGait(networkAnimState))
+    stepRemoteAnimation(animControllerRef, clipRequestRef, networkAnimState, speedRef.current, once)
   })
 
   if (!vrm) return null
@@ -582,10 +641,9 @@ function VRMBodyFrom({
   return (
     <>
       <primitive object={vrm.scene} />
-      <NameTag displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} color={color} height={nameTagHeight(vrm)} bubble={bubble} />
       {/* Foot ring stays — tints the floor under the remote player so they
           read as "another presence" even when crowded. */}
-      <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+      <mesh ref={ringRef} visible={false} position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
         <ringGeometry args={[0.34, 0.42, 32]} />
         <meshBasicMaterial color={color} transparent opacity={0.4} />
       </mesh>
@@ -666,6 +724,7 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
   // A stop can arrive one render before the snapshot speed is cleared.
   speedRef.current = animState === 'idle' ? 0 : speed
   const animStateRef = useRef('idle')
+  const sign = useRef<THREE.Group>(null)
   // Hit poses come from this screen's own hit events, casts from the bolts (remote-cast.ts); the same names sent over
   // the network are ignored, so a player stuck in one on their own screen is not shown stuck here.
   animStateRef.current = combatPose ? `custom:${combatPose.animationId}` : (animState && !isEventDrivenAnim(animState) ? animState : 'idle')
@@ -679,23 +738,14 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
     )
   }
 
-  // Empty URL -> straight to pill. No Suspense, no error boundary needed.
-  if (!avatarUrl && !custom) {
-    return (
-      <group ref={ref}>
-        <PillBody color={color} displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} bubble={chatBubble} />
-      </group>
-    )
-  }
-
-  const pillFallback = <PillBody color={color} displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} bubble={chatBubble} />
+  const pill = { color, sign }
+  const pillFallback = <PillBody {...pill} />
 
   const bodyProps: VRMBodyProps = {
     avatarUrl,
     cacheKey,
-    displayName,
-    profileAvatarUrl,
     color,
+    sign,
     speedRef,
     animStateRef,
     animOnceRef,
@@ -705,16 +755,17 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
   }
   const galleryBody = avatarUrl && !galleryFailed ? (
     <VRMErrorBoundary key={avatarUrl} fallback={pillFallback} avatarUrl={avatarUrl}>
-      <Suspense fallback={pillFallback}>
+      <Suspense fallback={<StandInWhileLoading {...pill} />}>
         <VillageCorpseDrop agentId={combatId || ''}>
           <VRMBody {...bodyProps} onNoBody={() => setNoBodyUrl(avatarUrl)} />
         </VillageCorpseDrop>
       </Suspense>
     </VRMErrorBoundary>
-  ) : pillFallback
+  ) : pillFallback // no address: straight to the pill
 
   return (
     <group ref={ref}>
+      <NameOver sign={sign} displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} color={color} bubble={chatBubble} />
       {custom ? (
         <VRMErrorBoundary key={collabGlb} fallback={galleryBody} avatarUrl="collab-glb">
           <VillageCorpseDrop agentId={combatId || ''}>
@@ -722,6 +773,7 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
           </VillageCorpseDrop>
         </VRMErrorBoundary>
       ) : galleryBody}
+      <IceFeet who={combatId?.startsWith('pvp:') ? combatId.slice(4) : ''} />
     </group>
   )
 })

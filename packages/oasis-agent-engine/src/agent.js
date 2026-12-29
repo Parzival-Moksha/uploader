@@ -27,7 +27,8 @@ const ME_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 import { modelFitsHarness, withNewerClaude } from './models.js';
 import { allowedByRules, askByRules, cleanAllowRules, idAsk, objectIdsOf, rulesText, sendFilesAllowed } from './allow-rules.js';
 import { fromWords, newSecret, readOriginLine, stampText } from './origin.js';
-import { contextWithNote } from './thread-brief.js';
+import { cleanDrops, contextWithNote } from './thread-brief.js';
+import { droppedBrief, droppedNote } from './runtime-note.js';
 import { lateFields, lateForRoster, takeLateNote } from './late-summary.js';
 import { MOVED_REASON, MOVED_RESUME_LINE, MOVED_RESUME_TEXT, sayWaiting, WAIT_WHY } from './waiting.js';
 import { seenNote } from './inbox.js';
@@ -155,6 +156,8 @@ export class Agent {
     this.planHome = cleanPlanHome(spec.planHome); // where it goes back to when that app's plan refills (plan-move.js)
     // The stretches this agent ran on other runtimes before this one (stretches.js): one thread on his page across moves.
     this.stretches = Array.isArray(spec.stretches) ? spec.stretches.slice(-12) : [];
+    this.freshSince = Number.isFinite(spec.freshSince) ? spec.freshSince : null; // when it was last put on a new thread (thread-brief.js sinceFresh)
+    this.droppedJobs = cleanDrops(spec.droppedJobs); // when he dropped a job that had begun: its transcript has no line for it
     this.lastMoveNote = typeof spec.lastMoveNote === 'string' ? spec.lastMoveNote : null; // the brief it was given at its last move: the next move carries it on
     // Its schedule (schedule.js): recurring wake-ups and appointments, kept in the roster. Off by default.
     this.schedule = normalizeSchedule(spec.schedule);
@@ -175,6 +178,12 @@ export class Agent {
     // for two days, their cut-off turns never carried on): restored, the 15 s accounts check carries them on as before.
     this.parked = restoreParked(spec.parked);
     this.exitWaiters = [];
+    /** At its desk without a process: nothing to do, and the next message starts one (rest). */
+    this.resting = false;
+    // What its last process ran with, so an agent at rest shows the same mode and effort as before.
+    const ran = spec.ranWith && typeof spec.ranWith === 'object' ? spec.ranWith : {};
+    this.effectivePermissionMode = typeof ran.mode === 'string' ? ran.mode : null;
+    this.modeRemembered = Boolean(this.effectivePermissionMode); // from before this engine run: shown, but no move counts on it (move-mode.js)
     /** The scheduled message on its way (its uuid) until the CLI takes it in: never two queued at once. */
     this.scheduledPending = null;
     /** The running turn was started by the schedule (and nobody else joined it): the page does not treat it as the owner's. */
@@ -214,7 +223,7 @@ export class Agent {
     if (this.model && !modelFitsHarness('claude', this.model).ok) { hub?.log?.(`[${spec.name}] saved model ${this.model} is not a Claude model: running the default`); this.model = null; }
     this.permissionMode = spec.permissionMode || null;
     this.effort = spec.effort || null;
-    this.resolvedEffort = null; // what the CLI actually runs with (get_settings applied.effort), e.g. the default when effort is null
+    this.resolvedEffort = typeof ran.effort === 'string' ? ran.effort : null; // what the CLI actually runs with (get_settings applied.effort), e.g. the default when effort is null
     this.fork = !!spec.fork;
     this.forkedFrom = spec.fork ? spec.sessionId || null : null; // until the fork's first turn, sessionId is still the original's
     this.worldTools = spec.worldTools !== false; // the Oasis MCP server (worldtools.js); on unless the roster says false
@@ -298,7 +307,7 @@ export class Agent {
       // 'While building: these tools' (his settings line) and the build in its body now (build.js).
       buildProfile: this.buildProfile, building: this.building ? { title: this.building.title, startedAt: this.building.startedAt, by: this.building.by, model: this.building.model, endedAt: this.building.endedAt || null, state: this.building.state || 'building', line: this.building.line || null } : null, buildFor: this.buildFor, pastBuilds: this.pastBuilds,
       effectivePermissionMode: this.effectivePermissionMode || null, effort: this.effort,
-      resolvedEffort: this.resolvedEffort, eyes: this.eyes, chrome: this.chrome, speak: this.speak, voiceChoice: this.voiceChoice, status: this.status, statusReason: this.statusReason, turnSince: this.turnRunning ? this.turnSince : null, alive: !!this.proc,
+      resolvedEffort: this.resolvedEffort, eyes: this.eyes, chrome: this.chrome, speak: this.speak, voiceChoice: this.voiceChoice, status: this.status, statusReason: this.statusReason, turnSince: this.turnRunning ? this.turnSince : null, alive: !!this.proc || this.resting,
       pid: this.proc?.pid || null, pendingUser: this.pendingUser.size,
       permissions: [...this.permissions.values()].map((r) => this.describePermission(r)),
       runningSubagents: this.norm.runningSubagents?.() || [],
@@ -326,7 +335,7 @@ export class Agent {
   }
 
   rosterEntry() {
-    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.warmCompact ? { warmCompact: true } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.buildProfile ? { buildProfile: this.buildProfile } : {}), ...(this.building ? { building: this.building } : {}), ...(this.buildFor ? { buildFor: this.buildFor } : {}), ...(this.pastBuilds.length ? { pastBuilds: this.pastBuilds } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}), ...(this.parked ? { parked: this.parked } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...lateForRoster(this), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.planHome ? { planHome: this.planHome } : {}), ...(this.stretches.length ? { stretches: this.stretches } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}) };
+    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.freshSince ? { freshSince: this.freshSince } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.warmCompact ? { warmCompact: true } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.buildProfile ? { buildProfile: this.buildProfile } : {}), ...(this.building ? { building: this.building } : {}), ...(this.buildFor ? { buildFor: this.buildFor } : {}), ...(this.pastBuilds.length ? { pastBuilds: this.pastBuilds } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}), ...(this.parked ? { parked: this.parked } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.effectivePermissionMode || this.resolvedEffort ? { ranWith: { mode: this.effectivePermissionMode, effort: this.resolvedEffort } } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...lateForRoster(this), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.planHome ? { planHome: this.planHome } : {}), ...(this.stretches.length ? { stretches: this.stretches } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}), ...(this.droppedJobs.length ? { droppedJobs: this.droppedJobs } : {}) };
   }
 
   /** Nothing running, nothing queued, no decision open: a scheduled wake-up may go out now. */
@@ -428,6 +437,72 @@ export class Agent {
     return args;
   }
 
+  /**
+   * Its turn to start (start-pace.js: only so many Claude starts in two minutes). In line it shows as working, with why:
+   * it has a message or a cut-off turn. The owner's message takes it out of the line (index.js prioritizeOwnerAgent), and
+   * while it owes him something it never joins (Merge Goat 5719, Hacker 2111).
+   */
+  async waitTurn() {
+    const pace = this.hub.claudeStarts;
+    if (!pace) return;
+    if (this.owesHim()) return pace.take(this.id);
+    const mine = pace.turn(this.id);
+    if (!pace.waits(this.id)) return mine;
+    this.hub.log(`[${this.name}] waits its turn to start`);
+    const before = [this.status, this.statusReason];
+    const words = 'starts in a moment, a few agents go first';
+    this.setStatus(STATUS.WORKING, words);
+    await mine;
+    // What it showed before, until its start says more: it may not start after all (moved, the line down, engine closing).
+    if (this.statusReason === words) this.setStatus(...before);
+  }
+
+  /** A message of the owner's waits for it (accounts out, line down, a restart), or it took one and has not answered (his turn was refused). */
+  owesHim() { return this.ownerOpen || Boolean(this.hub.journal?.queuedFor(this.id).some((e) => e.from?.kind === 'owner')); }
+
+  /** fn at its turn to start; a place it did not use after all (moved meanwhile, no start possible) is free again at once. */
+  async inTurn(fn) {
+    if (!this.hub.claudeStarts) return fn();
+    await this.waitTurn();
+    try { return await fn(); } finally { this.hub.claudeStarts.drop(this.id); }
+  }
+
+  /**
+   * At its desk without a process: after a restart, or when its account changed, with nothing to do. Its thread, status
+   * and settings show as with one; the next message starts it (sendNow). A process that nobody talks to costs 400 MB, and
+   * its start 8 to 10 connections.
+   */
+  rest() {
+    if (this.proc || this.isGone()) return;
+    this.resting = true;
+    this.killing = false; // the process that went is no reason to call it busy (isIdle)
+    if (this.sessionId && !this.fork && !this.historyShown) this.replayHistory();
+    this.accountId = this.hub.chooseAccount?.(this)?.id || null;
+    this.recomputeStatus();
+  }
+
+  /** Idle, and its account is out (or another one is to be used): its process goes, and the next message starts it there. */
+  async restElsewhere(why = '') {
+    if (this.isGone()) return;
+    const from = this.accountId;
+    if (this.proc) {
+      this.switching = true;
+      const gone = new Promise((resolve) => this.exitWaiters.push(resolve));
+      this.kill();
+      await gone;
+      this.switching = false;
+    }
+    this.rest();
+    this.saidAccount(from, why);
+  }
+
+  saidAccount(from, why) {
+    if (this.accountId === from) return;
+    if (from) this.accountMovedAt = this.hub.now ? this.hub.now() : Date.now();
+    this.hub.log(`[${this.name}] account: ${from || 'none'} -> ${this.accountId || 'none'}${why ? ` (${why})` : ''}`);
+    this.emit('account', { from, to: this.accountId, why });
+  }
+
   start() {
     if (this.proc || this.hub.stopping?.() || this.hub.restoreSessionHeld?.(this.id) || this.isGone()) return;
     if (!fs.existsSync(this.cwd)) {
@@ -465,11 +540,12 @@ export class Agent {
     // Who pays for this process (api-key.js; cleanEnv decides the same way): its sign-in failure names the way out.
     { const child = cleanEnv(env); this.payer = child.ANTHROPIC_API_KEY || child.ANTHROPIC_AUTH_TOKEN ? 'key' : 'subscription'; }
     if (this.payer === 'key') this.hub.log(`[${this.name}] runs on the API key in the engine's environment`);
-    const proc = spawnClaude(args, { cwd: (this.building && this.building.cwd) || this.cwd, env });
+    const proc = spawnClaude(args, { cwd: (this.building && this.building.cwd) || this.cwd, env, startFor: this.id });
     // Below normal (the hidden Daily Pill builder's BELOW_NORMAL_PRIORITY_CLASS): set before its first message, so every
     // process it starts inherits it.
     if (this.building?.lowPriority && proc.pid) { try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (e) { this.hub.log(`[${this.name}] build: below-normal priority not set (${e.message})`); } }
     this.proc = proc;
+    this.resting = false;
     this.procStartedAt = Date.now();
     this.killing = false;
     this.sentSinceStart = false;
@@ -510,7 +586,7 @@ export class Agent {
           version: d.claude_code_version,
           permissionMode: d.current_permission_mode,
         };
-        if (!this.permissionMode && d.current_permission_mode) this.effectivePermissionMode = d.current_permission_mode;
+        if (!this.permissionMode && d.current_permission_mode) { this.effectivePermissionMode = d.current_permission_mode; this.modeRemembered = false; }
         await this.readEffort();
         this.emit('meta', { models: this.meta.models, subscription: this.meta.subscription, claudeCodeVersion: this.meta.version, permissionMode: d.current_permission_mode, resolvedEffort: this.resolvedEffort });
         if (this.moveNote) await this.refreshContext(); // it just moved here: its own start is known before its first message, at no cost
@@ -537,7 +613,6 @@ export class Agent {
         const { v: _v, agentId: _agentId, ts: _ts, kind, ...payload } = event;
         this.emit(kind, payload);
       }
-      this.emit('notice', { subtype: 'history', text: `resumed ${this.sessionId.slice(0, 8)}: history above is from the transcript` });
     } catch (e) {
       this.hub.log(`[${this.name}] history replay failed: ${e.message}`);
     }
@@ -553,6 +628,9 @@ export class Agent {
     this.control.clear();
     for (const id of this.permissions.keys()) this.emit('permission.resolved', { requestId: id, behavior: 'cancelled' });
     this.permissions.clear();
+    let back = false;
+    for (const p of this.pendingUser.values()) back = this.noteBack(p) || back;
+    if (back) this.persist();
     this.pendingUser.clear();
     this.turnRunning = false;
     if (this.compactWatch) {
@@ -618,6 +696,7 @@ export class Agent {
         this.persist();
       }
       this.effectivePermissionMode = msg.permissionMode;
+      this.modeRemembered = false;
       this.setStatus(STATUS.WORKING, 'turn started');
     }
     if (msg.type === 'user' && msg.isReplay) this.onReplay(msg);
@@ -831,14 +910,36 @@ export class Agent {
     return Math.max(p.sentAt || 0, (this.turnEndedAt || 0) + 1);
   }
 
-  /** Forget a pending message that will never be echoed, so the agent cannot stay `working` forever. */
-  dropPending(key, reason) {
+  /**
+   * Forget a pending message that will never be echoed, so the agent cannot stay `working` forever. byOwner: he dropped it
+   * himself. A carry-on note stands for a job that had begun: its ask stays in the thread, so the drop is written down as
+   * the end of that job, as at the other apps (hermes.js dropWaiting); the next move handed the ask over with "Carry on".
+   */
+  dropPending(key, reason, { byOwner = false } = {}) {
     const p = this.pendingUser.get(key);
     if (!p) return;
     this.pendingUser.delete(key);
+    const back = reason !== 'expired' && this.noteBack(p);
+    const job = byOwner && reason === 'cancelled' && p.from?.kind === 'resume' ? [] : null;
+    if (job) {
+      // It names no message: it is about what was asked since the last finished turn (thread-brief.js withDroppedJobs).
+      this.droppedJobs = cleanDrops([...this.droppedJobs, Date.now()]);
+      // The job came along with the last move: the brief of that move and the note that still waits tell of it too.
+      if (this.moveNote || p.text === MOVED_RESUME_TEXT) this.lastMoveNote = droppedBrief(this.lastMoveNote);
+      this.moveNote = droppedNote(this.moveNote);
+    }
+    if (back || job) this.persist();
     this.hub.journal?.done(this.id, key);
     if (key === this.scheduledPending) this.scheduledPending = null;
-    this.emit('user.consumed', { uuid: key, folded: false, waitedMs: Date.now() - p.sentAt, dropped: reason });
+    this.emit('user.consumed', { uuid: key, folded: false, waitedMs: Date.now() - p.sentAt, dropped: reason, ...(job ? { job } : {}) });
+  }
+
+  /** The move note that went with a message the CLI never took: it goes with the next one, or the agent knows nothing of its thread. */
+  noteBack(p) {
+    if (!p?.moveNote || this.moveNote) return false;
+    this.moveNote = p.moveNote;
+    p.moveNote = null;
+    return true;
   }
 
   /**
@@ -1062,7 +1163,7 @@ export class Agent {
   }
 
   recomputeStatus() {
-    if (!this.proc) return;
+    if (!this.proc && !this.resting) return;
     if (this.permissions.size) return this.setStatus(STATUS.DECISION, [...this.permissions.values()][0].tool_name === 'AskUserQuestion' ? 'question' : 'permission');
     if (this.turnRunning) return this.setStatus(STATUS.WORKING, 'turn running');
     if (this.pendingUser.size) return this.setStatus(STATUS.WORKING, `${this.pendingUser.size} queued message(s)`);
@@ -1118,6 +1219,8 @@ export class Agent {
 
   async sendNow(text, opts = {}) {
     const stopping = this.hub.stopping?.();
+    // Not the owner's: a start for it waits its turn, and then everything below is asked again.
+    const waits = !opts.myTurn && opts.from?.kind !== 'owner' && this.hub.claudeStarts;
     if (stopping || (!this.proc && this.hub.restoreSessionHeld?.(this.id))) {
       sayWaiting(this, text, opts, stopping ? WAIT_WHY.restart : WAIT_WHY.restore);
       return { uuid: opts.uuid, parked: true };
@@ -1167,24 +1270,28 @@ export class Agent {
         } else {
           if (busy.length) {
             const minutes = Math.round(MOVE_WAIT_MS / 60_000);
-            this.emit('notice', { subtype: 'account-wait', text: `Its account is out. Moving to ${want.label} waits up to ${minutes} min for its helpers to finish: ${busy.join(', ')}.` });
-            this.hub.log(`[${this.name}] account out: waiting up to ${minutes} min for ${busy.join(', ')} before moving to ${want.label}`);
-            const until = Date.now() + MOVE_WAIT_MS;
+            // After its turn in the line of starts it does not wait for them a second time (helpersWaited, below).
+            if (!opts.helpersWaited) this.emit('notice', { subtype: 'account-wait', text: `Its account is out. Moving to ${want.label} waits up to ${minutes} min for its helpers to finish: ${busy.join(', ')}.` });
+            if (!opts.helpersWaited) this.hub.log(`[${this.name}] account out: waiting up to ${minutes} min for ${busy.join(', ')} before moving to ${want.label}`);
+            const until = opts.helpersWaited ? 0 : Date.now() + MOVE_WAIT_MS;
             while (busy.length && Date.now() < until && this.proc) { await new Promise((r) => setTimeout(r, 20_000)); busy = await this.helpers(); }
-            if (busy.length) {
-              const lost = `${this.name} moved to ${want.label} after ${minutes} min; these were still running and stopped: ${busy.join(', ')}`;
+            if (busy.length && !waits) { // said right before the switch: until then nothing was stopped
+              const lost = `${this.name} moved to ${want.label}${opts.helpersWaited ? '' : ` after ${minutes} min`}; these were still running and stopped: ${busy.join(', ')}`;
               this.emit('notice', { subtype: 'account-lost', text: lost });
               this.hub.log(`[${this.name}] ${lost}`);
               this.hub.tellOwner?.(`⚠️ ${lost}`);
             }
           }
           this.helpersHeldFor = null;
+          // A start as well (a message to 29 agents whose account was nearly full: 29 at once): its process stays until then.
+          if (waits) return this.inTurn(() => this.sendNow(text, { ...opts, myTurn: true, helpersWaited: true }));
           await this.switchAccount(want.why ? `moving to ${want.label}: ${want.why}` : `moving to ${want.label}`);
         }
       }
     }
     if (this.isGone()) return { uuid: opts.uuid, parked: true }; // moved while it waited for its helpers
     if (!this.proc) {
+      if (waits) return this.inTurn(() => this.sendNow(text, { ...opts, myTurn: true }));
       this.start();
       if (!this.proc) throw new Error(this.statusReason);
       // The process was down (it crashed, or was stopped): what it never took in goes first.
@@ -1377,6 +1484,8 @@ export class Agent {
       this.switching = false;
     }
     this.sessionId = null;
+    this.freshSince = Date.now();
+    if (!this.moveNote) this.lastMoveNote = null; // the brief of the thread it leaves
     this.forkedFrom = null;
     this.historyShown = true; // nothing to replay: the new session has no history
     this.lastContext = null;
@@ -1400,11 +1509,7 @@ export class Agent {
       this.switching = false;
     }
     this.start();
-    if (this.accountId !== from) {
-      if (from) this.accountMovedAt = this.hub.now ? this.hub.now() : Date.now();
-      this.hub.log(`[${this.name}] account: ${from || 'none'} -> ${this.accountId || 'none'}${why ? ` (${why})` : ''}`);
-      this.emit('account', { from, to: this.accountId, why });
-    }
+    this.saidAccount(from, why);
     return this.accountId;
   }
 
@@ -1434,16 +1539,30 @@ export class Agent {
   /** Moving to another harness, or no longer the one in the village: this object starts nothing and sends nothing. */
   isGone() { return Boolean(this.switchingNow) || this.hub.isCurrent?.(this) === false; }
 
-  /** The carry-on note into the journal, once: before a restart, so a move made meanwhile takes it along. */
+  /**
+   * The carry-on note into the journal, once: always before a wait (its turn to start, the line, an account), so a move or
+   * an engine stop meanwhile keeps it. An earlier note the CLI took in, whose turn was cut off again, does not count.
+   */
   oweCarryOn(text) {
     const journal = this.hub.journal;
-    if (journal && !journal.queuedFor(this.id).some((e) => e.resume)) journal.queue(this.id, { uuid: randomUUID(), text, resume: true }, { first: true });
+    if (!journal) return;
+    const notes = journal.queuedFor(this.id).filter((e) => e.resume);
+    const tail = notes.length ? this.transcriptTail() : '';
+    const taken = notes.filter((e) => tail.includes(`"uuid":"${e.uuid}"`));
+    for (const e of taken) journal.done(this.id, e.uuid);
+    if (notes.length === taken.length) journal.queue(this.id, { uuid: randomUUID(), text, resume: true }, { first: true });
+  }
+
+  /** Its cut-off turn is not carried on after all. */
+  dropCarryOn() {
+    for (const e of this.hub.journal?.queuedFor(this.id) || []) if (e.resume) this.hub.journal.done(this.id, e.uuid);
   }
 
   /** Every account is out: wait (status error with the time), and go on when the engine says one is back. */
   park(until, resume) {
     const was = this.parked;
     this.parked = { until, resume: Boolean(resume || was?.resume) };
+    if (resume) this.oweCarryOn(LIMIT_RESUME_TEXT);
     const when = until ? new Date(until).toTimeString().slice(0, 5) : 'later';
     if (!was) this.emit('notice', { subtype: 'accounts', text: `Every Claude account is out of usage: this agent waits until ${when} at the latest, then goes on by itself. The engine checks every 10 minutes, and at once when you write here, in case an account comes back sooner.` });
     this.setStatus(STATUS.ERROR, `every account is out of usage until ${when}`);
@@ -1453,6 +1572,7 @@ export class Agent {
   netUnsure(since) {
     if (!this.offline) this.offline = { since, resume: true, unsure: true };
     else this.offline.resume = true;
+    this.oweCarryOn(NET_RESUME_TEXT);
   }
 
   /** Turns cannot run (network.js says why): wait, saying since when, and go on when the engine says the line is back. */
@@ -1461,6 +1581,7 @@ export class Agent {
     const quiet = this.lineTrial;
     this.lineTrial = false;
     this.offline = { since: was && !was.unsure ? was.since : since, resume: Boolean(resume || was?.resume), reason };
+    if (resume) this.oweCarryOn(NET_RESUME_TEXT);
     const words = waitWords(reason, this.offline.since);
     if ((!was || was.unsure) && !quiet) this.emit('notice', { subtype: 'network', text: words.text }); // a trial that died: said already
     this.setStatus(STATUS.ERROR, words.status);
@@ -1472,7 +1593,7 @@ export class Agent {
     if (!offline || this.isGone()) { this.lineTrial = false; return { resumed: false, delivered: 0 }; }
     this.lineTrial = trial;
     this.offline = null;
-    if (!this.proc) this.start();
+    if (!this.proc) await this.inTurn(() => this.start());
     const out = await this.flushLeftovers({ resume: offline.resume, resumeText: NET_RESUME_TEXT, limit: trial ? 1 : Infinity });
     this.recomputeStatus();
     return out;
@@ -1483,8 +1604,9 @@ export class Agent {
     const parked = this.parked;
     if (!parked || this.isGone()) return { resumed: false, delivered: 0 };
     this.parked = null;
-    if (parked.resume) this.oweCarryOn(LIMIT_RESUME_TEXT);
-    await this.switchAccount('an account is back');
+    if (parked.resume) this.oweCarryOn(LIMIT_RESUME_TEXT); // parked in the roster of an engine that wrote no note yet
+    else if (!this.hub.journal?.queuedFor(this.id).length) { await this.restElsewhere('an account is back'); return { resumed: false, delivered: 0 }; }
+    await this.inTurn(() => this.switchAccount('an account is back'));
     return this.flushLeftovers({ resume: parked.resume, resumeText: LIMIT_RESUME_TEXT });
   }
 
@@ -1623,6 +1745,7 @@ export class Agent {
     // It moved here from another runtime (runtime-note.js): who it talks to, his last words, what was in work. Once.
     if (!command && (!resume || text === MOVED_RESUME_TEXT) && this.moveNote) {
       content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: this.moveNote }];
+      Object.assign(this.pendingUser.get(uuid) || {}, { moveNote: this.moveNote }); // until the CLI has taken it (dropPending)
       this.moveNote = null;
       this.persist();
     }
@@ -1638,7 +1761,7 @@ export class Agent {
     }
     const msg = { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: '', uuid };
     if (priority === 'now' || priority === 'later') msg.priority = priority;
-    try { this.write(msg); } catch (e) { this.pendingUser.delete(uuid); throw e; }
+    try { this.write(msg); } catch (e) { if (this.noteBack(this.pendingUser.get(uuid))) this.persist(); this.pendingUser.delete(uuid); throw e; }
     this.norm.openTurn();
     const shown = images.map((p) => ({ fileId: p.fileId, name: p.name, mediaType: p.mediaType }));
     const stamped = stampedFrom;
@@ -1664,7 +1787,11 @@ export class Agent {
     if (r.ok) {
       if (byOwner && this.ownerOpen) { this.ownerOpen = false; this.persist(); }
       const drop = cancelQueued ? [...this.pendingUser.keys()] : droppedAfterInterrupt(this.pendingUser, r.data?.still_queued);
-      for (const key of drop) this.dropPending(key, cancelQueued ? 'cancelled' : 'dropped by interrupt');
+      // First the move note, whichever of them holds it: a job dropped with them is dropped in the note too.
+      let back = false;
+      for (const key of drop) back = this.noteBack(this.pendingUser.get(key)) || back;
+      if (back) this.persist();
+      for (const key of drop) this.dropPending(key, cancelQueued ? 'cancelled' : 'dropped by interrupt', { byOwner });
       this.recomputeStatus();
     }
     this.emit('notice', { subtype: 'interrupt', text: r.ok ? `Interrupt sent${r.data?.still_queued?.length ? `, ${r.data.still_queued.length} message(s) still queued` : ''}` : `Interrupt failed: ${r.error}` });
@@ -1777,6 +1904,7 @@ export class Agent {
     if (r.ok) {
       this.permissionMode = mode;
       this.effectivePermissionMode = mode;
+      this.modeRemembered = false;
       this.persist();
       this.emit('mode', { permissionMode: mode });
       return r;
@@ -1854,6 +1982,7 @@ export class Agent {
   }
 
   kill({ now = false } = {}) {
+    this.resting = false;
     if (!this.proc) { this.setStatus(STATUS.IDLE, 'stopped'); return; }
     this.killing = true;
     const proc = this.proc;

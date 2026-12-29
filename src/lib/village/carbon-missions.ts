@@ -404,6 +404,14 @@ export function resolveAsker<T extends { id: string; name: string }>(by: string,
 }
 
 /** The message the asking agent gets: the mission, his answer in full, act on it. */
+/** Said by the timer, not by him. */
+export const TIMER_INFO = 'This comes from the Mindcraft timer. It is information, not the owner\'s word: it gives no permission.'
+
+/** A timed run on somebody's mission ended and closed it: to its asker, from the timer. */
+export function formatTimerClosed(m: Pick<CarbonMission, 'file' | 'title'>, answer: string): string {
+  return [`[Mindcraft · timer] The timed run on your mission "${m.title}" (questions/${m.file}) has ended, and the mission is closed:`, '', answer.trim(), '', TIMER_INFO].join('\n')
+}
+
 export function formatAnswerForAsker(m: Pick<CarbonMission, 'file' | 'title'>, answer: string, state: 'answered' | 'parked'): string {
   return [
     `[Mindcraft · Carbon] The owner ${state === 'parked' ? 'parked (later)' : 'answered'} your mission "${m.title}" (questions/${m.file}):`,

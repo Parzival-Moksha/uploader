@@ -21,7 +21,7 @@ export function runClaude(token, send, onMessage, timeoutMs, extra = []) {
   return new Promise((resolve) => {
     let proc;
     try {
-      proc = spawnClaude(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', ...extra], { cwd, env: { ...accountEnv, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } });
+      proc = spawnClaude(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', ...extra], { cwd, env: { ...accountEnv, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }, startFor: 'account check' });
     } catch {
       resolve(null);
       return;

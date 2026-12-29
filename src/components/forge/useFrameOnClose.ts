@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { requestPlayerTurnToSee } from '@/lib/player-avatar-runtime'
 import { useInputManager } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
+import { shownWorldOf } from '@/lib/realtime/call-visit'
 
 type Point = [number, number, number]
 
@@ -23,7 +24,7 @@ export function useFrameOnClose(isOpen: boolean, source: 'craft' | 'words') {
         return
       }
       pending.current = null
-      if (input._uiLayerStack.length || placement.world !== useOasisStore.getState().activeWorldId) return
+      if (input._uiLayerStack.length || placement.world !== shownWorldOf(useOasisStore.getState())) return
       requestPlayerTurnToSee(placement.target, 520, source)
     }
     let frame = requestAnimationFrame(aim)
@@ -34,6 +35,6 @@ export function useFrameOnClose(isOpen: boolean, source: 'craft' | 'words') {
   }, [isOpen, source])
 
   return useCallback((target: Point | null) => {
-    pending.current = target ? { world: useOasisStore.getState().activeWorldId, target } : null
+    pending.current = target ? { world: shownWorldOf(useOasisStore.getState()), target } : null
   }, [])
 }

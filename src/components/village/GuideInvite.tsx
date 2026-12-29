@@ -7,7 +7,7 @@
 import { useState } from 'react'
 import { KitButton } from '@/components/ui-kit'
 import { GUIDE_INVITE_LINE } from '../../lib/village/guide'
-import { summonGuide } from './summon-guide'
+import { summonGuideOrShowHow } from './summon-guide'
 import { openVillagePicker } from './village-actions'
 
 export function GuideInvite() {
@@ -16,9 +16,7 @@ export function GuideInvite() {
   const start = () => {
     setBusy(true)
     setError('')
-    summonGuide()
-      .catch(problem => setError(`The guide could not start: ${problem instanceof Error ? problem.message : String(problem)}`))
-      .finally(() => setBusy(false))
+    void summonGuideOrShowHow(setError).finally(() => setBusy(false))
   }
   return (
     <div className="px-2 py-2 text-[11.5px] leading-snug" data-guide-invite>
@@ -28,7 +26,7 @@ export function GuideInvite() {
       <div className="mt-1.5 opacity-70">{GUIDE_INVITE_LINE}</div>
       {error && <div role="alert" className="mt-1.5 text-amber-200">{error}</div>}
       <button type="button" onClick={() => openVillagePicker(true)} className="mt-2 text-left opacity-55 underline decoration-dotted underline-offset-2 hover:opacity-90">
-        Or summon one of your own agents (Claude Code or Codex)
+        Or set up your AI and summon an agent of your own
       </button>
     </div>
   )

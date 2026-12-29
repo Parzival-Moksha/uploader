@@ -52,6 +52,11 @@ export function threadLogStep(event, seeded) {
   // the only word of it, and the log keeps it as the 'user' row a Claude transcript gives (Gina, 9 Dec 11:41: his
   // 10:24 voice message and every message to her since 06:00 were gone after each engine restart).
   if (e.kind === 'user.sent' && !e.history) return { drop: false, event: e, write: true, line: sentAsUserRow(e), seeded: true };
+  // A message dropped before it was read (cancelQueued): kept in the log so hand-over briefs and history after a
+  // restart know it was dropped and never hand it to another runtime (Hacker 2134).
+  if (e.kind === 'user.consumed' && !e.history && e.dropped && e.dropped !== 'expired' && e.uuid) {
+    return { drop: false, event: e, write: true, line: { kind: 'user.consumed', uuid: e.uuid, dropped: e.dropped, ...(Array.isArray(e.job) ? { job: e.job } : {}), ts: e.ts }, seeded: true };
+  }
   if (e.history && THREAD_KINDS.has(e.kind)) {
     if (seeded) return { drop: true };
     e = replayedEvent(e);

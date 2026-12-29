@@ -25,13 +25,15 @@ export async function PATCH(request: Request, context: RouteContext) {
       return NextResponse.json({ error: 'oasis_session cookie required' }, { status: 401 })
     }
     const { id } = await context.params
-    const body = await request.json() as { visibility?: string }
+    const body = await request.json() as { visibility?: string; shown?: unknown; shownRevision?: unknown }
     if (!body.visibility) {
       return NextResponse.json({ error: 'visibility required' }, { status: 400 })
     }
 
-    await setWorldVisibility(id, userId, body.visibility)
-    return NextResponse.json({ ok: true, visibility: body.visibility })
+    const changed = await setWorldVisibility(id, userId, body.visibility,
+      typeof body.shown === 'string' ? body.shown : undefined,
+      typeof body.shownRevision === 'string' ? body.shownRevision : undefined)
+    return NextResponse.json({ ok: true, ...changed })
   } catch (err) {
     return errorResponse(err)
   }

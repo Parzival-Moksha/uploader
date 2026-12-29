@@ -53,10 +53,6 @@ export function worldToTerrainCoord(value: number): number {
 }
 
 export function sampleTerrainHeightAt(heights: number[], worldX: number, worldZ: number): number {
-  return sampleTerrainSurfaceAt(heights, worldX, worldZ).height
-}
-
-export function sampleTerrainSurfaceAt(heights: number[], worldX: number, worldZ: number): TerrainSurfaceSample {
   const gx = worldToTerrainCoord(worldX)
   const gz = worldToTerrainCoord(worldZ)
   const x0 = Math.floor(gx)
@@ -67,13 +63,21 @@ export function sampleTerrainSurfaceAt(heights: number[], worldX: number, worldZ
   const tz = gz - z0
 
   const h00 = getTerrainGridHeight(heights, x0, z0)
-  const h10 = getTerrainGridHeight(heights, x1, z0)
-  const h01 = getTerrainGridHeight(heights, x0, z1)
   const h11 = getTerrainGridHeight(heights, x1, z1)
-  const height = lerp(lerp(h00, h10, tx), lerp(h01, h11, tx), tz)
+  // GroundPlane splits each quad along (0,0) to (1,1). Use the same triangle
+  // for feet and camera, especially on the steep side of a narrow brush stroke.
+  if (tx >= tz) {
+    const h10 = getTerrainGridHeight(heights, x1, z0)
+    return h00 + (h10 - h00) * tx + (h11 - h10) * tz
+  }
+  const h01 = getTerrainGridHeight(heights, x0, z1)
+  return h00 + (h11 - h01) * tx + (h01 - h00) * tz
+}
 
-  const ix = Math.round(gx)
-  const iz = Math.round(gz)
+export function sampleTerrainSurfaceAt(heights: number[], worldX: number, worldZ: number): TerrainSurfaceSample {
+  const height = sampleTerrainHeightAt(heights, worldX, worldZ)
+  const ix = Math.round(worldToTerrainCoord(worldX))
+  const iz = Math.round(worldToTerrainCoord(worldZ))
   const hLeft = getTerrainGridHeight(heights, ix - 1, iz)
   const hRight = getTerrainGridHeight(heights, ix + 1, iz)
   const hBack = getTerrainGridHeight(heights, ix, iz - 1)
@@ -138,8 +142,4 @@ function getTerrainGridHeight(heights: number[], ix: number, iz: number): number
   return Number.isFinite(value)
     ? clamp(value, TERRAIN_MIN_HEIGHT, TERRAIN_MAX_HEIGHT)
     : 0
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t
 }

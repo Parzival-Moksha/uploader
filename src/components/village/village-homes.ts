@@ -192,12 +192,16 @@ async function post(body: Record<string, unknown>): Promise<HomesFile | null> {
 }
 
 /** The owner's choice: this agent lives here now (`at`, facing `yaw`). Shown at once, saved on the server. */
-export async function setVillageHome(world: string, key: string, at: { x: number; z: number; yaw: number; y?: number }): Promise<void> {
+export async function setVillageHome(world: string, key: string, at: Pick<VillageHome, 'x' | 'z' | 'yaw' | 'y' | 'greeting'>): Promise<void> {
   // An explicit home save supersedes any temporary "Call here" spot in this world so the agent moves there immediately.
   clearTemporaryCallSpot(world, key)
   const y = typeof at.y === 'number' && Number.isFinite(at.y) ? at.y : undefined
-  changed(withHome(file, world, key, { x: at.x, z: at.z, ...(y !== undefined ? { y } : {}), yaw: at.yaw, by: 'owner', at: Date.now() }))
-  const saved = await post({ action: 'set', world, agent: key, home: { x: at.x, z: at.z, ...(y !== undefined ? { y } : {}), yaw: at.yaw, by: 'owner' } })
+  const home = {
+    x: at.x, z: at.z, ...(y !== undefined ? { y } : {}), yaw: at.yaw, by: 'owner' as const,
+    ...(at.greeting !== undefined ? { greeting: at.greeting } : {}),
+  }
+  changed(withHome(file, world, key, { ...home, at: Date.now() }))
+  const saved = await post({ action: 'set', world, agent: key, home })
   recordServerHomes(saved)
 }
 

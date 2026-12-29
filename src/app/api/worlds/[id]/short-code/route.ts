@@ -27,7 +27,7 @@ export async function POST(request: Request, context: RouteContext) {
     const { id } = await context.params
     const world = await prisma.world.findUnique({
       where: { id },
-      select: { id: true, userId: true, visibility: true, shortCode: true },
+      select: { id: true, userId: true, visibility: true, shortCode: true, createdAt: true },
     })
     if (!world) return NextResponse.json({ error: 'World not found' }, { status: 404 })
 
@@ -41,7 +41,8 @@ export async function POST(request: Request, context: RouteContext) {
       return NextResponse.json({ error: 'This session cannot change that world' }, { status: 403 })
     }
 
-    const shortCode = world.shortCode || await ensureWorldShortCode(id)
+    if (!shareable) return NextResponse.json({ error: 'A private world has no short link. Share it first.' }, { status: 409 })
+    const shortCode = world.shortCode || await ensureWorldShortCode(id, world.createdAt)
     if (!shortCode) {
       return NextResponse.json({ error: 'Could not allocate a world short code' }, { status: 500 })
     }

@@ -403,7 +403,7 @@ export function PowerpointMaker({ keepMs = 0 }: { keepMs?: number }) {
         </p>
         <p style={{ color: FAINT, fontSize: 13, lineHeight: 1.55, marginTop: 8 }}>
           Privacy: your PDF is drawn into pictures in your own browser and never sent. Only those slide pictures are kept on our server, as an unlisted world. {keepNote(keepMs)}{' '}
-          If you stop before the world is built, those pictures are not shown to anyone after 3 hours and are deleted by a cleanup that runs while the site is in use. Anyone with the link can see the slides, so leave out anything private. No accounts. The QR picture is drawn by api.qrserver.com, which sees your world link.
+          If you stop before the world is built, those pictures are not shown to anyone after 3 hours and are deleted by a cleanup that runs while the site is in use. Anyone with the link can see the slides, so leave out anything private. No accounts. The Oasis draws the QR code without sharing your link with a QR service.
         </p>
       </div>
     </main>

@@ -15,6 +15,8 @@
 // onto it) and gently after that, so you walk up it.
 
 import * as THREE from 'three'
+import type { RoomWalls } from './room-camera'
+import { TERRAIN_WORLD_SIZE } from './terrain-brush'
 
 /** The highest a top can be above the feet and still be stepped onto, metres. */
 export const STEP = 0.35
@@ -41,6 +43,7 @@ export interface Solid {
 
 /** Static grid and the small per-frame body list share the same collision query. */
 export interface ModelSurfaces {
+  cameraContact?(from: THREE.Vector3, to: THREE.Vector3, skip?: ReadonlySet<string>): number
   floor(x: number, z: number, limit: number, above?: boolean): number | null
   blocker(x: number, z: number, nx: number, nz: number, feetY: number, radius: number): [number, number] | null
   /** True when a stationary body at `(x, feetY, z)` hits an overhead surface below `HEAD` or overlaps a wall within `radius`. */
@@ -157,16 +160,18 @@ function compose(out: THREE.Matrix4, position: [number, number, number], rotatio
 }
 
 /** Every crafted primitive's solid, placed as WorldObjects draws it (the scene's transform override, then the piece's). */
-export function craftedSolids(scenes: readonly SceneLike[], transforms: Readonly<Record<string, TransformLike | undefined>>): Solid[] {
+export function craftedSolids(scenes: readonly SceneLike[], transforms: Readonly<Record<string, TransformLike | undefined>>, walls?: RoomWalls): Solid[] {
   const out: Solid[] = []
   for (const scene of scenes) {
     const t = transforms[scene.id]
     compose(_sm, t?.position || scene.position, t?.rotation, t?.scale)
     for (const o of scene.objects || []) {
-      if (!UNIT[o.type] || (typeof o.opacity === 'number' && o.opacity < 0.05)) continue
+      if (o.type !== 'flag' && (!UNIT[o.type] || (typeof o.opacity === 'number' && o.opacity < 0.05))) continue
       if (!Array.isArray(o.position) || !Array.isArray(o.scale)) continue
       compose(_pm, o.position, o.rotation, o.scale)
-      const s = solidFromMatrix(o.type, _wm.multiplyMatrices(_sm, _pm))
+      _wm.multiplyMatrices(_sm, _pm)
+      walls?.add(scene.id, o.type, _wm, o.opacity)
+      const s = solidFromMatrix(o.type, _wm)
       if (s) out.push(s)
     }
   }
@@ -185,6 +190,7 @@ export class SolidIndex {
     readonly groundless = false,
     readonly loading = false,
     readonly hasAuthoredFloors = false,
+    readonly walls?: RoomWalls,
   ) {
     this.solids = solids
     this.seen = new Uint32Array(solids.length)
@@ -285,16 +291,23 @@ export class WalkArrival {
   }
 }
 
-/** Shared by the player, XR and agents. With no base preset, the model
- * takes precedence over sculpted terrain. Exposed sculpture still carries
- * walkers. An ordinary step or a jump can never seek out a higher storey. */
+/** Shared by the player, XR and agents. With no base preset, zero is empty
+ * space, but a raised part of the rendered height map can cover a model floor. */
 export function walkSurfaceAt(index: SolidQuery, x: number, z: number, feetY: number, terrainY: number, landing = false): number {
   const support = floorAt(index, x, z, feetY)
   if (landing && index.loading && (support === null || support < feetY - STEP)) {
     return index.groundless ? feetY : Math.max(feetY, terrainY)
   }
   if (!index.groundless) return Math.max(terrainY, support ?? -Infinity)
-  if (support !== null) return support
+  if (support !== null) {
+    if (terrainY <= 0 || terrainY <= support || Math.max(Math.abs(x), Math.abs(z)) > TERRAIN_WORLD_SIZE / 2) return support
+    if (terrainY <= feetY + STEP) return terrainY
+    // The brush can rise under a stationary visitor by more than one step.
+    // Only lift from ground level, never through an intervening storey.
+    if (Math.abs(support) > STEP) return support
+    const above = floorAt(index, x, z, terrainY - STEP)
+    return above !== null && above > support + STEP ? support : terrainY
+  }
   if (landing && index.surfaces && !index.loading) {
     let above = index.surfaces.floor(x, z, feetY, true)
     // Recover a below-grade start (the lowered Moon), or feet embedded

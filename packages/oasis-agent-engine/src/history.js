@@ -17,6 +17,13 @@ function readAt(fd, start, length) {
 }
 
 /**
+ * A line's text after its last zero byte: a PC that lost its power leaves a hole of them at the end of a file, also in
+ * the middle of a line, and what is written next stands right behind it (26 Dec 2026: 7,330 zeros, and the message after
+ * them could not be read). JSON itself never holds a raw zero byte.
+ */
+const lineText = (bytes) => bytes.subarray(bytes.lastIndexOf(0) + 1).toString('utf8');
+
+/**
  * Complete lines that start in [from, before), newest last. `from` is moved forward to the first line start at or after
  * it (a line cut by the window belongs to the previous piece). A last line without its newline (still being written)
  * is left out. Returns `{lines: [{at, text}], from}` where `from` is where the first returned line starts.
@@ -37,7 +44,7 @@ export function linesInRange(fd, from, before) {
   while (i < buf.length) {
     const nl = buf.indexOf(NL, i);
     if (nl === -1) break; // unterminated tail
-    if (nl > i) lines.push({ at: start + i, text: buf.subarray(i, nl).toString('utf8') });
+    if (nl > i) lines.push({ at: start + i, text: lineText(buf.subarray(i, nl)) });
     i = nl + 1;
   }
   return { lines, from: lines.length ? lines[0].at : first };
@@ -86,7 +93,7 @@ function lineAt(fd, at) {
     parts.push(buf);
     pos += buf.length;
   }
-  return Buffer.concat(parts).toString('utf8');
+  return lineText(Buffer.concat(parts));
 }
 
 /**

@@ -62,24 +62,17 @@ const INSTALL: Record<GuideId, { windows: string; unix: string; after: string; a
     after: 'paste this line, and sign in when Claude starts.',
   },
   // github.com/openai/codex, "Installing and running Codex CLI". No Node.js needed. It asks "Start Codex now?" at its end.
-  // For 0.9.2 only (Anorakdev, 26 Dec): 0.9.1's engine looks for codex on the PATH it was started with, and OpenAI's
-  // installer uses a folder of its own. On Windows npm's line is kept, as 0.9.1 had it: npm's folder is normally on the
-  // PATH wherever the Oasis's Node.js is. codex.cmd, because PowerShell refuses codex.ps1. On a Mac or Linux npm often
-  // needs administrator rights, so there OpenAI's line stays, and since opening the Oasis again leaves a running engine
-  // alone (oasis.mjs: "already running"), the computer is restarted.
   codex: {
-    windows: 'npm.cmd install -g @openai/codex; codex.cmd login',
+    windows: 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
     unix: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh',
-    after: 'paste this line, answer y to start Codex, and sign in. Then restart the computer and open the Oasis again.',
-    afterOnWindows: 'paste this line, and sign in on the page it opens.',
+    after: 'paste this line, answer y to start Codex, and sign in.',
   },
-  // The older of xAI's two installers, on purpose (Anorakdev, 26 Dec): it brings Grok 1.0.x, the build tried with this
-  // release's engine, which keeps "Ask first" there on fresh settings (Harness Parity, 26 Dec, with a stand-in model).
-  // Hustler ran these lines on GitHub's clean Windows, Mac and Linux, and each found grok in a new window (25 Dec).
-  // Signing in was not tried. The newer installer comes with the next full release.
+  // docs.x.ai/build/overview: the unified build (Grok 2.x). Harness Parity ran 2.0.25 with our engine (a command and a file
+  // write both wait for the card under Ask first); Hustler ran these lines on GitHub's clean Windows, Mac and Linux, and
+  // each found grok in a new window (25 Dec). Signing in was not tried.
   grok: {
-    windows: 'irm https://x.ai/cli/install.ps1 | iex',
-    unix: 'curl -fsSL https://x.ai/cli/install.sh | bash',
+    windows: 'irm https://x.ai/cli/unified/install.ps1 | iex',
+    unix: 'curl -fsSL https://x.ai/cli/unified/install.sh | bash',
     after: 'paste this line, then type grok in a new window and sign in.',
   },
   // antigravity.google/download, "Antigravity CLI". On a Mac its installer leaves zsh's PATH alone and says so at its end

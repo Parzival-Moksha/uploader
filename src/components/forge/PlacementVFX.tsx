@@ -17,6 +17,7 @@
 //
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { DRAWN_AT_ONCE } from '@/lib/forge/scene-warmup-parts'
 import { useRef } from 'react'
 import type { ActivePlacementVfx } from '../../store/oasisStore'
 import { useOasisStore } from '../../store/oasisStore'
@@ -80,7 +81,7 @@ export function PlacementVFXRenderer() {
   const removePlacementVfx = useOasisStore(s => s.removePlacementVfx)
 
   return (
-    <group userData={{ noPlacementSurface: true }}>
+    <group userData={{ noPlacementSurface: true, ...DRAWN_AT_ONCE }}>
       {activePlacementVfx.map(vfx => (
         <PlacementVFX key={vfx.id} vfx={vfx} onComplete={removePlacementVfx} />
       ))}

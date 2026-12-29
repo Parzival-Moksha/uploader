@@ -30,6 +30,7 @@ export const DOCS_NAV: DocsGroup[] = [
       { slug: 'user-guide/agents', title: 'Agents' },
       { slug: 'user-guide/building', title: 'Building' },
       { slug: 'user-guide/voice', title: 'Voice' },
+      { slug: 'user-guide/browser', title: 'A browser for your agents' },
     ],
   },
   {

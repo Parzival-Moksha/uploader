@@ -1,52 +1,66 @@
-// The modes an agent can have on the runtime it moves to, in plain words (the owner's menu, 9 Dec 20:46: 21 Claude agents
-// are in auto, plan or dontAsk, which Antigravity, Grok and Codex have no equivalent of, so the engine refused every move
-// with "mode has no equivalent"). The engine never picks a mode for him: when the agent's mode does not carry over, the
-// Runtime menu offers these and he clicks one. Must agree with the engine's runtimeModeFor (hermes.js); the test
-// runtime-modes.test.ts runs both over every pair.
+// What the Runtime menu offers for a move, in plain words. The engine works it out with the same function that makes the
+// move (move-mode.js decideMove, asked with the moveOffers command), so the menu says before the press what will be true
+// there: "Grok: asks nothing there". Another way of working is its own line in the same menu, so nothing pops up. Every
+// pick carries what its line said (promised): a move that would land otherwise by then is not made.
 
 export type MoveModeChoice = { mode: string; words: string }
+/** One app, as the engine answers it for this agent now. refused: no move without a pick (pick: one can be made). */
+export type MoveOffer = { mode?: string | null; lands?: string; words?: string; refused?: string; pick?: boolean; choices: Array<{ mode: string; lands: string; words: string }> }
+export type MoveOffers = { strict: boolean; offers: Record<string, MoveOffer> }
+export type MenuLine = { value: string; runtime: string; mode?: string; lands?: string; words?: string; label: string; disabled?: boolean }
 
-const ASKS: MoveModeChoice = { mode: 'default', words: 'Asks before every write' }
-const NOTHING: MoveModeChoice = { mode: 'bypassPermissions', words: 'Asks nothing' }
-
-/** Per runtime: the modes a moved agent can start in. The mode names are the ones the engine's move takes. */
+/** Per app: the modes a moved agent can start in, for a pick he saved and for an engine that cannot say what a move does. */
 export const MOVE_MODE_CHOICES: Record<string, readonly MoveModeChoice[]> = {
-  // Antigravity shows 'asks nothing' first: his answer of 10 Dec 00:08 ("give anti-gravity agents full liberty"); the pick stays his click.
-  gemini: [NOTHING, ASKS],
-  grok: [ASKS, { mode: 'accept_edits', words: 'Writes freely, asks before commands' }, { mode: 'auto', words: "Auto: asks nothing (Grok starts with --always-approve, like Don't ask)" }, { mode: 'dont_ask', words: "Don't ask: asks nothing" }],
+  gemini: [{ mode: 'default', words: 'asks first there' }, { mode: 'bypassPermissions', words: 'asks nothing there' }],
+  grok: [{ mode: 'default', words: 'asks first there' }, { mode: 'dont_ask', words: 'asks nothing there' }],
   codex: [
-    { mode: 'read-only', words: 'Reads only, changes nothing' },
-    { mode: 'agent', words: 'Asks only for what looks unsafe' },
-    { mode: 'agent-full-access', words: 'Asks nothing' },
+    { mode: 'read-only', words: 'asks first there' },
+    { mode: 'agent', words: 'asks there only for what looks unsafe' },
+    { mode: 'agent-full-access', words: 'asks nothing there' },
   ],
   hermes: [
-    ASKS,
-    { mode: 'accept_edits', words: 'Writes freely, asks before commands' },
-    { mode: 'dont_ask', words: 'Asks nothing' },
+    { mode: 'default', words: 'asks first there' },
+    { mode: 'accept_edits', words: 'writes freely there, asks before commands' },
+    { mode: 'dont_ask', words: 'asks nothing there' },
   ],
-  pi: [ASKS],
-  // OpenCode launched plain does not ask (its own opencode.json decides, and by default edits and commands just run):
-  // only "asks nothing" is offered, so no menu promises an asking that does not happen.
-  opencode: [NOTHING],
+  pi: [{ mode: 'bypassPermissions', words: 'asks nothing there' }],
+  opencode: [{ mode: 'bypassPermissions', words: "asks there only if OpenCode's own settings say so" }],
 }
 
-/** The engine's own rule for "this mode carries over to that runtime", mirrored. An agent with no mode carries over. */
-export function modeCarriesOver(runtime: string, mode: string | null | undefined): boolean {
-  if (!mode || runtime === 'claude') return true
-  const own = MOVE_MODE_CHOICES[runtime]?.some(c => c.mode === mode)
-  if (own) return true
-  if (runtime === 'codex') return ['default', 'acceptEdits', 'plan', 'bypassPermissions'].includes(mode)
-  if (runtime === 'grok') return ['default', 'acceptEdits', 'bypassPermissions', 'auto', 'dontAsk'].includes(mode)
-  if (runtime === 'gemini') return ['default', 'acceptEdits', 'bypassPermissions'].includes(mode)
-  if (runtime === 'opencode') return ['bypassPermissions', 'dontAsk', 'dont_ask'].includes(mode)
-  if (runtime === 'hermes') return ['manual', 'acceptEdits', 'dontAsk'].includes(mode)
-  return false
-}
-
-/** The choices to show for a move: none when the agent's mode carries over or the runtime has nothing to choose. */
-export function modePickFor(runtime: string, mode: string | null | undefined): readonly MoveModeChoice[] {
-  if (modeCarriesOver(runtime, mode)) return []
-  return MOVE_MODE_CHOICES[runtime] || []
+/**
+ * The lines of the menu. offers: the engine's answer; null while it is on its way; 'unknown' when this engine cannot say
+ * (it is older than the page): then only a mode he picks is sent, and nothing claims to ask on its own word.
+ * saved(app): his "use my pick for every move" there: its line stands first, marked; pressing it is still the pick. With
+ * Strict permissions on, a saved "asks nothing" does not stand first.
+ */
+export function moveMenu(offers: MoveOffers | null | 'unknown', apps: ReadonlyArray<readonly [string, string]>, current: string, saved: (app: string) => string | null = () => null): MenuLine[] {
+  const lines: MenuLine[] = []
+  for (const [runtime, label] of apps) {
+    if (runtime === current) { lines.push({ value: runtime, runtime, label }); continue }
+    if (offers === null) { lines.push({ value: runtime, runtime, label, disabled: true }); continue }
+    if (runtime === 'pi') { // its own form asks for the address first
+      const o = offers === 'unknown' ? null : offers.offers.pi
+      lines.push({ value: 'pi', runtime, label: `${label}: asks nothing there`, disabled: Boolean(o?.refused && !o.pick) })
+      continue
+    }
+    const o = offers === 'unknown' ? null : offers.offers[runtime]
+    if (!o) {
+      const picks = MOVE_MODE_CHOICES[runtime]
+      if (picks) for (const c of picks) lines.push({ value: `${runtime}:${c.mode}`, runtime, mode: c.mode, words: c.words, label: `${label}: ${c.mode === 'bypassPermissions' || /asks nothing/.test(c.words) ? c.words : `${c.words}, if it takes that`}` })
+      else lines.push({ value: runtime, runtime, label: `${label}: the engine cannot say what it asks there` })
+      continue
+    }
+    if (o.refused && !o.pick) { lines.push({ value: runtime, runtime, label: `${label}: not possible`, disabled: true }); continue }
+    const own: MenuLine[] = o.refused ? [] : [{ value: runtime, runtime, lands: o.lands, words: o.words, label: `${label}: ${o.words}` }]
+    for (const c of o.choices) own.push({ value: `${runtime}:${c.mode}`, runtime, mode: c.mode, lands: c.lands, words: c.words, label: `${label}: ${c.words}` })
+    const kept = saved(runtime)
+    // His saved mode has its own line, or it is what the plain move does already.
+    const words = kept ? MOVE_MODE_CHOICES[runtime]?.find(c => c.mode === kept)?.words : null
+    const at = kept ? own.findIndex(l => l.mode === kept || (!l.mode && l.words === words)) : -1
+    if (at >= 0 && !(offers !== 'unknown' && offers.strict && own[at].lands === 'nothing')) own.unshift({ ...own[at], label: `${own.splice(at, 1)[0].label} (your pick)` })
+    lines.push(...own)
+  }
+  return lines
 }
 
 const KEY = 'oasis.move-mode.'
@@ -57,7 +71,8 @@ export function savedMoveMode(runtime: string, storage?: Pick<Storage, 'getItem'
     // The storage is acquired inside the try: a browser that blocks it throws on the getter itself (SecurityError).
     const store = storage !== undefined ? storage : (typeof window === 'undefined' ? null : window.localStorage)
     const v = store?.getItem(KEY + runtime)
-    return v && MOVE_MODE_CHOICES[runtime]?.some(c => c.mode === v) ? v : null
+    const mode = runtime === 'grok' && v === 'auto' ? 'dont_ask' : v // two names for the same start, until 25 Dec
+    return mode && MOVE_MODE_CHOICES[runtime]?.some(c => c.mode === mode) ? mode : null
   } catch { return null }
 }
 export function saveMoveMode(runtime: string, mode: string | null, storage?: Pick<Storage, 'setItem' | 'removeItem'> | null): void {
@@ -67,6 +82,10 @@ export function saveMoveMode(runtime: string, mode: string | null, storage?: Pic
   } catch { /* private mode or blocked storage: not kept */ }
 }
 
-/** His "use my pick for every move to X" box belongs to the runtime it was ticked for: a pick for another runtime never saves. */
-export const rememberApplies = (ticketFor: string | null, target: string): boolean => ticketFor === target
 export const moveModeWords = (runtime: string, mode: string): string => MOVE_MODE_CHOICES[runtime]?.find(c => c.mode === mode)?.words || mode
+/** The mode to keep for a line he picked: its own, or the app's mode that does what the plain move does. */
+export const savableMode = (line: Pick<MenuLine, 'runtime' | 'mode' | 'words'>): string | null => line.mode || MOVE_MODE_CHOICES[line.runtime]?.find(c => c.words === line.words)?.mode || null
+/** What he is told when "keep the way I pick" was ticked for a line that has no mode to keep. earlier: his saved pick there. */
+export const keptNothing = (app: string, earlier: string | null): string => `This way of moving to ${app} cannot be kept for every move. ${earlier ? `Your saved pick stays: ${earlier}.` : 'Nothing was saved.'}`
+/** The words for a line about the app itself: "set to: asks first". */
+export const withoutThere = (words: string): string => words.replace(' there', '')

@@ -23,6 +23,8 @@ export interface DirListing {
   hidden: number
   truncated: boolean
   error?: string
+  /** The error is that nothing is there yet: a folder that can be made. */
+  missing?: boolean
 }
 
 const MAX_ENTRIES = 1500
@@ -63,7 +65,7 @@ export async function listDirectory(dir: string, options: { showHidden?: boolean
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     const message = code === 'ENOENT' ? 'That folder does not exist.' : code === 'EACCES' || code === 'EPERM' ? 'No permission to open that folder.' : code === 'ENOTDIR' ? 'That is a file, not a folder.' : 'Could not open that folder.'
-    return { path: resolved, parent: parentOf(resolved), entries: [], hidden: 0, truncated: false, error: message }
+    return { path: resolved, parent: parentOf(resolved), entries: [], hidden: 0, truncated: false, error: message, ...(code === 'ENOENT' ? { missing: true } : {}) }
   }
   let hidden = 0
   const folders = names.filter(entry => {

@@ -16,13 +16,24 @@ export function KeyLogoView({ name, logo, failed, onError, imgRef }: { name: str
   return <img ref={imgRef} data-workshop-logo src={logo} alt="" width={36} height={36} onError={onError} className={`h-9 w-9 shrink-0 rounded object-contain ${logo.endsWith('.svg') ? 'bg-white p-1' : 'bg-black/20'}`} />
 }
 
-/** Use the demo's open-license icons; a service without one shows initials. */
+/** Use the demo's open-license icons; "A domain" draws its own globe sign; a service without one shows initials. */
 function KeyLogo({ id, name }: { id: string; name: string }) {
   const logo = `/ui/keys-open/${id}.svg`
   const [failed, setFailed] = useState(false)
   const img = useRef<HTMLImageElement>(null)
   // A picture that failed before the page woke up has already fired its error: read it from the element.
   useEffect(() => { const el = img.current; if (el && el.complete && el.naturalWidth === 0) setFailed(true) }, [logo])
+  if (id === 'registrar') {
+    return (
+      <span data-workshop-logo="domain" className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-black/30">
+        <svg aria-hidden width={22} height={22} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9.5" />
+          <ellipse cx="12" cy="12" rx="4.2" ry="9.5" />
+          <path d="M2.8 12h18.4M4.3 7.5h15.4M4.3 16.5h15.4" />
+        </svg>
+      </span>
+    )
+  }
   return <KeyLogoView name={name} logo={logo} failed={failed} onError={() => setFailed(true)} imgRef={img} />
 }
 

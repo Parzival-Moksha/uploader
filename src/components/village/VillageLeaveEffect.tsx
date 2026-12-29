@@ -15,18 +15,28 @@ import { useFrameWhen } from '../../lib/use-frame-when'
 import { crtAt, leaveEffectMs, poofAt, spinAt } from '../../lib/village/village-looks'
 import { arriveLook } from '../../lib/village/summon-circle-look'
 import { createBodyFade } from '../../lib/village/body-fade'
-import { useVillageArriving } from './summon-cast'
+import { useVillageArriving, useVillageUnseen, villageArrivalSeconds, villageBodyFailed, villageBodyOnShow } from './summon-cast'
 import { useVillageLeaving } from './village-leave'
 
 /** About the middle of a body: where the CRT squeezes to and the smoke starts. */
 const MIDDLE = 0.9
 const PUFFS = 8
 
+/** Is something of this kind on show under here? `oasisShown`: the body itself (VRMCatalogRenderer marks it as it first
+ *  shows it). `oasisBodyFailed`: the stand-in left for one that would not load. */
+function onShow(root: THREE.Object3D, mark: 'oasisShown' | 'oasisBodyFailed'): boolean {
+  let found = false
+  root.traverseVisible(object => { found ||= object.userData[mark] === true })
+  return found
+}
+
 export function VillageLeaveEffect({ agentId, children }: { agentId: string; children: ReactNode }) {
   const leaving = useVillageLeaving(agentId)
   // A summoned agent steps out of nothing inside its circle (summon-cast.ts): the same copies of its materials, opacity from 0.
   const arrivingAt = useVillageArriving(agentId)
   const playing = Boolean(leaving) || arrivingAt !== null
+  // Summoned and its show not begun yet: not drawn, so it never stands there whole first.
+  const unseen = useVillageUnseen(agentId)
   const group = useRef<THREE.Group>(null)
   const line = useRef<THREE.Mesh>(null)
   const smoke = useRef<THREE.Group>(null)
@@ -47,7 +57,7 @@ export function VillageLeaveEffect({ agentId, children }: { agentId: string; chi
     turn.current = 0
     body.getWorldPosition(start.current)
     // Before the first frame: a body that is only arriving starts clear, never one frame of whole.
-    const first = !leaving && arrivingAt !== null ? arriveLook((performance.now() - arrivingAt) / 1000) : null
+    const first = !leaving && arrivingAt !== null ? arriveLook(villageArrivalSeconds(agentId)) : null
     if (first) fade.setOpacity(first.opacity)
     fade.adopt(body)
     if (first) body.position.y = first.rise
@@ -60,7 +70,7 @@ export function VillageLeaveEffect({ agentId, children }: { agentId: string; chi
       if (line.current) line.current.visible = false
       if (smoke.current) smoke.current.visible = false
     }
-  }, [leaving, arrivingAt, fade])
+  }, [leaving, arrivingAt, fade, agentId])
 
   const setOpacity = fade.setOpacity
 
@@ -70,7 +80,10 @@ export function VillageLeaveEffect({ agentId, children }: { agentId: string; chi
     fade.adopt(body)
     if (!leaving) {
       if (arrivingAt === null) return
-      const look = arriveLook((performance.now() - arrivingAt) / 1000)
+      // The fade waits for the body: one that loads late would otherwise stand there whole at once (28 Dec).
+      if (onShow(body, 'oasisShown')) villageBodyOnShow(agentId)
+      else if (onShow(body, 'oasisBodyFailed')) villageBodyFailed(agentId)
+      const look = arriveLook(villageArrivalSeconds(agentId))
       setOpacity(look.opacity)
       body.position.y = look.rise
       return
@@ -120,7 +133,7 @@ export function VillageLeaveEffect({ agentId, children }: { agentId: string; chi
 
   return (
     <>
-      <group ref={group}>{children}</group>
+      <group ref={group} visible={!unseen}>{children}</group>
       {/* The CRT's bright line, and the poof's smoke: only while they play. */}
       <mesh ref={line} position={[0, MIDDLE, 0]} visible={false} userData={{ leaveFx: true }} raycast={() => {}}>
         <boxGeometry args={[1, 0.025, 0.025]} />

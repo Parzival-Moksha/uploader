@@ -9,12 +9,13 @@
 // finished one stays for a minute, then goes.
 // Click one (or press E next to it) for its work in the parent's panel.
 
-import { Component, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useLoader, type ThreeEvent } from '@react-three/fiber'
 import { Html } from '@react-three/drei'
 import * as THREE from 'three'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { BodyLoadBoundary, villageBodyFile } from './BodyLoadBoundary'
 import { VRMLoaderPlugin } from '@pixiv/three-vrm'
 import { useOasisStore } from '../../store/oasisStore'
 import { useInputManager } from '../../lib/input-manager'
@@ -89,7 +90,7 @@ function hashPhase(value: string): number {
 /** The parent's body, cloned once its own renderer has loaded, turned and dressed it (its effects run first). */
 function MiniBody({ avatarUrl }: { avatarUrl: string }) {
   // Same cache entry as VillageStation's VRMCatalogRenderer (path `${url}#village`, which adds `#vrm`).
-  const gltf = useLoader(GLTFLoader, `${avatarUrl}#village#vrm`, loader => {
+  const gltf = useLoader(GLTFLoader, villageBodyFile(avatarUrl), loader => {
     loader.register(parser => new VRMLoaderPlugin(parser))
   })
   const [clone, setClone] = useState<THREE.Object3D | null>(null)
@@ -146,16 +147,6 @@ function MiniPlaceholder({ color }: { color: string }) {
   )
 }
 
-class MiniBoundary extends Component<{ color: string; children: ReactNode }, { failed: boolean }> {
-  state = { failed: false }
-  static getDerivedStateFromError() {
-    return { failed: true }
-  }
-  render() {
-    return this.state.failed ? <MiniPlaceholder color={this.props.color} /> : this.props.children
-  }
-}
-
 function MiniLabel({ info, near }: { info: MiniInfo; near: boolean }) {
   const color = SUBAGENT_LOOK_COLOR[info.look]
   return (
@@ -203,11 +194,11 @@ function Mini({ agentId, info, position, avatarUrl, labelVisible, near, overlayZ
     <group position={position}>
       <group>
         <group scale={MINI_SCALE}>
-          <MiniBoundary key={avatarUrl} color={color}>
+          <BodyLoadBoundary key={avatarUrl} avatarUrl={avatarUrl} fallback={<MiniPlaceholder color={color} />}>
             <Suspense fallback={<MiniPlaceholder color={color} />}>
               <MiniBody avatarUrl={avatarUrl} />
             </Suspense>
-          </MiniBoundary>
+          </BodyLoadBoundary>
         </group>
       </group>
       {/* status ring on the ground: green working, blue done, red failed */}

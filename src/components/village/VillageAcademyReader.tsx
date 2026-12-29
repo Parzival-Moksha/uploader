@@ -6,21 +6,25 @@
 // reads the selected agent's conversation and checks its work. A failed request never claims or verifies a skill.
 // It also keeps the academy's data fresh and tells the tree which trainee you last picked.
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { useInputManager, useUILayer } from '../../lib/input-manager'
+import { createLazyPanel } from '../forge/lazy-panels'
 import { requestProfCheck } from '../../lib/village/academy-prof-client'
+import { isLocalAcademyPlay, isLocalGame } from '../../lib/village/local-academy-play-ids'
 import {
   ACADEMY_KEY_COLOR,
   academyKeyAction,
   academyLaneColor,
   nodeLook,
   type AcademyContent,
+  type AcademyNeeds,
   type AcademyNodeLook,
   type AcademySkill,
   type AcademyTraineeView,
 } from '../../lib/village/village-academy'
+import type { KeyState } from '../../lib/village/keychain'
 import { showNotice } from '../forge/GlobalNotice'
 import { addVillageProximityRival, getNearbyVillageMini, getSessionPanelGeometry, isTypingTarget, subscribeNearbyVillageMini } from './village-actions'
 import {
@@ -49,8 +53,62 @@ import { getKeychainState, openKeychain, refreshKeychainIfOlder, subscribeKeycha
 import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS } from './village-status'
 import { AcademyTraineeSelect } from './AcademyGuide'
 
+const LocalAcademyPlaySheet = createLazyPanel(
+  () => import('./LocalAcademyPlaySheet').then(mod => mod.LocalAcademyPlaySheet),
+  { label: 'Academy game' },
+)
+
 const LOOK_WORD: Record<AcademyNodeLook, string> = { locked: 'locked', available: 'ready', claimed: 'claimed', verified: 'verified' }
 const KIND_WORD = { subscription: 'subscription', api: 'API key', account: 'account', hardware: 'hardware' } as const
+
+/** Until played lessons mount locally (Branch 2), Agent 101 must not promise cards or a quiz that aren't here. */
+export function localSkillCopy(skill: Pick<AcademySkill, 'id' | 'what' | 'proof'>): { what: string; proof: string } {
+  if (skill.id === 'agent101' && /four short cards|mini quiz/i.test(`${skill.what} ${skill.proof}`)) {
+    return {
+      what: 'Learn the four parts of an AI agent — its spirit, body, keychain and home — by talking them through with your agent.',
+      proof: 'Ask your agent the prompt below and answer its four check questions.',
+    }
+  }
+  return { what: skill.what, proof: skill.proof }
+}
+
+/** Avoid showing a stale "Needs a key" banner when this skill's own key list already has a key you hold. */
+export function resolveSheetMachineNeeds(
+  skill: Pick<AcademySkill, 'keys'>,
+  machine: AcademyNeeds | null,
+  held: ReadonlyMap<string, KeyState>,
+  keys: ReadonlyArray<{ id: string; name: string }>,
+  fromMap: boolean,
+): AcademyNeeds | null {
+  if (!machine || machine.met) return null
+  if (machine.missing?.startsWith('Needs a key:')) {
+    if (skill.keys.length > 0 && skill.keys.some(id => held.get(id) === 'have')) return null
+    const names = keys.map(key => key.name)
+    return {
+      ...machine,
+      missing: names.length ? `Needs a key: ${names.length > 1 ? `any one of ${names.join(', ')}` : names[0]}.` : machine.missing,
+      setup: fromMap ? 'Add it in the Keys tab above.' : machine.setup,
+    }
+  }
+  return machine
+}
+
+/** Clear footer wording for a skill sheet: locked skills explain what to finish first. */
+export function sheetFooterHint(
+  look: AcademyNodeLook,
+  trainee: Pick<AcademyTraineeView, 'name'> | null,
+  needs: ReadonlyArray<Pick<AcademySkill, 'name'>>,
+  xp: number,
+): string {
+  if (look === 'locked') {
+    const names = needs.map(item => item.name).join(' and ')
+    return `Locked: finish ${names || 'the earlier skill'} first.`
+  }
+  const base = trainee
+    ? `Press ready if ${trainee.name} can do it.`
+    : 'Pick your agent above first, then press ready when it can do it.'
+  return xp > 0 ? `${base} ${xp} XP.` : base
+}
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -158,16 +216,38 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
   const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [plainFor, setPlainFor] = useState<string | null>(null)
+  const { readerMap, agent } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
+  const canPlay = isLocalAcademyPlay(skill.id)
+  const playView = canPlay && plainFor !== skill.id
+  const isServerSkill = content.skills.some(item => item.id === skill.id)
+  const promptRef = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [promptCanScroll, setPromptCanScroll] = useState(false)
+  const [bodyCanScroll, setBodyCanScroll] = useState(false)
   // Which of its keys you hold (the keychain looks once per skill opened; the server reuses a look for 45 s).
   const keychainKeys = useSyncExternalStore(subscribeKeychain, () => getKeychainState().keys, () => getKeychainState().keys)
   const held = useMemo(() => new Map(keychainKeys.map(item => [item.id, item.state])), [keychainKeys])
-  useEffect(() => { void refreshKeychainIfOlder() }, [skill.id])
+  useEffect(() => { if (!playView) void refreshKeychainIfOlder() }, [skill.id, playView])
   useEffect(() => {
     const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
   useEffect(() => { setCopied(false) }, [skill.id])
+  useEffect(() => {
+    const checkScroll = () => {
+      const p = promptRef.current
+      if (p) setPromptCanScroll(p.scrollHeight - p.clientHeight > 6 && p.scrollTop + p.clientHeight < p.scrollHeight - 4)
+      const b = bodyRef.current
+      if (b) setBodyCanScroll(b.scrollHeight - b.clientHeight > 6 && b.scrollTop + b.clientHeight < b.scrollHeight - 4)
+    }
+    checkScroll()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(checkScroll) : null
+    if (observer && promptRef.current) observer.observe(promptRef.current)
+    if (observer && bodyRef.current) observer.observe(bodyRef.current)
+    return () => observer?.disconnect()
+  }, [skill.id, viewport.width, viewport.height])
 
   const color = academyLaneColor(skill.lane)
   const look = nodeLook(trainee, skill)
@@ -191,12 +271,19 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
 
   // Prof reads the conversation, then answers. Machine needs remain a separate capability check.
   // Does this machine have what the skill needs? (academy-store skillNeeds; the Studio's stations read the same.)
-  const machine = useSyncExternalStore(subscribeSkillNeeds, () => skillNeeds(skill.id), () => null)
+  const rawMachine = useSyncExternalStore(subscribeSkillNeeds, () => skillNeeds(skill.id), () => null)
+  const fromMap = useSyncExternalStore(subscribeAcademy, () => getAcademyState().readerMap, () => false)
+  const machine = useMemo(
+    () => resolveSheetMachineNeeds(skill, rawMachine, held, keys, fromMap),
+    [skill, rawMachine, held, keys, fromMap],
+  )
+  const copy = useMemo(() => localSkillCopy(skill), [skill])
+  const footerHint = useMemo(() => sheetFooterHint(look, trainee, needs, skill.xp), [look, trainee, needs, skill.xp])
   const [prof, setProf] = useState<ProfJobView | null>(null)
-  const profKey = trainee ? `${trainee.key}|${skill.id}` : ''
+  const profKey = trainee && !playView && isServerSkill ? `${trainee.key}|${skill.id}` : ''
   useEffect(() => {
     setProf(null)
-    if (!trainee) return
+    if (!trainee || playView || !isServerSkill) return
     let gone = false
     let timer: number | undefined
     let seenChecking = false
@@ -236,6 +323,25 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
   }
   const checking = prof?.state === 'checking'
 
+  if (playView && isLocalAcademyPlay(skill.id)) {
+    return (
+      <LocalAcademyPlaySheet
+        skillId={skill.id}
+        levels={content.levels}
+        agent={agent}
+        readerMap={readerMap}
+        side={geometry.side}
+        margin={geometry.margin}
+        zIndex={zIndex}
+        baseStyle={style}
+        onClose={closeAcademyReader}
+        onOpenSkill={(id, fromMap) => { setPlainFor(null); openAcademyReader(id, fromMap) }}
+        onShowPlain={() => setPlainFor(skill.id)}
+        onLazyError={() => setPlainFor(skill.id)}
+      />
+    )
+  }
+
   return (
     <div
       data-ui-panel="village-academy"
@@ -247,7 +353,14 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
           <div className="text-[10px] uppercase tracking-[0.26em]" style={{ color }}>Your quest · {skill.lane} · skill {skill.order}</div>
           <div className="break-words text-[24px] font-bold leading-tight tracking-wide" style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>{skill.name}</div>
         </div>
-        <button type="button" className={`${button} text-[12px]`} onClick={closeAcademyReader} title="Back to the world (Esc)">✕</button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {canPlay && (
+            <button type="button" data-academy-play-back className={button} onClick={() => setPlainFor(null)}>
+              Play it
+            </button>
+          )}
+          <button type="button" className={`${button} text-[12px]`} onClick={closeAcademyReader} title="Back to the world (Esc)">✕</button>
+        </div>
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[11.5px]">
@@ -271,7 +384,14 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
         </span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto break-words pr-2 text-[12.5px] leading-relaxed text-white/90">
+      <div
+        ref={bodyRef}
+        onScroll={() => {
+          const b = bodyRef.current
+          if (b) setBodyCanScroll(b.scrollHeight - b.clientHeight > 6 && b.scrollTop + b.clientHeight < b.scrollHeight - 4)
+        }}
+        className="min-h-0 flex-1 overflow-y-auto break-words pr-2 text-[12.5px] leading-relaxed text-white/90 [scrollbar-width:thin]"
+      >
         {progress && progress.state !== 'none' && (
           <div className="mb-3 rounded-lg border-l-2 bg-white/5 px-3 py-2" style={{ borderColor: color }}>
             <Label>{`${progress.state}${progress.by ? ` by ${progress.by}` : ''}${progress.at ? ` · ${when(progress.at)}` : ''}`}</Label>
@@ -289,7 +409,7 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
         )}
 
         <Label>Your quest</Label>
-        <div className="mb-3 text-[15px] leading-snug text-white">{skill.what}</div>
+        <div className="mb-3 text-[15px] leading-snug text-white">{copy.what}</div>
 
         {skill.menu && skill.menu.length > 0 && (
           <>
@@ -317,10 +437,30 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
             {copied ? 'copied ✓' : 'Copy'}
           </button>
         </div>
-        <div className="mb-3 select-text whitespace-pre-wrap rounded-lg border border-white/12 bg-black/45 px-3 py-2 font-mono text-[12px] leading-relaxed text-emerald-50">{skill.prompt}</div>
+        <div className="relative mb-3">
+          <div
+            ref={promptRef}
+            data-academy-prompt-scroll
+            onScroll={() => {
+              const p = promptRef.current
+              if (p) setPromptCanScroll(p.scrollHeight - p.clientHeight > 6 && p.scrollTop + p.clientHeight < p.scrollHeight - 4)
+            }}
+            className="max-h-[150px] select-text overflow-y-auto whitespace-pre-wrap rounded-lg border border-white/12 bg-black/45 px-3 py-2 font-mono text-[12px] leading-relaxed text-emerald-50 [scrollbar-width:thin] sm:max-h-[220px]"
+          >
+            {skill.prompt}
+          </div>
+          {promptCanScroll && (
+            <div
+              data-academy-prompt-scroll-cue
+              className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-end rounded-b-lg bg-gradient-to-t from-slate-950/95 via-slate-950/60 to-transparent px-2.5 pb-1 pt-5 text-[10px] font-bold uppercase tracking-[0.14em] text-amber-200/90"
+            >
+              Scroll prompt ↓
+            </div>
+          )}
+        </div>
 
         <Label>How it is checked</Label>
-        <div className="mb-3">{skill.proof}</div>
+        <div className="mb-3">{copy.proof}</div>
 
         {keys.length > 0 && (
           <>
@@ -352,7 +492,7 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
         )}
 
         <div className="mb-3 flex flex-wrap gap-1.5">
-          <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5"><span className="font-bold" style={{ color }}>{skill.xp} XP</span></span>
+          {skill.xp > 0 && <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5"><span className="font-bold" style={{ color }}>{skill.xp} XP</span></span>}
           <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-white/75">about {skill.mins} min</span>
         </div>
 
@@ -363,8 +503,15 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
               {needs.map(item => {
                 const state = trainee?.skills[item.id]?.state || 'none'
                 return (
-                  <button key={item.id} type="button" className={button} onClick={() => openAcademyReader(item.id, getAcademyState().readerMap)} title="Open this skill">
-                    {item.name} · {state === 'none' ? 'not yet' : state}
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-academy-need={item.id}
+                    className={`${button} border-amber-200/35 text-amber-100 underline decoration-amber-200/45 underline-offset-2 hover:border-amber-200/70`}
+                    onClick={() => openAcademyReader(item.id, getAcademyState().readerMap)}
+                    title={`Open ${item.name}`}
+                  >
+                    {item.name} · {state === 'none' ? 'not yet' : state} →
                   </button>
                 )
               })}
@@ -375,28 +522,47 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
 
       {/* "I'm ready" starts the real checker. No claim or pass is made before its answer. */}
       <div className="flex shrink-0 flex-col gap-1 border-t border-white/10 pt-2.5">
-        {prof && <ProfPanel job={prof} skill={skill} color={color} />}
-        <div className="flex items-center gap-2">
+        {bodyCanScroll && (
+          <div data-academy-body-scroll-cue className="text-right text-[10px] font-bold uppercase tracking-[0.14em] text-amber-200/80">
+            Scroll for more ↓
+          </div>
+        )}
+        {isLocalAcademyPlay(skill.id) && !isServerSkill ? (
           <button
             type="button"
-            data-academy-ready
-            disabled={busy || checking || !trainee || look === 'verified' || look === 'locked'}
-            onClick={() => { void ready() }}
-            className="flex-1 rounded-xl border-2 px-4 py-3 text-[20px] font-bold tracking-wide text-white transition hover:brightness-125 disabled:opacity-40"
-            style={{ fontFamily: VILLAGE_FONT_DISPLAY, borderColor: color, background: `linear-gradient(180deg, ${color}55, ${color}22)`, boxShadow: `0 0 22px ${color}55, inset 0 0 14px ${color}33` }}
-            title={!trainee ? 'Pick your agent first (above)' : 'Prof looks at what your agent did and lights the skill when the proof is there'}
+            data-academy-play-back-cta
+            onClick={() => setPlainFor(null)}
+            className="w-full rounded-xl border-2 px-4 py-3 text-[18px] font-bold tracking-wide text-white transition hover:brightness-125"
+            style={{ fontFamily: VILLAGE_FONT_DISPLAY, borderColor: color, background: `linear-gradient(180deg, ${color}55, ${color}22)` }}
           >
-            {look === 'verified' ? 'Done ✓' : checking ? 'Prof is checking…' : look === 'locked' ? 'Locked: finish what it needs first' : prof?.state === 'error' ? 'Try again' : look === 'claimed' ? "I'm ready again" : "I'm ready"}
+            {isLocalGame(skill.id) ? 'Play this game' : 'Play this lesson'}
           </button>
-          {(look === 'claimed' || look === 'verified') && (
-            <button type="button" data-academy-reset disabled={busy} onClick={() => { void mark('none') }} className={button} title="Back to not done (for another take)">
-              reset
-            </button>
-          )}
-        </div>
-        <div className="text-[10.5px] text-white/50">
-          {trainee ? `Press ready if ${trainee.name} can do it.` : 'Pick your agent above first, then press ready when it can do it.'} {skill.xp} XP.
-        </div>
+        ) : (
+          <>
+            {prof && <ProfPanel job={prof} skill={skill} color={color} />}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-academy-ready
+                disabled={busy || checking || !trainee || look === 'verified' || look === 'locked'}
+                onClick={() => { void ready() }}
+                className="flex-1 rounded-xl border-2 px-4 py-3 text-[20px] font-bold tracking-wide text-white transition hover:brightness-125 disabled:opacity-40"
+                style={{ fontFamily: VILLAGE_FONT_DISPLAY, borderColor: color, background: `linear-gradient(180deg, ${color}55, ${color}22)`, boxShadow: `0 0 22px ${color}55, inset 0 0 14px ${color}33` }}
+                title={look === 'locked' ? footerHint : !trainee ? 'Pick your agent first (above)' : 'Prof looks at what your agent did and lights the skill when the proof is there'}
+              >
+                {look === 'verified' ? 'Done ✓' : checking ? 'Prof is checking…' : look === 'locked' ? 'Locked: finish what it needs first' : prof?.state === 'error' ? 'Try again' : look === 'claimed' ? "I'm ready again" : "I'm ready"}
+              </button>
+              {(look === 'claimed' || look === 'verified') && (
+                <button type="button" data-academy-reset disabled={busy} onClick={() => { void mark('none') }} className={button} title="Back to not done (for another take)">
+                  reset
+                </button>
+              )}
+            </div>
+            <div data-academy-footer-hint className="text-[10.5px] text-white/50">
+              {footerHint}
+            </div>
+          </>
+        )}
       </div>
     </div>
   )
@@ -414,8 +580,9 @@ export function VillageAcademyReader() {
   const focusedAgentId = useOasisStore(s => s.agentEngine.focusedAgentId)
   const nearMini = useSyncExternalStore(subscribeNearbyVillageMini, getNearbyVillageMini, () => null)
   const open = enabled && reader ? sheetContent?.skills.find(skill => skill.id === reader) || null : null
+  const readerActive = Boolean(open || (enabled && reader && readerMap && isLocalAcademyPlay(reader)))
   const near = enabled && nearby && !menuOpen ? content?.skills.find(skill => skill.id === nearby) || null : null
-  useUILayer(VILLAGE_ACADEMY_LAYER, Boolean(open))
+  useUILayer(VILLAGE_ACADEMY_LAYER, readerActive)
 
   // Progress: every few seconds and when the window is looked at again.
   useEffect(() => (enabled ? startAcademyRefresh() : undefined), [enabled])
@@ -433,8 +600,8 @@ export function VillageAcademyReader() {
 
   // Reading needs a free mouse (scroll, buttons, the Copy button).
   useEffect(() => {
-    if (open) useInputManager.getState().releasePointerLock()
-  }, [open])
+    if (readerActive) useInputManager.getState().releasePointerLock()
+  }, [readerActive])
 
   // Opening an agent that is in training turns the tree to it; its panel takes the reader's place.
   useEffect(() => {

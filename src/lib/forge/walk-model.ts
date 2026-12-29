@@ -81,7 +81,8 @@ export function walkParts(root: THREE.Object3D, clips: readonly THREE.AnimationC
             oversized = true
             return
           }
-          parts.push({ position: p.array, stride: interleaved ? p.data.stride : 3, offset: interleaved ? p.offset : 0,
+          parts.push({ position: p.array, walkOnly: force && !opaque(material),
+            stride: interleaved ? p.data.stride : 3, offset: interleaved ? p.offset : 0,
             normalized: p.normalized, doubleSided: material.side === THREE.DoubleSide, index: g.index?.array, start, count: 3 * Math.floor((end - start) / 3), matrix: matrix.toArray() })
         }
         if (Array.isArray(mesh.material)) {
@@ -162,5 +163,5 @@ export function walkModel(group: THREE.Object3D) {
     if (queue.length === 1) runNext()
   }
   instance.updateWorldMatrix(true, false)
-  return { matrix: instance.matrixWorld, tree: entry.tree, pending: !!entry.pending }
+  return { instance, matrix: instance.matrixWorld, tree: entry.tree, pending: !!entry.pending }
 }

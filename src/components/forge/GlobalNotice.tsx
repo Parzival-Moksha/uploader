@@ -100,7 +100,8 @@ export function GlobalNotice() {
       const message = typeof detail.message === 'string' ? detail.message : ''
       if (!message) return
       const tone: NoticeTone = detail.tone === 'info' || detail.tone === 'error' ? detail.tone : 'warn'
-      pushNotice(message, tone, { from: typeof detail.from === 'string' ? detail.from : undefined, sticky: typeof detail.sticky === 'boolean' ? detail.sticky : undefined, hint: detail.hint === true })
+      pushNotice(message, tone, { from: typeof detail.from === 'string' ? detail.from : undefined, sticky: typeof detail.sticky === 'boolean' ? detail.sticky : undefined, hint: detail.hint === true,
+        about: typeof detail.about === 'string' ? detail.about : undefined, replaces: typeof detail.replaces === 'string' ? detail.replaces : undefined })
     }
     window.addEventListener('oasis:notice', handler)
     return () => window.removeEventListener('oasis:notice', handler)

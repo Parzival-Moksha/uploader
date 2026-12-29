@@ -13,7 +13,7 @@ import { KitButton } from '@/components/ui-kit'
 import { useOasisStore } from '../../store/oasisStore'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { FIRST_RUN_NONE, firstRunName, greetingLine, parseFirstRun, pickFirstSessions, shouldBringSessions, type FirstRunState } from '../../lib/village/first-run'
-import { summonGuide } from './summon-guide'
+import { summonGuideOrShowHow } from './summon-guide'
 import { arcInFront } from '../../lib/village/summon-defaults'
 import { villageAgentKey } from '../../lib/village/village-layout'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
@@ -137,7 +137,7 @@ export function FirstRunGreeting() {
         title="A first Claude Code agent, in a new folder 'Oasis' in your home, on your own plan, that shows you around"
         onClick={() => {
           closeFirstRunGreeting()
-          summonGuide().catch(error => showNotice(`The guide could not start: ${error instanceof Error ? error.message : String(error)}`, 'error'))
+          void summonGuideOrShowHow(sentence => showNotice(sentence, 'error'))
         }}
       >
         Summon a guide

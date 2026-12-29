@@ -1,7 +1,9 @@
 'use client'
 
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
-import { TRACKER_WORDS } from '@/lib/first-quests/copy'
+import { CLOSING, TRACKER_WORDS } from '@/lib/first-quests/copy'
+import { askHostedSkill } from '@/lib/village/hosted-academy-sheet'
+import { openCharacter } from '@/components/village/character-store'
 import { replayFirstQuests } from '@/lib/first-quests/state'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
@@ -104,6 +106,41 @@ function ControlsTab({ onClose }: { onClose: () => void }) {
           </div>
         )
       })}
+    </div>
+  )
+}
+
+/** What fingers do. A phone has no keys to list (a stranger's walk on a phone, 26 Dec). */
+export const FINGER_CONTROLS: ReadonlyArray<{ what: string; how: string }> = [
+  { what: 'Walk', how: 'Hold the round stick at the bottom left and push it where you want to go.' },
+  { what: 'Look around', how: 'Drag anywhere on the world.' },
+  { what: 'Closer or further', how: 'Pinch with two fingers.' },
+  { what: 'Run', how: 'Hold Dash while you walk.' },
+  { what: 'Jump, dance, wave', how: 'The Jump and Emote buttons at the bottom right.' },
+  { what: 'Build', how: 'Spells on the left, then Build. Pick a thing and tap Place.' },
+  { what: 'Go to another world', how: 'Walk into a glowing door, or tap World on the left.' },
+]
+
+function FingersTab({ onKeys }: { onKeys: () => void }) {
+  return (
+    <div className="space-y-2" data-help-fingers>
+      {FINGER_CONTROLS.map(item => (
+        <div key={item.what}>
+          <div className="text-[14px] font-bold leading-snug">{item.what}</div>
+          <div className="text-[13px] leading-snug">{item.how}</div>
+        </div>
+      ))}
+      <button type="button" data-help-show-keys className="min-h-[36px] text-[12.5px] underline" onClick={onKeys}>I have a keyboard: show the keys</button>
+    </div>
+  )
+}
+
+/** The deployed Oasis says what it is, and where to begin. */
+function WhatIsThis({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="mb-3 space-y-2" data-help-what>
+      <p className="text-[14px] leading-snug">The Oasis is a world you build with words and spells, and a game that teaches you to build your own AI agents.</p>
+      <KitButton variant="primary" className="min-h-[44px] w-full" data-help-first-agent onClick={() => { onClose(); askHostedSkill('agent101'); openCharacter('skills') }}>{CLOSING.agent.label}</KitButton>
     </div>
   )
 }
@@ -311,6 +348,9 @@ const HELP_PHONE_CSS = `
   [data-help-panel] [data-help-replay-quests] > span { flex: 1 1 100%; }
   /* The Replay button takes the box's width and wraps its words (Citizens, 14 Dec, 320x480: it ran out of its box). */
   [data-help-panel] [data-help-replay-quests] .kit-btn { flex: 1 1 auto !important; min-width: 0; max-width: 100%; white-space: normal; text-align: center; line-height: 1.25; }
+  [data-help-panel] [data-help-open-skills] { flex-wrap: wrap; }
+  [data-help-panel] [data-help-open-skills] > span { flex: 1 1 100%; }
+  [data-help-panel] [data-help-open-skills] .kit-btn { flex: 1 1 auto !important; min-width: 0; max-width: 100%; white-space: normal; text-align: center; line-height: 1.25; }
   [data-help-panel] [data-help-controls] > div:first-child { flex-wrap: wrap; }
   [data-help-panel] [data-help-controls] > div:first-child > span { flex: 1 1 100%; }
   [data-help-panel] .kit-btn { padding: 8px 14px 7px; }
@@ -325,6 +365,8 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
   const [viewH, setViewH] = useState(() => (typeof window === 'undefined' ? 800 : window.innerHeight))
   const keyboard = useKeyboardInset(isMobile && isOpen)
   const [tab, setTab] = useState<Tab>('controls')
+  /** On a phone the fingers come first; the keys stay one tap away. */
+  const [keysShown, setKeysShown] = useState(false)
   const [position, setPosition] = useState(() => {
     if (typeof window === 'undefined') return DEFAULT_POS
     try {
@@ -419,12 +461,19 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
           style={isMobile ? undefined : { maxHeight: desktop.bodyMax }}
         >
           {tab === 'controls' && !hostedOasis && (
-            <div className="mb-3 flex items-center justify-between gap-3 rounded-md border border-amber-200/25 bg-amber-200/5 px-2.5 py-2" data-help-replay-quests="">
-              <span className="text-[11px] leading-snug text-white/75">{TRACKER_WORDS.replayHint}</span>
-              <KitButton onClick={() => { replayFirstQuests(); onClose() }} className="shrink-0">{TRACKER_WORDS.replay}</KitButton>
-            </div>
+            <>
+              <div className="mb-3 flex items-center justify-between gap-3 rounded-md border border-amber-200/25 bg-amber-200/5 px-2.5 py-2" data-help-replay-quests="">
+                <span className="text-[11px] leading-snug text-white/75">{TRACKER_WORDS.replayHint}</span>
+                <KitButton onClick={() => { replayFirstQuests(); onClose() }} className="shrink-0">{TRACKER_WORDS.replay}</KitButton>
+              </div>
+              <div className="mb-3 flex items-center justify-between gap-3 rounded-md border border-amber-200/25 bg-amber-200/5 px-2.5 py-2" data-help-open-skills="">
+                <span className="text-[11px] leading-snug text-white/75">Learn to build and train your agents in the Academy.</span>
+                <KitButton onClick={() => { onClose(); openCharacter('skills') }} data-help-open-skills-btn="" className="shrink-0">Open Skills</KitButton>
+              </div>
+            </>
           )}
-          {tab === 'controls' && <ControlsTab onClose={onClose} />}
+          {tab === 'controls' && hostedOasis && <WhatIsThis onClose={onClose} />}
+          {tab === 'controls' && (isProbablyMobileDevice() && !keysShown ? <FingersTab onKeys={() => setKeysShown(true)} /> : <ControlsTab onClose={onClose} />)}
           {tab === 'feedback' && <FeedbackTab rows={keyboard.open ? 2 : short ? 3 : isMobile ? 5 : 7} keyboardOpen={keyboard.open} />}
           {tab === 'credits' && <CreditsRoll />}
         </div>

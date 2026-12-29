@@ -25,13 +25,15 @@ export function settingsFile(): string {
   return process.env.OASIS_SETTINGS_FILE || path.join(process.cwd(), 'data', 'oasis-settings.local.json')
 }
 
-let cache: { file: string; mtime: number; value: Record<string, unknown> } = { file: '', mtime: -1, value: {} }
+let cache: { file: string; mtime: number; size: number; value: Record<string, unknown> } = { file: '', mtime: -1, size: -1, value: {} }
 
 function fileSettings(): Record<string, unknown> {
   const file = settingsFile()
   try {
-    const mtime = fs.statSync(file).mtimeMs
-    if (file !== cache.file || mtime !== cache.mtime) cache = { file, mtime, value: (JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>) || {} }
+    const st = fs.statSync(file)
+    const mtime = st.mtimeMs
+    const size = st.size
+    if (file !== cache.file || mtime !== cache.mtime || size !== cache.size) cache = { file, mtime, size, value: (JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>) || {} }
     return cache.value
   } catch {
     return {}

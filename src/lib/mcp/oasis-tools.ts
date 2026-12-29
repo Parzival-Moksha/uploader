@@ -69,14 +69,18 @@ import { mirrorDefaultWorldSeed } from '../default-world-seed-writer'
 import {
   DISCOVERABLE_VISIBILITIES,
   WorldAccessError,
+  assertCanEditWorldSettings,
   canDiscoverWorld,
   canReadWorld,
   getWorldWriteDecision,
+  normalizeWorldKind,
   type WorldAccessContext,
   type WorldAccessSubject,
 } from '../forge/world-access'
 import { DEFAULT_CRAFT_MODEL, normalizeCraftModelId } from '../craft-models'
-import { ensureWorldShortCode, generateWorldShortCode, isWorldShortCodeCollision } from '../world-short-codes'
+import { generateWorldShortCode, isWorldShortCodeCollision, readVisibilityRevision, writeWorldVisibility } from '../world-short-codes'
+import { addressBarCode } from '../world-code-format'
+import { worldQrImage } from '../collab/qr'
 import { formatAgentSkyPresetGuide, resolveSkyBackgroundToolPreset } from '../sky-backgrounds'
 import { STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, agentUploadRefusal, stationOptions, stationStatus, stationStatusLine, stationValue } from '../studio/studio-ids'
 import { panelTakesAnyValue } from '../studio/station-panel'
@@ -147,10 +151,6 @@ function buildWorldUrl(worldId: string, publicBaseUrl?: unknown, shortCode?: str
   return shortCode
     ? `${resolveOasisPublicBaseUrl(publicBaseUrl)}/${encodeURIComponent(shortCode)}`
     : `${resolveOasisPublicBaseUrl(publicBaseUrl)}/w/${encodeURIComponent(worldId)}`
-}
-
-function buildQrCodeUrl(url: string): string {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=512x512&data=${encodeURIComponent(url)}`
 }
 
 function buildSpatialFormLights(): WorldLight[] {
@@ -1597,7 +1597,7 @@ tools.get_world_state = async (args) => {
         linkedAvatarId: window.linkedAvatarId,
       })),
       lights: (state.lights || []).map(l => ({
-        id: l.id, type: l.type, color: l.color, intensity: l.intensity, position: l.position, visible: l.visible,
+        id: l.id, type: l.type, label: l.label, color: l.color, intensity: l.intensity, position: l.position, visible: l.visible,
       })),
       agentAvatars: agentAvatars.map(a => ({
         id: a.id,
@@ -1724,7 +1724,7 @@ tools.query_objects = async (args) => {
   }
   if (!typeFilter || typeFilter === 'light') {
     for (const l of state.lights || []) {
-      results.push({ id: l.id, type: 'light', name: `${l.type} light`, position: l.position })
+      results.push({ id: l.id, type: 'light', name: l.label || `${l.type} light`, position: l.position })
     }
   }
   if (!typeFilter || typeFilter === 'conjured') {
@@ -2207,7 +2207,10 @@ tools.create_spatial_web_object = async (args) => {
               // The Studio's shrine and Make Video button (lib/studio): a button only; what they do is fixed in code.
               : type === 'button' && (actionType === 'pick_clip' || actionType === 'studio_make_video')
                 ? { type: actionType }
-                : undefined
+                // A gift button: a copy of that crafted thing goes into the presser's hands (components/forge/CarryObject.tsx).
+                : type === 'button' && actionType === 'gift' && targetObjectId
+                  ? { type: 'gift', targetObjectId }
+                  : undefined
 
   const object: SpatialWebObject = {
     id,
@@ -2232,6 +2235,9 @@ tools.create_spatial_web_object = async (args) => {
   }
 
   const { worldId, state } = await loadRequestedWorld(args.worldId)
+  if (actionType === 'gift' && !(type === 'button' && (state.craftedScenes || []).some(scene => scene.id === targetObjectId))) {
+    return { ok: false, message: 'A gift is a button whose targetObjectId is the id of a crafted scene in this world (make it with self_craft_scene first). Whoever presses it gets a copy in their hands.' }
+  }
   state.spatialWebObjects = [
     ...(state.spatialWebObjects || []).filter(entry => entry.id !== id),
     object,
@@ -2437,7 +2443,7 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
   let created = false
   for (let attempt = 0; attempt < 12; attempt += 1) {
     try {
-      const candidateShortCode = await generateWorldShortCode()
+      const candidateShortCode = await generateWorldShortCode(visibility)
       await prisma.world.create({
         data: {
           id: worldId,
@@ -2460,7 +2466,7 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
       throw error
     }
   }
-  if (!created || !shortCode) throw new Error('Could not create world with a unique short code.')
+  if (!created) throw new Error('Could not create world with a unique short code.')
 
   const worldUrl = buildWorldUrl(worldId, args.publicBaseUrl, visibility === 'private' ? null : shortCode)
   return {
@@ -2469,8 +2475,9 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
     data: {
       worldId,
       worldName: name,
+      shortCode,
       worldUrl,
-      qrUrl: buildQrCodeUrl(worldUrl),
+      qrUrl: worldQrImage(worldUrl),
       visibility,
       formId,
       formUrl: spec.formUrl,
@@ -2548,9 +2555,10 @@ async function createWorldFromSlides(args: Record<string, unknown>) {
   }
 
   let shortCode: string | null = null
-  for (let attempt = 0; attempt < 12 && !shortCode; attempt += 1) {
+  let created = false
+  for (let attempt = 0; attempt < 12 && !created; attempt += 1) {
     try {
-      const candidate = await generateWorldShortCode()
+      const candidate = await generateWorldShortCode(visibility)
       await prisma.world.create({
         data: {
           id: worldId,
@@ -2566,40 +2574,50 @@ async function createWorldFromSlides(args: Record<string, unknown>) {
         },
       })
       shortCode = candidate
+      created = true
     } catch (error) {
       if (isWorldShortCodeCollision(error)) continue
       throw error
     }
   }
-  if (!shortCode) throw new Error('Could not create world with a unique short code.')
+  if (!created) throw new Error('Could not create world with a unique short code.')
 
   const worldUrl = buildWorldUrl(worldId, args.publicBaseUrl, visibility === 'private' ? null : shortCode)
   return {
     ok: true,
     message: `Created a ${style === 'boards' ? 'board' : 'starlit'} gallery "${name}" with ${slides.length} slide${slides.length === 1 ? '' : 's'}. PageDown / PageUp step through them.`,
-    data: { worldId, worldName: name, worldUrl, qrUrl: buildQrCodeUrl(worldUrl), visibility, style, slideCount: slides.length, layout: parts.layout },
+    data: { worldId, worldName: name, shortCode, worldUrl, qrUrl: worldQrImage(worldUrl), visibility, style, slideCount: slides.length, layout: parts.layout },
   }
 }
 
 tools.create_world_from_slides = async (args) => createWorldFromSlides(args)
 
 tools.share_world_link = async (args) => {
+  const requested = cleanWorldId(args.worldId) || currentToolContext().worldId
+  const initialRevision = requested ? await readVisibilityRevision(requested) : undefined
   const { worldId } = await loadRequestedWorld(args.worldId)
-  const visibility = validWorldVisibility(args.visibility, 'unlisted')
-  await prisma.world.update({
-    where: { id: worldId },
-    data: { visibility, updatedAt: new Date() },
-  })
-  const shortCode = visibility === 'private' ? null : await ensureWorldShortCode(worldId)
+  // Someone allowed to build in a shared world may still have no right to change who can enter it.
+  const revision = worldId === requested ? initialRevision : await readVisibilityRevision(worldId)
+  const subject = await prisma.world.findFirst({ where: { id: worldId }, select: { id: true, userId: true, visibility: true, createdAt: true } })
+  if (!subject) throw new WorldAccessError('World not found', 'world_not_found', 404)
+  assertCanEditWorldSettings(toolAccessContext(), subject)
+  const wish = validWorldVisibility(args.visibility, 'unlisted')
+  const written = await writeWorldVisibility(worldId, wish, {}, subject.createdAt, subject.visibility, revision)
+  if (!written) throw new WorldAccessError('World not found', 'world_not_found', 404)
+  // What the world really is now: somebody else may have changed it at the same moment.
+  const { visibility } = written
+  const shortCode = addressBarCode(written)
   const worldUrl = buildWorldUrl(worldId, args.publicBaseUrl, shortCode)
+  const overtaken = normalizeWorldKind(visibility) !== normalizeWorldKind(wish)
   return {
     ok: true,
-    message: `World ${worldId} is ${visibility}. Share ${worldUrl}`,
+    message: `World ${worldId} is ${visibility}${overtaken ? `, not ${wish}: somebody else changed it at the same moment` : ''}. ${
+      overtaken && visibility === 'private' ? 'Nobody else can open it.' : `Share ${worldUrl}`}`,
     data: {
       worldId,
       shortCode,
       worldUrl,
-      qrUrl: buildQrCodeUrl(worldUrl),
+      qrUrl: worldQrImage(worldUrl),
       visibility,
     },
   }
@@ -2627,6 +2645,17 @@ const SELF_CRAFT_GUIDE = {
   texturePresets: CRAFT_TEXTURE_PRESETS,
   textureUses: CRAFT_TEXTURE_GUIDE,
   requiredFields: ['type', 'position', 'scale', 'color'],
+  sizesAndFacing: {
+    units: 'Metres. position is the CENTRE of the shape, y is up, the ground is y=0. rotation is [x, y, z] in radians. scale MULTIPLIES the size below, per axis, in the shape\'s own axes (before rotation).',
+    box: '1 x 1 x 1, so scale is its size.',
+    sphere: 'Diameter 1, so scale is its size.',
+    cylinder: 'Diameter 1, height 1, standing on the y axis.',
+    cone: 'Base diameter 1, height 1, tip towards +y.',
+    torus: 'Ring radius 0.4, tube radius 0.15: 1.1 across, 0.3 thick. It STANDS UPRIGHT, facing +z; rotation [1.5708, 0, 0] lays it flat.',
+    plane: '1 x 1, upright, facing +z; rotation [-1.5708, 0, 0] lays it flat, facing up.',
+    capsule: 'Diameter 0.6, height 1.1, standing on the y axis.',
+    text: 'Reads from +z (turn it with rotation y).',
+  },
   optionalFields: [
     'rotation', 'metalness', 'roughness', 'opacity', 'emissive', 'emissiveIntensity',
     'color2', 'color3', 'intensity', 'speed', 'particleCount', 'particleType', 'seed',
@@ -2996,6 +3025,12 @@ tools.modify_object = async (args) => {
   if (catalogIdx >= 0) {
     const p = state.catalogPlacements![catalogIdx]
     if (args.label) { p.name = validStr(args.label, p.name); changes.push('label') }
+    // A picture only: a video already shines, a model has its own materials.
+    if (p.imageUrl && typeof args.shinesByItself === 'boolean') {
+      if (args.shinesByItself) p.imageSelfLit = true
+      else delete p.imageSelfLit
+      changes.push('shinesByItself')
+    }
     state.catalogPlacements![catalogIdx] = p
   }
 
@@ -3337,7 +3372,8 @@ tools.add_light = async (args) => {
 
   const { worldId, state } = await loadRequestedWorld(args.worldId)
   const id = `light-mcp-${uid()}`
-  const light: WorldLight = { id, type, color, intensity, position, visible: true }
+  const label = validStr(args.label, '')
+  const light: WorldLight = { id, type, color, intensity, position, visible: true, ...(label ? { label } : {}) }
   state.lights = [...(state.lights || []), light]
   await saveWorldState(worldId, state)
   emitWorldEvent('light_added', worldId, { id, type, position, light, ...mutationActorData(args) })
@@ -3359,6 +3395,7 @@ tools.modify_light = async (args) => {
   if (args.intensity !== undefined) { light.intensity = validNum(args.intensity, light.intensity); changes.push('intensity') }
   if (args.position) { light.position = validPos(args.position) || light.position; changes.push('position') }
   if (args.visible !== undefined) { light.visible = Boolean(args.visible); changes.push('visible') }
+  if (typeof args.label === 'string') { light.label = args.label.trim() || undefined; changes.push('label') }
   state.lights![idx] = light
   await saveWorldState(worldId, state)
   emitWorldEvent('light_modified', worldId, {
@@ -4005,24 +4042,11 @@ async function createToolWorld(name: string, icon: string): Promise<{ worldId: s
     catalogPlacements: [], agentAvatars: [], transforms: {}, savedAt: now.toISOString(),
   }
 
-  let shortCode: string | null = null
-  let created = false
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    try {
-      const candidateShortCode = await generateWorldShortCode()
-      await prisma.world.create({
-        data: { id, shortCode: candidateShortCode, userId: context.userId, name, icon, visibility: 'private', data: JSON.stringify(emptyState), createdAt: now, updatedAt: now },
-      })
-      shortCode = candidateShortCode
-      created = true
-      break
-    } catch (error) {
-      if (isWorldShortCodeCollision(error)) continue
-      throw error
-    }
-  }
-  if (!created) throw new Error('Could not create world with a unique short code.')
-  return { worldId: id, shortCode, name }
+  // Private, so without a short code: it gets one when it is shared (share_world_link, the World menu).
+  await prisma.world.create({
+    data: { id, userId: context.userId, name, icon, visibility: 'private', data: JSON.stringify(emptyState), createdAt: now, updatedAt: now },
+  })
+  return { worldId: id, shortCode: null, name }
 }
 
 // create_world: makes the world and stays where the owner is, unless load: true asks to switch his page into it.
@@ -4604,7 +4628,7 @@ tools.screenshot_viewport = async (args) => {
         if (captures.length === 0) {
           resolve({
             ok: false,
-            message: 'Screenshot capture timed out or failed. The live Oasis screenshot bridge may be unavailable, on a different world, or missing the requested avatar/camera subject.',
+            message: 'Screenshot capture timed out or failed. The world may still be loading (ask again in a few seconds), or the live Oasis screenshot bridge may be unavailable, on a different world, or missing the requested avatar/camera subject.',
           })
         } else {
           const summarizedCaptures = captures.map(summarizeDeliveredScreenshotCapture)
@@ -4879,6 +4903,7 @@ tools.place_media = async (args) => {
     ...(kind === 'image' ? {
       imageUrl: url,
       ...(frameStyle ? { imageFrameStyle: frameStyle, imageFrameThickness: frameThickness } : {}),
+      ...(args.shinesByItself === true ? { imageSelfLit: true } : {}),
     } : {}),
     ...(kind === 'video' ? {
       videoUrl: url,
