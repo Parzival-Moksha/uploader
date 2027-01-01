@@ -1,6 +1,6 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2027-01-01T15:00:58+01:00",
+ "generatedAt": "2027-01-01T15:39:49+01:00",
  "summary": {
   "totalEntries": 196,
   "thirdPartyProjects": 163,
@@ -906,19 +906,6 @@
   ],
   "textures": [
    {
-    "id": "public-academy-door-html",
-    "title": "academy-door.html",
-    "author": "the Oasis",
-    "authorUrl": null,
-    "sourceUrl": null,
-    "license": "Academy preview frame, MIT with the code",
-    "licenseUrl": null,
-    "attributionRequired": false,
-    "usedIn": [
-     "public/academy-door.html"
-    ]
-   },
-   {
     "id": "public-crafted-thumbs",
     "title": "crafted-thumbs",
     "author": "the Oasis",
@@ -1227,6 +1214,21 @@
      "public/portal-thumbs/verdant-arch.webp",
      "public/portal-thumbs/void-door.svg",
      "public/portal-thumbs/void-door.webp"
+    ]
+   },
+   {
+    "id": "public-studio-pack-voice-samples",
+    "title": "studio-pack/voice-samples",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by the Oasis, MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/voice-samples/README.md",
+     "public/studio-pack/voice-samples/kitten-mini.mp3",
+     "public/studio-pack/voice-samples/supertonic-3.mp3"
     ]
    },
    {
@@ -3338,6 +3340,28 @@
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": [
+     "public/ui/books/clothes.webp",
+     "public/ui/books/coffee.webp",
+     "public/ui/books/corner-pale.webp",
+     "public/ui/books/corner.webp",
+     "public/ui/books/crest-pale.webp",
+     "public/ui/books/crest.webp",
+     "public/ui/books/eating-out.webp",
+     "public/ui/books/fun.webp",
+     "public/ui/books/groceries.webp",
+     "public/ui/books/hardware.webp",
+     "public/ui/books/health.webp",
+     "public/ui/books/home.webp",
+     "public/ui/books/office.webp",
+     "public/ui/books/other.webp",
+     "public/ui/books/phone.webp",
+     "public/ui/books/rent.webp",
+     "public/ui/books/sales.webp",
+     "public/ui/books/slot-pale.webp",
+     "public/ui/books/slot.webp",
+     "public/ui/books/software.webp",
+     "public/ui/books/travel.webp",
+     "public/ui/books/work.webp",
      "public/ui/cursors/forged/arrow.png",
      "public/ui/cursors/forged/arrow@2x.png",
      "public/ui/cursors/forged/busy.png",
@@ -3345,31 +3369,9 @@
      "public/ui/cursors/forged/grab.png",
      "public/ui/cursors/forged/grab@2x.png",
      "public/ui/cursors/forged/grabbing.png",
-     "public/ui/cursors/forged/grabbing@2x.png",
-     "public/ui/cursors/forged/hand.png",
-     "public/ui/cursors/forged/hand@2x.png",
-     "public/ui/cursors/forged/move.png",
-     "public/ui/cursors/forged/move@2x.png",
-     "public/ui/cursors/forged/no.png",
-     "public/ui/cursors/forged/no@2x.png",
-     "public/ui/cursors/forged/resize-d.png",
-     "public/ui/cursors/forged/resize-d2.png",
-     "public/ui/cursors/forged/resize-d2@2x.png",
-     "public/ui/cursors/forged/resize-d@2x.png",
-     "public/ui/cursors/forged/resize-h.png",
-     "public/ui/cursors/forged/resize-h@2x.png",
-     "public/ui/cursors/forged/resize-v.png",
-     "public/ui/cursors/forged/resize-v@2x.png",
-     "public/ui/cursors/forged/text.png",
-     "public/ui/cursors/forged/text@2x.png",
-     "public/ui/cursors/glass/arrow.png",
-     "public/ui/cursors/glass/arrow@2x.png",
-     "public/ui/cursors/glass/busy.png",
-     "public/ui/cursors/glass/busy@2x.png",
-     "public/ui/cursors/glass/grab.png",
-     "public/ui/cursors/glass/grab@2x.png"
+     "public/ui/cursors/forged/grabbing@2x.png"
     ],
-    "notes": "268 files"
+    "notes": "291 files"
    },
    {
     "id": "public-ui-rail",
@@ -3437,10 +3439,10 @@
    {
     "id": "lib-a2ui-web-core",
     "title": "@a2ui/web_core",
-    "author": "Google",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "Apache-2.0",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3451,7 +3453,7 @@
     "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "Apache-2.0",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3459,10 +3461,10 @@
    {
     "id": "lib-modelcontextprotocol-sdk",
     "title": "@modelcontextprotocol/sdk",
-    "author": "Anthropic, PBC",
-    "authorUrl": "https://anthropic.com",
+    "author": "its contributors",
+    "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3470,10 +3472,10 @@
    {
     "id": "lib-pixiv-three-vrm",
     "title": "@pixiv/three-vrm",
-    "author": "pixiv",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3481,10 +3483,10 @@
    {
     "id": "lib-prisma-client",
     "title": "@prisma/client",
-    "author": "Tim Suchanek",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "Apache-2.0",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3495,7 +3497,7 @@
     "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3503,10 +3505,10 @@
    {
     "id": "lib-react-three-fiber",
     "title": "@react-three/fiber",
-    "author": "Paul Henschel",
-    "authorUrl": "https://github.com/drcmda",
+    "author": "its contributors",
+    "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3517,7 +3519,7 @@
     "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3525,10 +3527,10 @@
    {
     "id": "lib-zumer-snapdom",
     "title": "@zumer/snapdom",
-    "author": "Juan Martin Muda",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3536,10 +3538,10 @@
    {
     "id": "lib-colyseus-js",
     "title": "colyseus.js",
-    "author": "Endel Dreyer",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3547,10 +3549,10 @@
    {
     "id": "lib-ffmpeg-static",
     "title": "ffmpeg-static",
-    "author": "Thefrank",
-    "authorUrl": "https://github.com/Thefrank",
+    "author": "its contributors",
+    "authorUrl": null,
     "sourceUrl": null,
-    "license": "GPL-3.0-or-later",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3558,10 +3560,10 @@
    {
     "id": "lib-meshoptimizer",
     "title": "meshoptimizer",
-    "author": "Arseny Kapoulkine",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3572,7 +3574,7 @@
     "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3580,10 +3582,10 @@
    {
     "id": "lib-prisma",
     "title": "prisma",
-    "author": "Tim Suchanek",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "Apache-2.0",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3594,7 +3596,7 @@
     "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3605,7 +3607,7 @@
     "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3613,10 +3615,10 @@
    {
     "id": "lib-react-markdown",
     "title": "react-markdown",
-    "author": "Espen Hovlandsdal",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3624,10 +3626,10 @@
    {
     "id": "lib-remark-gfm",
     "title": "remark-gfm",
-    "author": "Titus Wormer",
-    "authorUrl": "https://wooorm.com",
+    "author": "its contributors",
+    "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3635,10 +3637,10 @@
    {
     "id": "lib-sharp",
     "title": "sharp",
-    "author": "Lovell Fuller",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "Apache-2.0",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3646,10 +3648,10 @@
    {
     "id": "lib-simplex-noise",
     "title": "simplex-noise",
-    "author": "Jonas Wagner",
-    "authorUrl": "http://29a.ch/",
+    "author": "its contributors",
+    "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3657,10 +3659,10 @@
    {
     "id": "lib-stripe",
     "title": "stripe",
-    "author": "Stripe",
-    "authorUrl": "https://stripe.com/",
+    "author": "its contributors",
+    "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3668,10 +3670,10 @@
    {
     "id": "lib-three",
     "title": "three",
-    "author": "mrdoob",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3679,10 +3681,10 @@
    {
     "id": "lib-three-mesh-bvh",
     "title": "three-mesh-bvh",
-    "author": "Garrett Johnson",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3690,10 +3692,10 @@
    {
     "id": "lib-wlipsync",
     "title": "wlipsync",
-    "author": "Noeri Huisman",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3701,10 +3703,10 @@
    {
     "id": "lib-zod",
     "title": "zod",
-    "author": "Colin McDonnell",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []
@@ -3712,10 +3714,10 @@
    {
     "id": "lib-zustand",
     "title": "zustand",
-    "author": "Paul Henschel",
+    "author": "its contributors",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "MIT",
+    "license": "see the package",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []

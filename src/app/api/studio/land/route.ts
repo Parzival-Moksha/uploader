@@ -10,9 +10,10 @@ import path from 'node:path'
 import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
-import { studioDirs } from '@/lib/studio/studio-server'
+import { realFileInside, studioDirs } from '@/lib/studio/studio-server'
 import { endMessage, readRun, statusLine, studioRunsDir, type StudioRunState } from '@/lib/studio/studio-job'
 import { resultPlaces, RESULT_SHORTS_MAX, type ResultPose, type WorldLike } from '@/lib/studio/result-places'
+import { UPLOAD_PARTS, uploadSections } from '@/lib/studio/output-options'
 import { resultShortId, STUDIO_IDS, STUDIO_SHORTS_IN_WORLD } from '@/lib/studio/studio-ids'
 import { loadWorld } from '@/lib/forge/world-server'
 import { getLocalUserId } from '@/lib/local-auth'
@@ -38,7 +39,7 @@ function statusPose(world: WorldLike): { position: [number, number, number]; rot
 
 async function place(worldId: string, id: string, url: string, kind: 'video' | 'image', name: string, pose: ResultPose): Promise<boolean> {
   const r = await callTool('place_media', {
-    worldId, id, url, kind, name, frameStyle: 'gilt', ...(kind === 'video' ? { audioState: 'paused' } : {}),
+    worldId, id, url, kind, name, frameStyle: 'gilt', ...(kind === 'video' ? { audioState: 'paused', reviewControls: true } : {}),
     position: pose.position, rotation: [0, pose.rotationY, 0], scale: pose.scale,
   })
   if (!r.ok) return false
@@ -50,12 +51,31 @@ async function place(worldId: string, id: string, url: string, kind: 'video' | '
 async function landResults(run: StudioRunState, worldId: string, world: WorldLike): Promise<string[]> {
   const { results } = studioDirs()
   const has = (name: string) => fs.existsSync(path.join(results, name))
+  const readResultText = (name: string): string | null => {
+    const file = realFileInside(results, path.join(results, name))
+    if (!file) return null
+    try { return fs.readFileSync(file, 'utf8') } catch { return null }
+  }
   const places = resultPlaces(world)
   const url = (name: string) => `/api/studio/file/results/${name}`
   const title = typeof run.result?.title === 'string' ? String(run.result.title).slice(0, 60) : run.job
   const placed: string[] = []
   if (run.verb === 'job') {
     if (places.video && has(`${run.job}.mp4`) && await place(worldId, STUDIO_IDS.resultVideo, url(`${run.job}.mp4`), 'video', title, places.video)) placed.push(STUDIO_IDS.resultVideo)
+    const transcript = run.result?.transcript ? readResultText(run.job + '.transcript.txt') : null
+    const station = world.spatialWebObjects?.find(object => object.id === 'studio-transcription')
+    const transcriptPosition = station?.position
+    if (transcript && Array.isArray(transcriptPosition) && transcriptPosition.length === 3) {
+      const excerpt = transcript.trim().slice(0, 10000)
+      await callTool('create_spatial_web_object', {
+        worldId, id: 'studio-result-transcript', type: 'output', label: 'Your last result', value: excerpt,
+        formId: 'studio', visualStyle: 'terminal-panel',
+        position: [transcriptPosition[0], transcriptPosition[1] + 1.6, transcriptPosition[2]],
+        rotation: station?.rotation, scale: 0.9,
+      })
+    } else if (world.spatialWebObjects?.some(object => object.id === 'studio-result-transcript')) {
+      await callTool('remove_object', { worldId, objectId: 'studio-result-transcript' })
+    }
     const shortFiles = Array.from({ length: STUDIO_SHORTS_IN_WORLD }, (_, i) => `${run.job}-short${i === 0 ? '' : `-${i + 1}`}.mp4`)
     const n = Math.min(RESULT_SHORTS_MAX, places.shorts.length)
     for (let i = 0; i < n; i++) {
@@ -75,12 +95,30 @@ async function landResults(run: StudioRunState, worldId: string, world: WorldLik
     if (places.uploadText) {
       await callTool('create_spatial_web_object', {
         worldId, type: 'output', id: STUDIO_IDS.resultText, label: 'Upload text', formId: 'studio', visualStyle: 'terminal-panel',
-        value: `${title}\n\nThe title and chapters for YouTube:\nyour agent writes them from what you said.`,
+        value: run.result?.upload_text_enabled ? 'Preparing your upload text…' : '',
         position: places.uploadText.position, rotation: [0, places.uploadText.rotationY, 0], scale: places.uploadText.scale,
       }).catch(() => null)                            // not in `placed`: the agent's DONE must still send it to write 4b
     }
-  } else if (places.thumbnail && has(`${run.job}-thumb.jpg`) && await place(worldId, STUDIO_IDS.thumbPick, url(`${run.job}-thumb.jpg`), 'image', `Thumbnail: ${title}`, places.thumbnail)) {
-    placed.push(STUDIO_IDS.thumbPick)
+  } else {
+    const uploadText = run.result?.upload_text ? readResultText(run.job + '.upload.txt') : null
+    if (places.uploadText && uploadText !== null) {
+      const currentVideo = world.catalogPlacements?.find(item => item.id === STUDIO_IDS.resultVideo)
+      if (currentVideo?.videoUrl === url(`${run.job}.mp4`)) {
+        const mask = Number(run.result?.upload_parts ?? 7)
+        const sections = uploadSections(uploadText)
+        const value = UPLOAD_PARTS.filter((part, index) => (mask & (1 << index)) && sections[part])
+          .map(part => `${part}\n${sections[part]}`).join('\n\n').slice(0, 10000)
+        const result = await callTool('create_spatial_web_object', {
+          worldId, id: STUDIO_IDS.resultText, type: 'output', label: 'Your last result', value,
+          formId: 'studio', visualStyle: 'terminal-panel', position: places.uploadText.position,
+          rotation: [0, places.uploadText.rotationY, 0], scale: places.uploadText.scale,
+        })
+        if (result.ok) placed.push(STUDIO_IDS.resultText)
+      }
+    }
+    if (places.thumbnail && has(`${run.job}-thumb.jpg`) && await place(worldId, STUDIO_IDS.thumbPick, url(`${run.job}-thumb.jpg`), 'image', `Thumbnail: ${title}`, places.thumbnail)) {
+      placed.push(STUDIO_IDS.thumbPick)
+    }
   }
   return placed
 }

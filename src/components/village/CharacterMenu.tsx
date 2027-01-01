@@ -41,13 +41,13 @@ import {
 } from './academy-store'
 import { getKeychainState, refreshKeychainIfOlder, setKeychainShown, subscribeKeychain } from './keychain-store'
 import { createLazyPanel } from '../forge/lazy-panels'
-import { resolveLocalSheetSkill } from '../../lib/village/local-academy-play'
 import { AcademySheet } from './VillageAcademyReader'
 import { isTypingTarget } from './village-actions'
 import { showNotice } from '../forge/GlobalNotice'
 import { claimProfileChangeXp } from '@/lib/profile-change-xp'
 import { ProfileChangeToast } from './ProfileChangeToast'
 import { CharacterAvatarGrid } from './CharacterAvatarGrid'
+import { ApiCredits } from './ApiCredits'
 import { ClaudeTokenScore } from '../forge/ClaudeTokenScore'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '../../lib/profile-defaults'
 import {
@@ -427,6 +427,7 @@ function CharacterTabView({ active, profile, onPickAvatar, onWearBody, focusSect
               </div>
             ))
             : <div className={TEXT.note}>{keys.length ? 'No subscription login found on this machine.' : 'Looking…'}</div>}
+          <ApiCredits />
           <div className="mt-2 pt-1"><ClaudeTokenScore /></div>
         </KitCard>}
         </div>
@@ -534,7 +535,7 @@ function Menu() {
   const { reader, readerMap, trainees } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
   const sheetContent = useSyncExternalStore(subscribeAcademy, () => readerContent(), () => null)
   const sheetTrainee = useSyncExternalStore(subscribeAcademy, () => readerTrainee(), () => null)
-  const sheetSkill = readerMap && reader ? resolveLocalSheetSkill(sheetContent, reader) : null
+  const sheetSkill = readerMap && reader ? sheetContent?.skills.find(skill => skill.id === reader) || null : null
 
   const loadProfile = useCallback(() => { void invalidateCachedJson(PROFILE_URL) }, [])
   // Wearing a body (from the Avatar Picker or the grid): serialized latest-choice-wins controller

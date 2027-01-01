@@ -73,6 +73,7 @@ export async function POST(request: NextRequest) {
   const stations = { ...studioStations(body.stations), ...rules.stations }   // a station he set in words wins over its dial
   let text = makeVideoMessage({
     job,
+    speakerLabels: body.speakerLabels === 'elevenlabs' ? 'elevenlabs' : 'local',
     clipPath: clip,
     seconds: rules.recording ? null : clipSeconds(body.clipSeconds),   // the page measured only the old picked clip
     stations,
@@ -113,7 +114,10 @@ export async function POST(request: NextRequest) {
   let profile: ReturnType<typeof studioBuildProfile> = null
   try {
     const template = await fs.promises.readFile(path.join(process.cwd(), 'packages', 'tyler-studio', 'build_agent_prompt.md'), 'utf8')
-    const filled = fillBuildPrompt(template, { TITLE: title, JOB: buildJob, CLIP: clip, SETTINGS: studioBuildSettings(text), TY: path.join(studioDirs().root, 'tyler'), STUDIO: studioDirs().root, OASIS: process.cwd() })
+    const handoff = worldId && places
+      ? JSON.stringify({ worldId, ...places })
+      : 'No Studio result placement is available for this run. Deliver in your thread.'
+    const filled = fillBuildPrompt(template, { RUN: job, HANDOFF: handoff, TITLE: title, JOB: buildJob, CLIP: clip, SETTINGS: studioBuildSettings(text), TY: path.join(studioDirs().root, 'tyler'), STUDIO: studioDirs().root, OASIS: process.cwd() })
     if (!missingVars(filled).length) prompt = filled
     // Tyler's build list for this computer (the page sets it on him with setBuildProfile, then starts the agent).
     const file = JSON.parse(await fs.promises.readFile(path.join(process.cwd(), 'packages', 'tyler-studio', 'build_agent.json'), 'utf8'))

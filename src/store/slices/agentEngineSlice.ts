@@ -291,7 +291,8 @@ export interface EngineAgentState {
   /** Requests standing on it that only his Yes or No answers (engine confirm.js asks). It works on meanwhile. */
   asks: EngineOwnerAsk[]
   /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
-  bookedMove: { runtime: string; model?: string; mode?: string; promised?: string; at: number } | null
+  runtimeMovingTo?: string | null
+  bookedMove: { runtime: string; model?: string; mode?: string; promised?: string; asker?: 'person' | 'other'; waitingForHelper?: boolean; at: number } | null
   beforeStanding?: { mode: string | null } | null
   /** When it wakes up on its own (engine schedule.js). undefined fields stay null on engines older than schedules. */
   schedule: EngineSchedule | null
@@ -762,6 +763,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     buildBody: snap.building !== undefined ? (snap.building && snap.building.title && typeof snap.building.startedAt === 'number' ? { title: snap.building.title, startedAt: snap.building.startedAt, by: snap.building.by ?? null, model: snap.building.model ?? null } : null) : agent.buildBody,
     offline: snap.offline !== undefined ? snap.offline ?? null : agent.offline,
     asks: snap.asks !== undefined ? cleanAsks(snap.asks) : agent.asks,
+    runtimeMovingTo: snap.runtimeMovingTo,
     bookedMove: snap.bookedMove !== undefined ? snap.bookedMove ?? null : agent.bookedMove,
     beforeStanding: snap.beforeStanding !== undefined ? snap.beforeStanding ?? null : moved ? null : agent.beforeStanding,
     schedule: snap.schedule !== undefined ? snap.schedule ?? null : agent.schedule,

@@ -4,7 +4,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react'
 import { getFeatureKeyStates } from '../feature-keys-client'
-import { setStudioKeyStates, studioStationKeyName, studioStationLocked, studioStationWhy, subscribeStudioLocks, type StationKeyState } from './studio-locks'
+import { setStudioKeyStates, studioStationKeyName, studioStationLocked, studioStationWhy, studioVoiceReady, subscribeStudioLocks, type StationKeyState } from './studio-locks'
 
 /** The missing key's name for this station ('ElevenLabs key'), '' when it has its key or needs none (Architect, 6 Dec). */
 export function useStudioStationKeyName(objectId: string): string {
@@ -20,7 +20,7 @@ export function useFeedStudioKeys(): void {
       void getFeatureKeyStates().then(states => {
         if (!live) return
         const keyed: Record<string, StationKeyState> = {}
-        for (const [id, state] of Object.entries(states)) if (id.startsWith('studio-')) keyed[id] = { ready: state.ready, keychainKey: state.keychainKey }
+        for (const [id, state] of Object.entries(states)) if (id.startsWith('studio-')) keyed[id] = { ready: state.ready, keychainKey: state.keychainKey, voiceConfigured: state.voiceConfigured }
         setStudioKeyStates(keyed)
       })
     }
@@ -39,4 +39,8 @@ export function useStudioStationLocked(objectId: string): boolean {
 /** What a locked station is missing, in plain words ('' when usable). */
 export function useStudioStationWhy(objectId: string): string {
   return useSyncExternalStore(subscribeStudioLocks, () => studioStationWhy(objectId), () => '')
+}
+
+export function useStudioVoiceReady(): boolean {
+  return useSyncExternalStore(subscribeStudioLocks, studioVoiceReady, () => false)
 }

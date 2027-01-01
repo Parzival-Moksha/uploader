@@ -5,8 +5,8 @@ import path from 'node:path'
 import { updateAcademy, academySnapshot } from './academy-server'
 import { findProfAgent, prepareProfEvidence, type ProfAgent } from './academy-prof-evidence-server'
 import { accountName, checkerAccounts, checkerEnv, checkerRosterPath } from './academy-checker-accounts'
-import { claudeCheckArgs, startCheckCli, type CheckResult } from './academy-checker-cli'
-import { resolveClaudeCli } from './claude-bin'
+import { claudeCheckArgs, codexCheckArgs, codexCheckPrompt, startCheckCli, type CheckResult } from './academy-checker-cli'
+import { resolveClaudeCli, resolveNpmCli } from './claude-bin'
 import { isProfTraineeKey, profProgressUpdate, profPrompt, type ProfVerdict } from './village/academy-prof'
 
 export interface ProfJob {
@@ -125,10 +125,11 @@ async function begin(input: Input, agent: ProfAgent, job: ProfJob): Promise<Star
   }
   const remaining = () => PROF_TIMEOUT_MS - (Date.now() - job.startedAt)
   const accounts = candidates.claude
+  let triedCodex = false
   let exhausted = candidates.exhausted
   const unavailable = () => exhausted
-    ? 'Academy reached a usage limit. No other Claude login is available right now. Nothing was marked.'
-    : 'Academy could not use any Claude login. Check sign-in and remaining usage. Nothing was marked.'
+    ? 'Academy reached a usage limit. No other Claude login or read-only Codex check is available right now. Nothing was marked.'
+    : 'Academy could not use any Claude login or read-only Codex. Check sign-in and remaining usage. Nothing was marked.'
 
   // Keep the same evidence and deadline across attempts. No automatic retry of a real verdict.
   async function nextAttempt(): Promise<{ outcome: Promise<CheckResult> } | null> {
@@ -150,7 +151,24 @@ async function begin(input: Input, agent: ProfAgent, job: ProfJob): Promise<Star
       // A missing executable cannot work with a different login.
       break
     }
-    return null
+    if (triedCodex || remaining() <= 0) return null
+    triedCodex = true
+    const model = await candidates.codex()
+    if (!model || remaining() <= 0) return null
+    let cli
+    try { cli = resolveNpmCli('codex') } catch { return null }
+    if (cli.shell) return null
+    const prompt = codexCheckPrompt(transcript, profPrompt({
+      agentName: input.agentName, skill: skill!, transcript: 'included below', folder: null,
+    }))
+    if (!prompt) return null
+    job.checker = 'Codex CLI · signed-in account · ' + model
+    step('checking the conversation in read-only mode')
+    const outcome = startCheckCli({
+      cli, args: codexCheckArgs(model), env: checkerEnv(), cwd: null,
+      prompt, timeoutMs: remaining(), onStep: step,
+    })
+    return outcome ? { outcome } : null
   }
 
   const fail = (message: string) => {

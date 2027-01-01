@@ -168,6 +168,7 @@ import {
 } from '../lib/spatial-web'
 import { clipCopying, makeStudioVideo } from '../lib/studio/studio-client'
 import { openStudioRecording } from '../lib/studio/studio-rules-client'
+import { isRetiredSpeakerStation } from '../lib/studio/station-decor'
 import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, studioCopyingLine, STUDIO_STATIONS, oneJobStationsToReset, stationById, stationStatus, stationStatusLine, stationValue } from '../lib/studio/studio-ids'
 import { studioSkillToLearn, studioStationKeychain } from '../lib/studio/studio-locks'
 import { noteStationTurn } from '../lib/studio/studio-notes'
@@ -2131,7 +2132,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     worldId: string,
     storedObjects?: SpatialWebObject[] | null,
   ): SpatialWebObject[] => {
-    const existing = Array.isArray(storedObjects) ? storedObjects : []
+    const existing = Array.isArray(storedObjects) ? storedObjects.filter(object => !isRetiredSpeakerStation(object)) : []
     if (!isWelcomeHubWorld(worldId)) return existing
     const altar = createPortalZeroGoogleFormsAltar()
     const testAltar = createPortalZeroGoogleTestAltar()

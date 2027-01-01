@@ -191,6 +191,8 @@ export interface BeginMove {
   agent: { id: string; name: string; runtime?: string | null }
   /** A replacement for a hand-over already in progress. */
   redirecting?: boolean
+  /** The engine advertises owner redirects and turn-end bookings. */
+  turnEnd?: boolean
   target: string
   label: string
   /** What the move lands in, for the words ("asks before every write"), or ''. */
@@ -203,10 +205,10 @@ export interface BeginMove {
   say: (text: string, kind: 'info' | 'error') => void
 }
 
-/** Starts a move. Refused (false) while one is already in flight for this agent: a second pick is not sent as a competing move. */
+/** Starts a move. Only engines that serialize redirects can accept another pick during a move. */
 export function beginMove(store: MoveStore, b: BeginMove): boolean {
   const { agent } = b
-  if (store.get().switching[agent.id] || store.get().cancelling[agent.id]) return false
+  if ((!b.turnEnd && store.get().switching[agent.id]) || store.get().cancelling[agent.id]) return false
   const from = agent.runtime || 'claude'
   const seq = store.get().seq + 1
   const setTo = b.lands ? `, set to: ${b.lands}` : ''
@@ -228,12 +230,15 @@ export function beginMove(store: MoveStore, b: BeginMove): boolean {
     else if (r.kind === 'failed' && (seenNow === undefined || (r.onTarget ? seenNow === b.target : seenNow === from))) b.say(r.text, 'error')
   })
   const finish = (result: { booked?: boolean } | null | undefined, error: unknown) => {
-    const outcome = settleMove(result, error)
+    const alreadyMoving = error && /is moving now: ask again/i.test(b.describe(error))
+    const outcome = alreadyMoving ? 'unsure' : settleMove(result, error)
     const text = outcome === 'booked' ? (b.redirecting
       ? `You picked ${b.label} for ${agent.name}${b.lands ? ` (${b.lands})` : ''}.`
-      : `${agent.name} moves to ${b.label} at its next pause${setTo}.`)
+      : `${agent.name} moves to ${b.label} ${b.turnEnd ? 'when this turn ends' : 'at its next pause'}${setTo}.`)
       : outcome === 'ready' ? readyText
+        : alreadyMoving ? `${agent.name} is already moving. Waiting for the engine to confirm the runtime.`
         : outcome === 'unsure' ? `No answer yet from the engine: ${agent.name} may still be moving to ${b.label}. This line updates when it has.`
+          : b.turnEnd ? `Runtime switch failed: ${b.describe(error)}.`
           : `Runtime switch failed: ${b.describe(error)}. ${agent.name} stays on ${b.fromLabel}.`
     store.dispatch({ type: 'done', agentId: agent.id, seq, outcome, text })
     if (outcome === 'booked' && store.get().latest[agent.id] === seq) b.say(text, 'info')

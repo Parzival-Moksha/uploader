@@ -1,3 +1,4 @@
+import { TITLE_PAIR_COUNTS, UPLOAD_PART_VALUES } from './output-options'
 // The Studio's names that the page needs too (no Node modules here: lib/studio/studio.ts imports node:path, which a
 // page bundle cannot load). See lib/studio/studio.ts for the rules.
 //
@@ -58,14 +59,13 @@ export const STUDIO_STATIONS: readonly StudioStation[] = [
   // (a world still set to them), no longer offered.
   { key: 'music', id: 'studio-music', label: 'Music', details: musicBeds(), legacy: ['calm', 'funk'], skill: 'musicbed' },
   // The five samples on the wall (Tyler, 2210dc50): 'on' alone is his default look.
-  { key: 'thumbnail', id: 'studio-thumbnail', label: 'Thumbnail', details: ['default', 'one-word', 'cinematic', 'editorial', 'screenshot'], skill: 'thumbnails' },
+  { key: 'thumbnail', id: 'studio-thumbnail', label: 'Title and thumbnails', details: [...TITLE_PAIR_COUNTS, 'default', 'one-word', 'cinematic', 'editorial', 'screenshot'], skill: 'thumbnails' },
   { key: 'illustration', id: 'studio-illustration', label: 'Illustration', details: [], skill: 'imagegen' },
   { key: 'voice', id: 'studio-voice', label: 'AI voice', details: [], skill: 'aivoice' },
-  { key: 'upload-text', id: 'studio-uploadtext', label: 'Upload text', details: [], skill: 'uploadtext' },
+  { key: 'upload-text', id: 'studio-uploadtext', label: 'Upload text', details: UPLOAD_PART_VALUES, skill: 'uploadtext' },
   // A count with no ceiling or a range (the owner, 2 Dec 14:06: "what if I want more than 10 shorts?").
   { key: 'shorts', id: 'studio-shorts', label: 'Shorts', details: [], skill: 'shorts', pattern: /^on:(count:[1-9]\d{0,2}|range:[1-9]\d{0,2}-[1-9]\d{0,2})$/ },
   { key: 'transcription', id: 'studio-transcription', label: 'Transcription', details: [], skill: 'transcription' },
-  { key: 'diarization', id: 'studio-diarization', label: 'Diarization', details: [], skill: 'diarization', noAuto: true },
   { key: 'prompt', id: 'studio-prompt', label: 'Prompt inside the video', details: [], skill: 'prompt' },
   // The owner's film idea (Tyler, 1 Dec): a small label top right naming each effect while it is in use.
   { key: 'fx-corner', id: 'studio-fxcorner', label: 'Effect labels', details: [], skill: null },
@@ -113,7 +113,6 @@ export function stationStatus(key: string): StationStatus {
 /** The station's one-line explainer, engraved on its plate's brass plaque (Tyler's list, 54ef0f5b); '' when none. */
 export function stationExplain(key: string): string {
   if (key === 'music' || key === 'sfx' || key === 'pacing') return ''
-  if (key === 'diarization') return 'AI shows who said what. Studio labels speakers locally. ElevenLabs Scribe can too.'
   return TYLER.explain?.[key] || ''
 }
 
@@ -130,7 +129,7 @@ export function stationStatusLine(key: string): string {
 }
 
 /** A station's options as the world's select carries them: Auto first (the default), Off, then On or one per detail.
- *  Diarization and Upload start at Off. */
+ *  Upload starts at Off. */
 export function stationOptions(station: StudioStation): Array<{ value: string; label: string }> {
   const title = (d: string) => d.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
   return [
@@ -258,6 +257,6 @@ export const STATION_CUES: Record<StationMode, { sound: string; vfx: 'hexstorm' 
 export const STATION_ACCENTS: Record<string, string> = {
   pacing: '#74d5ed',
   captions: '#fde68a', style: '#fb7185', hook: '#f97316', sfx: '#f59e0b', vfx: '#60a5fa', music: '#34d399',
-  thumbnail: '#f472b6', illustration: '#a78bfa', voice: '#2dd4bf', 'upload-text': '#e5e7eb', shorts: '#f43f5e',
-  transcription: '#93c5fd', diarization: '#c4b5fd', prompt: '#fcd34d', 'fx-corner': '#5eead4',
+  thumbnail: '#f472b6', illustration: '#a78bfa', voice: '#2dd4bf', 'upload-text': '#58d5b6', shorts: '#f43f5e',
+  transcription: '#93c5fd', prompt: '#fcd34d', 'fx-corner': '#5eead4',
 }

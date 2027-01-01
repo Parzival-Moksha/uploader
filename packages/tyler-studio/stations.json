@@ -14,15 +14,14 @@
     "thumbnail",
     "fillers",
     "pacing",
-    "prompt",
-    "diarization"
+    "prompt"
   ],
   "always": {
-    "transcription": "Turns speech into the words every other station uses."
+    "transcription": "Labels speakers automatically on this computer."
   },
   "soon": {
-    "illustration": "Not in Make Video yet.",
-    "voice": "Soon: an AI voice for narration (needs an ElevenLabs key)."
+    "illustration": "An editor must choose where pictures belong before Studio can add them.",
+    "voice": "Set up your ElevenLabs voice to use it for narration."
   },
   "explain": {
     "captions": "The words under the video, so people follow with the sound off.",
@@ -31,13 +30,10 @@
     "sfx": "Little whooshes and ticks on the cuts, so edits feel alive.",
     "vfx": "Quick zooms and transitions that keep the eye busy.",
     "music": "A music bed under your voice: calm, driving or funky.",
-    "thumbnail": "The picture people click on before they see the video.",
-    "illustration": "Pictures drawn into the video where words alone don't land.",
-    "voice": "A synthetic voice reads your script, no microphone needed.",
-    "upload-text": "Title, description and chapters, written from what you said.",
+    "thumbnail": "Pick how many pairs. The title and picture tell different parts of the story.",
+    "voice": "An AI voice reads narration you write for your video.",
+    "upload-text": "Choose the title suggestions, description, and chapter timestamps to make.",
     "shorts": "Your best minute, cut tall for phones: Shorts and TikTok.",
-    "transcription": "Turns your speech into text; every other station builds on it.",
-    "diarization": "Tells who is speaking when, on this computer, no key: each voice gets its own caption colour.",
     "prompt": "Say 'note to the editor' or 'cut this' while recording: those lines leave the film and Tyler acts on them.",
     "fx-corner": "Names each effect on screen as it happens, and in a film of the Studio each station as you set it up, so viewers learn.",
     "upload": "Uploads your finished video to YouTube. Upload text writes the title, chapters and description.",

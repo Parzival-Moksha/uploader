@@ -20,11 +20,14 @@ interface LoginState {
 }
 interface Account { id: string; configDir?: string; token?: string; priority?: number }
 interface Runtime {
-  found?: boolean; loggedIn?: boolean
+  found?: boolean; ready?: boolean; loggedIn?: boolean; problem?: string
+  adapter?: { found?: boolean }
+  version?: string
+  models?: { current?: string; list?: { id?: string }[] }
 }
 interface Health {
   accounts?: { accounts?: LoginState[]; allExhausted?: boolean; villageDefault?: string }
-  runtimes?: { claude?: Runtime }
+  runtimes?: { codex?: Runtime; claude?: Runtime }
 }
 
 export function checkerRosterPath(): string {
@@ -38,19 +41,23 @@ function localFile<T>(name: string, override?: string): T | null {
   } catch { return null }
 }
 
-// Use the health reader on the local engine without redirects.
-async function engineRead<T>(): Promise<T | null> {
+// No page-supplied host, redirects or plan changes. The no-argument planMove
+// query reports each runtime's remaining usage and whether it bills per token.
+async function engineRead<T>(plan = false): Promise<T | null> {
   const local = engineHttpBase('local')
   if (!local) return null
   try {
     const token = clientToken()
-    const response = await fetch(new URL('/health', local), {
-      headers: token ? { 'x-oasis-token': token } : {},
-      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(1500),
+    const response = await fetch(new URL(plan ? '/api/cmd' : '/health', local), {
+      ...(plan ? { method: 'POST', body: JSON.stringify({ cmd: 'planMove' }) } : {}),
+      headers: { ...(token ? { 'x-oasis-token': token } : {}), ...(plan ? { 'content-type': 'application/json' } : {}) },
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(plan ? 3000 : 1500),
     })
     if (!response.ok) return null
     const result = await response.json()
+    // Both the HTTP handler and the planMove command return an { ok, data } envelope.
     if (result?.ok !== true) return null
+    if (plan) return result.data?.ok === true ? result.data.data as T : null
     return result as T
   } catch { return null }
 }
@@ -127,22 +134,47 @@ export async function checkerAccounts() {
       seen.add(key)
       return true
     })
-  return { claude, exhausted: Boolean(live?.allExhausted || quotasOut.size) }
+  return { claude, exhausted: Boolean(live?.allExhausted || quotasOut.size), codex: () => codexModel(health) }
+}
+
+async function codexModel(health: Health | null): Promise<string | null> {
+  const runtime = health?.runtimes?.codex
+  if (!runtime || runtime.found === false || runtime.loggedIn === false || runtime.problem) return null
+  // A direct exec needs the signed-in CLI, not the engine's optional ACP adapter.
+  const direct = runtime.found && runtime.loggedIn && runtime.version && runtime.adapter?.found === false
+  if (!runtime.ready && !direct) return null
+  const held = localFile<{ apps?: { codex?: { until?: number } } }>('agent-engine.apps-out.local.json')
+  if (ms(held?.apps?.codex?.until) > Date.now()) return null
+  type App = { id: string; problem: string | null; perToken: boolean; left: number | null }
+  const plan = await engineRead<{ apps: App[] }>(true)
+  const app = Array.isArray(plan?.apps) ? plan.apps.find(item => item?.id === 'codex') : null
+  if (!app || app.perToken !== false) return null
+  if (app.left !== null && !(typeof app.left === 'number' && app.left > 0 && app.left <= 1)) return null
+  if (app.problem !== null && !(direct && app.problem === 'not set up and signed in on this computer')) return null
+  // Ask the CLI for an explicit model so status is meaningful even without a model event.
+  const available = Array.isArray(runtime?.models?.list) ? runtime.models.list.map(m => m?.id) : []
+  const valid = (id: unknown): id is string => typeof id === 'string' && /^gpt-[a-z0-9.-]{1,48}$/i.test(id)
+  return available.find(id => valid(id) && /mini/i.test(id)) || (valid(runtime?.models?.current) ? runtime.models.current : available.find(valid)) || 'gpt-5.4-mini'
 }
 
 // A checker gets the standard OS paths, proxy/CA setup and exactly one login.
 // No agent sockets, API keys, alternate billing providers, CLI flags or engine token.
-export function checkerEnv(account: Account): NodeJS.ProcessEnv {
-  const base = buildClaudeCliEnv()
+export function checkerEnv(account?: Account): NodeJS.ProcessEnv {
+  const base = account ? buildClaudeCliEnv() : process.env
   const env = Object.fromEntries(Object.entries(base).filter(([name]) =>
     /^(path|pathext|systemroot|windir|comspec|home|userprofile|homedrive|homepath|appdata|localappdata|temp|tmp|tmpdir|lang|lc_all|username|user|shell|https?_proxy|all_proxy|no_proxy|node_extra_ca_certs|ssl_cert_file|ssl_cert_dir)$/i.test(name)
   )) as NodeJS.ProcessEnv
-  env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
-  env.DISABLE_AUTOUPDATER = '1'
-  if (base.CLAUDE_CODE_GIT_BASH_PATH) env.CLAUDE_CODE_GIT_BASH_PATH = base.CLAUDE_CODE_GIT_BASH_PATH
-  if (account.configDir) env.CLAUDE_CONFIG_DIR = account.configDir
-  else if (account.token) env.CLAUDE_CODE_OAUTH_TOKEN = account.token
-  else if (base.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = base.CLAUDE_CONFIG_DIR
+  if (account) {
+    env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
+    env.DISABLE_AUTOUPDATER = '1'
+    if (base.CLAUDE_CODE_GIT_BASH_PATH) env.CLAUDE_CODE_GIT_BASH_PATH = base.CLAUDE_CODE_GIT_BASH_PATH
+    if (account.configDir) env.CLAUDE_CONFIG_DIR = account.configDir
+    else if (account.token) env.CLAUDE_CODE_OAUTH_TOKEN = account.token
+    else if (base.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = base.CLAUDE_CONFIG_DIR
+  } else {
+    if (base.CODEX_HOME) env.CODEX_HOME = base.CODEX_HOME
+    env.NO_BROWSER = '1'
+  }
   return env
 }
 

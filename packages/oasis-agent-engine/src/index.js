@@ -67,7 +67,6 @@ import { RestoreStarts, RESTORE_START_GAP_MS, RESTORE_IDENTITY_CHECK_MS, stillHo
 import { loadWatched, saveWatched, watchedEntries, watchedToRestore } from './watched.js';
 import { earlyVoicePiece, keepVoiceTyping, openVoiceFolder, takeVoiceMessage, voiceKeptStats, messageEngineDefault, messageIsLocal, stopMessageEars, warmMessageEars } from './scribe.js';
 import { handleVoiceSettings } from './voice-settings.js';
-import { conversation } from './conversation.js';
 import { takePictures } from './pictures.js';
 import { resolveClaude } from './claude.js';
 import { poolKeyFor } from './pi-pool.js';
@@ -431,6 +430,11 @@ function withoutCalls(event) {
 }
 
 const hub = {
+  // Leave new work in the durable journal. The new harness drains it after
+  // hand-over. A cut-off session must still be allowed to finish restoring.
+  // Take it back removes the booking immediately, but the child may still owe
+  // cancellation receipts. Keep fresh mail behind those UUIDs until replay.
+  holdForMove: (a) => !!a.recallingForMove || !!a.withdrawnForMove || (a.bookedMove?.asker === 'person' && !hub.restoreSessionHeld(a.id)),
   strictOn: () => strictOn(),
   /** An agent took in a message sent with a credit intent (agent.js takeMessage): what its work counts on from `noteAt`. */
   takeCredit(agentId, credit, noteAt) { try { missionState.take(agentId, credit, Date.now(), noteAt); } catch { /* the books never break a turn */ } },
@@ -438,6 +442,11 @@ const hub = {
   takeOwnerTab(agentId, info) { try { onlineTravel.takeTurnTab(agentId, info); } catch { /* never break a turn */ } },
   clearOwnerTab(agentId) { try { onlineTravel.clearOwnerTab(agentId); } catch { /* never break a turn */ } },
   emit(agentId, kind, payload = {}) {
+    if (kind === 'turn.end') setImmediate(() => {
+      const agent = agents.get(agentId);
+      if (agent?.bookedMove?.asker === 'person') checkMove(agent);
+      else if (agent?.withdrawnForMove) releaseMoveQueue(agent);
+    });
     if (kind === 'turn.end' || kind === 'exit' || kind === 'removed') {
       try { onlineTravel?.clearOwnerTab(agentId); } catch { /* not set up yet */ }
     }
@@ -1177,19 +1186,26 @@ function moveInput(a, to, { ran, plan = null }) {
 // changeRuntime checks everything again at that moment.
 async function runBooked(a, { takeOver = false } = {}) {
   const b = a.bookedMove;
+  const first = b.asker === 'person';
   // The helper clock belongs to this booking and this pause: a new turn (it ends later) or a new booking starts it again
   // (Merge Goat: a helper started by a later turn must get its own grace, not the one of an earlier pause).
   const clock = `${b.at}:${a.turnEndedAt || 0}`;
   if (a.bookedHelpersKey !== clock) { a.bookedHelpersKey = clock; a.bookedHelpersSince = null; a.bookedLookAt = 0; }
-  if (Date.now() < (a.bookedLookAt || 0)) return; // it waited for helpers: look again every 30 s, the listing is a PowerShell over every process
+  if (a.moveNowBooking !== b && Date.now() < (a.bookedLookAt || 0)) return; // it waited for helpers: look again every 30 s, the listing is a PowerShell over every process
   const helpers = typeof a.helpers === 'function' ? await a.helpers().catch(() => []) : [];
-  if (agents.get(a.id) !== a || (a.switchingNow && !takeOver) || a.bookedMove !== b || !a.isIdle({ takeOver })) return;
-  if (takeOver && (a.stopHeld || hub.stopping?.())) return;
+  if (agents.get(a.id) !== a || (a.switchingNow && !takeOver) || a.bookedMove !== b || !a.isIdle({ takeOver: first || takeOver })) return;
+  if (hub.stopping() || a.drainHeld || (takeOver && a.stopHeld)) return;
   a.bookedHelpersSince = helpers.length ? (a.bookedHelpersSince || Date.now()) : null;
   const label = runtimeLabel(b.runtime);
   // A refill or an ACP exit can clear the hold during hand-over. The journal still goes along.
-  const held = takeOver || a.agyHeld || a.planHeld || a.parked || a.offline || a.notOpened;
-  const d = bookingDecision({ booking: b, mode: a.permissionMode || null, helpers, helpersFor: a.bookedHelpersSince ? Date.now() - a.bookedHelpersSince : 0, graceMs: HELPER_GRACE_MS, restoring: hub.restoreSessionHeld(a.id), queued: held ? 0 : journal.queuedFor(a.id).length });
+  const held = first || takeOver || a.agyHeld || a.planHeld || a.parked || a.offline || a.notOpened;
+  const explicit = first && a.moveNowBooking === b;
+  const d = bookingDecision({ booking: b, mode: a.permissionMode || null, helpers: explicit ? [] : helpers, helpersFor: a.bookedHelpersSince ? Date.now() - a.bookedHelpersSince : 0, graceMs: HELPER_GRACE_MS, restoring: hub.restoreSessionHeld(a.id), queued: held ? 0 : journal.queuedFor(a.id).length });
+  const waiting = d.do === 'wait' && helpers.length && first ? b : null;
+  if (waiting !== a.waitingForHelper) {
+    a.waitingForHelper = waiting;
+    scheduleSnapshot();
+  }
   if (d.do === 'wait') {
     // A subagent holds with no time limit: every 30 s. Helper programs: not sooner than their grace ends, not later than 30 s.
     const left = helpers.some((h) => String(h).startsWith('subagent ')) ? 30_000 : HELPER_GRACE_MS - (a.bookedHelpersSince ? Date.now() - a.bookedHelpersSince : 0);
@@ -1201,12 +1217,21 @@ async function runBooked(a, { takeOver = false } = {}) {
   if (!places) return;
   a.bookedMove = null;
   a.bookedHelpersSince = null;
+  if (takeOver && b.runtime === (a.runtime || 'claude')) {
+    // The owner chose to stay while an automatic transfer was stopping.
+    a.persist();
+    scheduleSnapshot();
+    return;
+  }
   if (d.do === 'drop') {
     hub.emit(a.id, 'notice', { subtype: 'move-booked', text: failedLine(label, d.why) });
     hub.log(`[${a.name}] booked move to ${b.runtime} dropped: ${d.why}`);
     a.persist();
     scheduleSnapshot();
     return;
+  }
+  if (explicit && helpers.length) {
+    hub.emit(a.id, 'notice', { subtype: 'move-booked', text: 'Move now requested while helpers were still running.' });
   }
   if (d.stopped.length) {
     const lost = `${a.name} moved to ${label} after its helpers kept running ${HELPER_GRACE_MS >= 60_000 ? `${Math.round(HELPER_GRACE_MS / 60_000)} min` : `${Math.round(HELPER_GRACE_MS / 1000)} s`} past its turn; these were still running and stopped: ${d.stopped.join(', ')}`;
@@ -1215,7 +1240,7 @@ async function runBooked(a, { takeOver = false } = {}) {
   }
   try {
     if (takeOver) a.switchingNow = false; // no await before the replacement takes the same agent
-    await commands.changeRuntime({ agentId: a.id, runtime: b.runtime, model: b.model, effort: b.effort, endpoint: b.endpoint, mode: b.mode, sessionId: b.sessionId, book: true, askedBy: b.by, [BOOKED]: { person: b.asker === 'person', promised: b.promised || null, takeOver } }, null, undefined);
+    await commands.changeRuntime({ agentId: a.id, runtime: b.runtime, model: b.model, effort: b.effort, endpoint: b.endpoint, mode: b.mode, sessionId: b.sessionId, book: true, askedBy: b.by, [BOOKED]: { person: b.asker === 'person', promised: b.promised || null, takeOver: first || takeOver } }, null, undefined);
   } catch (e) {
     hub.emit(a.id, 'notice', { subtype: 'move-booked', text: failedLine(label, e.message) });
     hub.log(`[${a.name}] booked move to ${b.runtime} failed: ${e.message}`);
@@ -1505,13 +1530,29 @@ async function tryClaudeAccount(a, still) {
   hub.log(`[${a.name}] could not go back to its Claude account (${String(why).slice(0, 240)}): it stays on Antigravity`);
 }
 
-setInterval(() => {
-  for (const a of agents.values()) {
-    if (a.kind !== 'owned' || !bookingDue(a)) continue;
-    a.movingNow = true;
-    runBooked(a).catch((e) => hub.log(`[${a.name}] booked move check failed: ${e.message}`)).finally(() => { a.movingNow = false; });
-  }
-}, 5_000).unref();
+function releaseMoveQueue(a) {
+  // Start the restored queue at a clean turn boundary. Otherwise Claude
+  // can count several serial prompts against the same finishing turn.
+  if (a.withdrawnForMove && a.turnRunning) return;
+  if (!a.recallingForMove) a.withdrawnForMove = false;
+  if (agents.get(a.id) !== a || hub.stopping() || a.cuttingForMove || a.recallingForMove || a.switchingNow || a.bookedMove || a.stopHeld || a.drainHeld || a.parked || a.offline) return;
+  a.pump?.();
+  a.sendChain = a.sendChain.then(async () => {
+    await a.untilSetUp?.();
+    if (a.proc) await a.flushLeftovers();
+  }).catch(e => hub.log(`[${a.name}] waiting messages: ${e.message}`));
+}
+
+function checkMove(a) {
+  if (agents.get(a.id) !== a || a.kind !== 'owned' || a.drainHeld || a.cuttingForMove || a.recallingForMove || !bookingDue(a) || hub.stopping()) return;
+  a.movingNow = true;
+  const first = a.bookedMove.asker === 'person';
+  runBooked(a).catch(e => hub.log(`[${a.name}] booked move check failed: ${e.message}`)).finally(() => {
+    a.movingNow = false;
+    if (first && !a.bookedMove) releaseMoveQueue(a);
+  });
+}
+setInterval(() => { for (const a of agents.values()) checkMove(a); }, 5_000).unref();
 const WARM_COMPACT_ORIGIN = Object.freeze({ kind: 'sender', name: 'Warm compaction' });
 setInterval(() => {
   for (const a of agents.values()) {
@@ -1920,10 +1961,6 @@ const commands = {
   installEars() { return startEarsInstall((m) => hub.log(m)); },
   /** The helper's setup as it stands (read-only: the page's line while it sets itself up, Settings > Sound). */
   earsSetup() { return { ...earsSetupState(), cloudReady: hasLiveScribe() }; },
-  conversation(request, ws, ctx) {
-    if (!ws || !fromOwnersPage(ctx)) throw new Error('Only your Oasis page can transcribe a conversation.');
-    return conversation(request);
-  },
   /** Settings > Sound > Voice messages: Whisper Turbo picked: install the graphics-card add-on now (once); asked again, its progress. */
   earsGpuAddon({ install }) { return install ? startGpuAddonInstall((m) => hub.log(m)) : gpuAddonState(); },
   /** Cohere Nano for voice messages, local: its add-on's state, or install it (once). */
@@ -2642,13 +2679,13 @@ const commands = {
     if (a.building?.onlineMission) throw new Error(`${a.name} is an isolated online-mission builder and stays on Claude`);
     const to = String(runtime || '').toLowerCase();
     if (to !== 'claude' && !ACP_RUNTIMES[to]) throw new Error(`unknown runtime ${runtime ?? ''} (claude, ${Object.keys(ACP_RUNTIMES).join(', ')})`);
-    // Only a choice from the panel may replace an automatic hand-over. A second command never
+    // Only a choice from the panel may redirect a hand-over. A second command never
     // starts another concurrent move, and all the usual mode, lock and destination checks still run.
     const automatic = Boolean(plan || (!ctx && !booked && askedBy));
-    const replace = a.switchingNow?.automatic && book === true && ctx && fromOwnersPage(ctx);
+    const ownerPick = book === true && ctx && fromOwnersPage(ctx);
+    const replace = a.switchingNow && ownerPick;
     if (a.switchingNow && !replace) throw new Error(`${a.name} is moving now: ask again when it has moved`);
     const from = a.runtime || 'claude';
-    if (from === to) throw new Error(`${a.name} already runs on ${to}`);
     if (a.remote) throw new Error(`${a.name} runs on another machine: its runtime is that machine's`);
     // Without a caller it is the engine itself: a booking says who asked for it, any other move of its own names itself.
     const asker = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : (booked ? !booked.person : Boolean(plan || askedBy)) ? { kind: 'sender', name: 'the Oasis engine' } : { kind: 'owner', via: 'oasis' };
@@ -2665,6 +2702,21 @@ const commands = {
     // Everything he can change while a move waits (the summary, the old process stopping) is judged here, and judged
     // again after every wait: a lock, an allowed list, Strict or a mode set meanwhile holds (Hacker 1922, 24 Dec).
     const promised = booked ? booked.promised : typeof said === 'string' ? said : null;
+    const moving = { to, automatic, person: asker.kind === 'owner', target: { chosen, promised, model: model || null, effort: effort || null, sessionId: sessionId || null } };
+    if (from === to && !replace) {
+      // A late duplicate can arrive before the page receives the new snapshot.
+      // Compare both the original choice and what the new process still runs.
+      const last = a.lastOwnerMove;
+      if (ownerPick && last) {
+        lockGuard(a, _ws, ctx, 'runtime');
+        moving.target.endpoint = to === 'pi' ? endpointForPiMove(endpoint) : null;
+        if (last.key === JSON.stringify(moving.target) && last.mode === a.permissionMode &&
+            last.model === a.model && last.effort === a.effort) {
+          return { ok: true, repeat: true, from, to, data: a.snapshot() };
+        }
+      }
+      throw new Error(a.name + ' already runs on ' + to + '. No settings were changed');
+    }
     const startMode = a.permissionMode || null;
     const ran = modeItRan(a); // read now: after the move began its process is gone
     const decide = () => {
@@ -2674,6 +2726,9 @@ const commands = {
       // A locked agent's settings change only from his page.
       lockGuard(a, _ws, ctx, 'runtime');
       // A mode he set while the move waited is his newest word: it goes before the move's own.
+      // Re-read the complete choice after each await, including the final
+      // process exit. No messages run on a superseded model or mode.
+      const { chosen, promised } = moving.target;
       const r = decideMove({ ...moveInput(a, to, { ran, plan }), chosen, byPerson: asker.kind === 'owner', changed: (a.permissionMode || null) !== startMode });
       if (r.refuse) throw new Error(r.refuse);
       // What the menu promised before the press still has to be true, also when a booked move runs much later.
@@ -2696,23 +2751,54 @@ const commands = {
       const rp = runtimesCached()?.pi;
       if (rp && rp.nodeOk === false && !process.env.OASIS_PI_BIN) throw new Error(rp.nodeLine);
     }
+    moving.target.endpoint = piEndpoint;
+    if (replace && a.switchingNow.to === to && !a.switchingNow.automatic) {
+      // Only a fully validated owner choice can amend another owner choice.
+      // Session history and Pi's context budget were already read for this move.
+      const active = a.switchingNow;
+      if (!active.person || active.target.sessionId !== moving.target.sessionId ||
+          JSON.stringify(active.target.endpoint) !== JSON.stringify(piEndpoint)) {
+        throw new Error('This handover already has a session or address. Its settings were not changed.');
+      }
+      const repeat = JSON.stringify(active.target) === JSON.stringify(moving.target);
+      if (!repeat) active.target = moving.target;
+      // Picking the running destination supersedes an intervening redirect.
+      if (a.bookedMove) {
+        a.bookedMove = null;
+        a.persist();
+        scheduleSnapshot();
+      }
+      return { ok: true, booked: true, moving: true, repeat, from, to, data: a.snapshot() };
+    }
     // Somebody else than the owner asks for a move and the pace of Claude starts has no room: booked too (24 Dec: 17 at once).
     const his = asker.kind === 'owner';
     const places = busy || his || !ctx ? () => {} : moveStarts(a, to);
     if (busy || !places) {
       // Every check above ran now, so a booking that cannot work is refused at his click, not discovered later. The last pick wins.
       a.bookedMove = cleanBooking({ runtime: to, model, effort, endpoint: piEndpoint, mode: chosen, fromMode: a.permissionMode || null, sessionId, at: Date.now(), asker: his ? 'person' : 'other', promised, by: ctx ? originWords(asker) : String(askedBy || 'the owner').slice(0, 100) });
-      hub.emit(a.id, 'notice', { subtype: 'move-booked', text: bookedLine(runtimeLabel(to)) });
+      const line = replace ? `Next destination: ${runtimeLabel(to)}.`
+        : his && a.turnRunning ? `Moves to ${runtimeLabel(to)} when this turn ends.` : bookedLine(runtimeLabel(to));
+      hub.emit(a.id, 'notice', { subtype: 'move-booked', text: line });
       hub.log(`[${a.name}] runtime move to ${to} booked for its next pause (asked by ${ctx ? originWords(asker) : String(askedBy || 'the owner').slice(0, 100)})`);
       a.persist();
       scheduleSnapshot();
+      if (his && !replace) {
+        // Do this now. After a result the CLI may already have dispatched
+        // its private queue before the engine sees that result.
+        if (a.turnRunning && a.recallForMove && !a.recallingForMove) {
+          a.recallingForMove = a.recallForMove().catch(e => hub.log('Claude queue recall: ' + e.message)).finally(() => {
+            a.recallingForMove = null;
+            if (a.bookedMove) checkMove(a);
+            else releaseMoveQueue(a);
+          });
+        } else setImmediate(() => checkMove(a));
+      }
       return { ok: true, booked: true, from, to, data: a.snapshot() };
     }
     a.bookedMove = null; // a move made now replaces any booking
     const heldBefore = Boolean(a.stopHeld);
-    const moving = { to, automatic };
     a.switchingNow = moving;
-    if (a.parked) scheduleSnapshot();
+    scheduleSnapshot();
     let stopped = false;
     try {
     const identity = a.identity || a.sessionId || null;
@@ -2789,6 +2875,7 @@ const commands = {
     }
     // From here to addAgent nothing waits: what he has set by now is what the new one starts with.
     const { nextMode, standing, changed, held, before, raised, lands } = decide();
+    ({ model, effort } = moving.target);
     // Its Claude settings (allowed tools and rules, account pin, model, effort) ride along on the other runtime and
     // come back with it, so there and back gives back what it had.
     const claudeSide = from === 'claude'
@@ -2828,6 +2915,9 @@ const commands = {
     if (to === 'claude' && a.locked) spec.locked = true;
     if (to === 'claude' && a.allowedOnly) spec.allowedOnly = true;
     const next = to === 'claude' ? new Agent(spec, hub) : new HermesAgent({ ...spec, runtime: to, ...(piEndpoint ? { endpoint: piEndpoint } : {}) }, hub);
+    if (his) next.lastOwnerMove = {
+      key: JSON.stringify(moving.target), mode: next.permissionMode, model: next.model, effort: next.effort,
+    };
     // Moved because a plan ran out: where it goes back to. Any other move is somebody's choice, and it stays there.
     next.planHome = plan?.home ? { ...(changed ? hisOwnMode(plan.home) : plan.home), awayMode: next.permissionMode || null } : null;
     next.cameFrom = a.notOpened ? a.cameFrom || null : { runtime: from, sessionId: oldSession }; // its last session that took it in (planGoHome)
@@ -2851,6 +2941,12 @@ const commands = {
       const made = noteFor(next, files);
       if (made) { next.moveNote = made.note; next.lastMoveNote = made.brief; next.lastContext = next.withNote(null); }
     } catch (e) { hub.log(`[${a.name}] move note: ${e.message}`); }
+    // A deliberate move lands before the latest page choice runs. Carry the
+    // booking, including the promised mode, before starting the next harness.
+    if (a.bookedMove?.asker === 'person' && a.bookedMove.runtime !== to) {
+      next.bookedMove = { ...a.bookedMove };
+      if (next.bookedMove.fromMode === (a.permissionMode || null)) next.bookedMove.fromMode = next.permissionMode || null;
+    }
     addAgent(next);
     hub.emit(next.id, 'thread', { from: oldSession, why: `runtime ${from} -> ${to}` });
     if (next.moveNote) try { lateSummaries.keep(next, missing, { from: runtimeLabel(from), to: runtimeLabel(to) }); } catch (e) { hub.log(`[${a.name}] the summary for later was not kept: ${e.message}`); }
@@ -2861,6 +2957,7 @@ const commands = {
     // Nothing waits for it and he did not ask for this move: it starts with its next message.
     if (to === 'claude' && !his && !carry) next.rest(); else next.start();
     if (a.drainHeld) next.drainHeld = true; // held for the engine restart he asked for: they go out after it (releaseHeld)
+    else if (next.bookedMove) setImmediate(() => checkMove(next));
     else if (carry) {
       next.sendChain = next.sendChain
         .then(async () => { await next.untilSetUp?.(); await next.flushLeftovers(); })
@@ -2887,7 +2984,7 @@ const commands = {
         }
       } finally {
         if (a.switchingNow === moving) a.switchingNow = false;
-        if (agents.get(a.id) === a && a.parked) scheduleSnapshot();
+        if (agents.get(a.id) === a) scheduleSnapshot();
       }
       // The move did not happen: what was held for it goes out where the agent still is. Stopped for it already: it starts
       // again (a parked or offline one is started when its account or the line is back). One whose turn died while the line
@@ -2908,11 +3005,36 @@ const commands = {
     for (const to of ['claude', ...Object.keys(ACP_RUNTIMES)]) if (to !== (a.runtime || 'claude')) offers[to] = moveOffer({ ...moveInput(a, to, { ran }), byPerson });
     return { ok: true, data: { strict: strictOn(), offers } };
   },
+  // The turn is interrupted only by this explicit press. A stale button
+  // cannot stop an agent now doing different work on its new runtime.
+  async moveBookedNow({ agentId, at }, ws, ctx) {
+    if (!ctx || !fromOwnersPage(ctx)) throw new Error('Only the owner can move an agent now');
+    const a = getAgent(agentId, { owned: true });
+    lockGuard(a, ws, ctx, 'runtime');
+    if (a.switchingNow || a.bookedMove?.asker !== 'person' || a.bookedMove.at !== at) return { ok: true, data: a.snapshot() };
+    const booking = a.bookedMove;
+    if (a.cuttingForMove || a.moveNowBooking === booking) return { ok: true, data: a.snapshot() };
+    if (a.turnRunning) {
+      a.cuttingForMove = true;
+      try {
+        onlineTravel.cancelAgent(a.id, 'cancelled');
+        const result = await a.interrupt({ byOwner: true, forMove: true });
+        if (!result.ok && a.turnRunning) return result;
+        // waitingForMove converts this journal entry to the move-specific
+        // carry-on and puts it before any waiting work, even across redirects.
+        if (result.ok) a.oweCarryOn(RESUME_TEXT);
+      } finally { a.cuttingForMove = false; }
+    }
+    if (a.bookedMove === booking) a.moveNowBooking = booking;
+    if (!a.bookedMove) releaseMoveQueue(a);
+    else checkMove(a);
+    return { ok: true, data: a.snapshot() };
+  },
   /** Takes a booked runtime move back (the panel's "Take it back"). Asked by the owner, a named sender or Anorak, as the move itself. */
   cancelRuntimeMove({ agentId, agent } = {}, _ws, ctx) {
     const a = findAgent(agentId ?? agent);
     if (!a || a.kind !== 'owned') throw new Error(a ? `${a.name} runs in another window` : `unknown agent ${agentId ?? agent ?? ''}`);
-    if (a.switchingNow && !(a.switchingNow.automatic && a.bookedMove && ctx && fromOwnersPage(ctx))) throw new Error(`${a.name} is moving now: it cannot be taken back`);
+    if (a.switchingNow && !(a.bookedMove && ctx && fromOwnersPage(ctx))) throw new Error(`${a.name} is moving now: it cannot be taken back`);
     const asker = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : { kind: 'owner', via: 'oasis' };
     const lead = isLead(asker);
     if (!(asker.kind === 'owner' || asker.kind === 'sender' || lead)) throw new Error(`${a.name}'s booked move is taken back by ${originWords(asker)}: only the owner, a named sender or Anorak may`);
@@ -2920,6 +3042,7 @@ const commands = {
       const label = runtimeLabel(a.bookedMove.runtime);
       a.bookedMove = null;
       hub.emit(a.id, 'notice', { subtype: 'move-booked', text: takenBackLine(label) });
+      releaseMoveQueue(a);
       a.persist();
       scheduleSnapshot();
     }

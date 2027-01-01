@@ -10,11 +10,9 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { useOasisStore } from '../../store/oasisStore'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { useInputManager, useUILayer } from '../../lib/input-manager'
-import { createLazyPanel } from '../forge/lazy-panels'
 import { AcademyProfileProgress } from './AcademyProfileProgress'
 import { refreshAcademyProfile } from './academy-store'
 import { requestProfCheck, watchProfCheck, type ProfJobView } from '../../lib/village/academy-prof-client'
-import { isLocalAcademyPlay, isLocalGame } from '../../lib/village/local-academy-play-ids'
 import {
   OASIS_TRAINEE,
   academyKeyAction,
@@ -59,11 +57,6 @@ import { getKeychainState, openKeychain, refreshKeychainIfOlder, subscribeKeycha
 import { AcademyTraineeSelect } from './AcademyGuide'
 import { SkillLabel, SkillParts, sheetBack } from './SkillParts'
 import { KitButton, KitCard, KitChip, KitPanel, useKitStyle } from '../ui-kit'
-
-const LocalAcademyPlaySheet = createLazyPanel(
-  () => import('./LocalAcademyPlaySheet').then(mod => mod.LocalAcademyPlaySheet),
-  { label: 'Academy game' },
-)
 
 const LOOK_WORD: Record<AcademyNodeLook, string> = { locked: 'locked', available: 'ready to learn', claimed: 'claimed', verified: 'works' }
 /** The prompt's last line: one agent learns it, all of them have it. */
@@ -190,15 +183,11 @@ export function AcademySheet({ skill, content, trainee: marks, trainees }: { ski
   const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
   const [busy, setBusy] = useState(false)
   const kit = useKitStyle()
-  const [plainFor, setPlainFor] = useState<string | null>(null)
-  const { readerMap, agent } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
-  const canPlay = isLocalAcademyPlay(skill.id)
-  const playView = canPlay && plainFor !== skill.id
-  const isServerSkill = content.skills.some(item => item.id === skill.id)
+  const { readerMap } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
   // Which of its keys you hold (the keychain looks once per skill opened; the server reuses a look for 45 s).
   const keychainKeys = useSyncExternalStore(subscribeKeychain, () => getKeychainState().keys, () => getKeychainState().keys)
   const held = useMemo(() => new Map(keychainKeys.map(item => [item.id, item.state])), [keychainKeys])
-  useEffect(() => { if (!playView) void refreshKeychainIfOlder() }, [skill.id, playView])
+  useEffect(() => { void refreshKeychainIfOlder() }, [skill.id])
   useEffect(() => {
     const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
     window.addEventListener('resize', onResize)
@@ -246,12 +235,12 @@ export function AcademySheet({ skill, content, trainee: marks, trainees }: { ski
   )
   const footerHint = sheetFooterHint(look, needs, skill.xp)
   const [prof, setProf] = useState<ProfJobView | null>(null)
-  const profKey = reading && !playView && isServerSkill ? `${reading.key}|${skill.id}` : ''
+  const profKey = reading ? `${reading.key}|${skill.id}` : ''
   const watcher = useRef<ReturnType<typeof watchProfCheck> | null>(null)
   useEffect(() => {
     setProf(null)
     setBusy(false)
-    if (!reading || playView || !isServerSkill) return
+    if (!reading) return
     const current = watchProfCheck(reading.key, skill.id, setProf, passed => {
       void refreshAcademy()
       if (passed) void refreshAcademyProfile()
@@ -278,25 +267,6 @@ export function AcademySheet({ skill, content, trainee: marks, trainees }: { ski
   }
   const checking = prof?.state === 'checking'
 
-  if (playView && isLocalAcademyPlay(skill.id)) {
-    return (
-      <LocalAcademyPlaySheet
-        skillId={skill.id}
-        levels={content.levels}
-        agent={agent}
-        readerMap={readerMap}
-        side={geometry.side}
-        margin={geometry.margin}
-        zIndex={zIndex}
-        baseStyle={style}
-        onClose={closeAcademyReader}
-        onOpenSkill={(id, fromMap) => { setPlainFor(null); openAcademyReader(id, fromMap) }}
-        onShowPlain={() => setPlainFor(skill.id)}
-        onLazyError={() => setPlainFor(skill.id)}
-      />
-    )
-  }
-
   return (
     <div
       role="dialog"
@@ -317,7 +287,6 @@ export function AcademySheet({ skill, content, trainee: marks, trainees }: { ski
               <span>about {skill.mins} min</span>
               {/* The map shows it above its own bar. */}
               {!readerMap && <AcademyProfileProgress trainee={trainee} skills={content.skills} />}
-              {canPlay && <KitChip data-academy-play-back onClick={() => setPlainFor(null)}>Play it</KitChip>}
             </div>
             <p className="mb-3 text-[15px] leading-snug">{skill.what}</p>
 
@@ -366,47 +335,39 @@ export function AcademySheet({ skill, content, trainee: marks, trainees }: { ski
 
           {/* "It works" is your own word. The Academy's check marks nothing before its answer. */}
           <div className="flex shrink-0 flex-col gap-1.5 border-t pt-2" style={{ borderColor: 'color-mix(in srgb, currentColor 25%, transparent)' }}>
-            {isLocalAcademyPlay(skill.id) && !isServerSkill ? (
-              <KitButton variant="primary" data-academy-play-back-cta className="min-h-[44px] w-full text-[16px]" onClick={() => setPlainFor(null)}>
-                {isLocalGame(skill.id) ? 'Play this game' : 'Play this lesson'}
+            {prof && <ProfPanel job={prof} skill={skill} />}
+            <div className="flex items-center gap-2">
+              <KitButton
+                variant="primary"
+                data-academy-works
+                className="min-h-[44px] flex-1 text-[16px]"
+                disabled={busy || checking || (look === 'verified' && !localDefault) || look === 'locked'}
+                onClick={() => { void works() }}
+              >
+                {look === 'verified' && !localDefault ? 'Done ✓' : look === 'locked' ? 'Locked' : 'It works'}
               </KitButton>
-            ) : (
-              <>
-                {prof && <ProfPanel job={prof} skill={skill} />}
-                <div className="flex items-center gap-2">
-                  <KitButton
-                    variant="primary"
-                    data-academy-works
-                    className="min-h-[44px] flex-1 text-[16px]"
-                    disabled={busy || checking || (look === 'verified' && !localDefault) || look === 'locked'}
-                    onClick={() => { void works() }}
-                  >
-                    {look === 'verified' && !localDefault ? 'Done ✓' : look === 'locked' ? 'Locked' : 'It works'}
-                  </KitButton>
-                  {!localDefault && (look === 'claimed' || look === 'verified') && (
-                    <KitChip data-academy-reset disabled={busy} onClick={() => { void reset() }} title="Back to not done">Start over</KitChip>
-                  )}
-                </div>
-                <p data-academy-footer-hint className="text-[13px] opacity-90">{footerHint}</p>
-                {look !== 'locked' && (look !== 'verified' || localDefault) && (
-                  <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                    <span>Or the Academy checks</span>
-                    <AcademyTraineeSelect
-                      trainee={trainee}
-                      trainees={trainees}
-                      className={`min-h-[32px] min-w-0 max-w-[170px] flex-1 rounded-md border px-1.5 text-[13px] ${kit === 'parchment' ? 'border-[#6b4423]/50 bg-[#fbf0d6] text-[#241508]' : 'border-white/25 bg-[#0b0f18] text-white'}`}
-                    />
-                    <KitChip
-                      data-academy-ready
-                      disabled={busy || checking || !reading}
-                      onClick={() => { void ready() }}
-                      title={reading ? `The Academy reads ${reading.name}'s conversation and looks for the proof` : 'Pick the agent that did it first'}
-                    >
-                      {checking ? 'Checking…' : prof?.state === 'error' ? 'Try again' : 'Check it'}
-                    </KitChip>
-                  </div>
-                )}
-              </>
+              {!localDefault && (look === 'claimed' || look === 'verified') && (
+                <KitChip data-academy-reset disabled={busy} onClick={() => { void reset() }} title="Back to not done">Start over</KitChip>
+              )}
+            </div>
+            <p data-academy-footer-hint className="text-[13px] opacity-90">{footerHint}</p>
+            {look !== 'locked' && (look !== 'verified' || localDefault) && (
+              <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                <span>Or the Academy checks</span>
+                <AcademyTraineeSelect
+                  trainee={trainee}
+                  trainees={trainees}
+                  className={`min-h-[32px] min-w-0 max-w-[170px] flex-1 rounded-md border px-1.5 text-[13px] ${kit === 'parchment' ? 'border-[#6b4423]/50 bg-[#fbf0d6] text-[#241508]' : 'border-white/25 bg-[#0b0f18] text-white'}`}
+                />
+                <KitChip
+                  data-academy-ready
+                  disabled={busy || checking || !reading}
+                  onClick={() => { void ready() }}
+                  title={reading ? `The Academy reads ${reading.name}'s conversation and looks for the proof` : 'Pick the agent that did it first'}
+                >
+                  {checking ? 'Checking…' : prof?.state === 'error' ? 'Try again' : 'Check it'}
+                </KitChip>
+              </div>
             )}
           </div>
         </div>
@@ -427,7 +388,7 @@ export function VillageAcademyReader() {
   const focusedAgentId = useOasisStore(s => s.agentEngine.focusedAgentId)
   const nearMini = useSyncExternalStore(subscribeNearbyVillageMini, getNearbyVillageMini, () => null)
   const open = enabled && reader ? sheetContent?.skills.find(skill => skill.id === reader) || null : null
-  const readerActive = Boolean(open || (enabled && reader && readerMap && isLocalAcademyPlay(reader)))
+  const readerActive = Boolean(open)
   const near = enabled && nearby && !menuOpen ? content?.skills.find(skill => skill.id === nearby) || null : null
   useUILayer(VILLAGE_ACADEMY_LAYER, readerActive)
 

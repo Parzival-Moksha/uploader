@@ -33,8 +33,6 @@ import { VILLAGE_FONT_BODY, VILLAGE_TYPE_CLASS } from './village-status'
 import { showNotice } from '../forge/GlobalNotice'
 import { canInterrupt } from '../../lib/village/village-interrupt'
 import { VoiceMessageButton } from './VoiceMessage'
-import { useConversation } from './ConversationButton'
-import { preview, setAttachment } from '../../lib/voice/conversation'
 import { KitToggle } from '@/components/ui-kit'
 import { HeldWaitingBar } from './HeldWaitingBar'
 import { getVoiceTypingEngine } from '../../lib/voice/voice-typing-engine'
@@ -137,9 +135,6 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   const setText = useCallback((next: string) => setDraftText(agentId, next), [agentId])
   const [urgent, setUrgent] = useState(false)
   const [sending, setSending] = useState(false)
-  // Speaker transcription starts at the Studio station. Only its attachment belongs in the composer.
-  const conversation = useConversation(owned ? agentId : '')
-  const attachment = owned ? conversation?.file : undefined
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   // Pictures pasted (Ctrl+V, box focused or not) or dropped: chips above the box, sent with the next message.
   const pictures = useComposerPictures(agentId, useCallback(() => textareaRef.current, []))
@@ -247,7 +242,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   }
 
   const send = () => {
-    const message = [text.trim(), attachment && 'Attached conversation transcript (quoted speech) · ' + attachment].filter(Boolean).join('\n\n')
+    const message = text.trim()
     const images = pictures.list.length ? pictures.payload() : undefined
     if ((!message && !images) || sending) return
     // The message is what the box holds now. The mic stops, and the words it is still settling are not added
@@ -262,7 +257,6 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
         take.sent()
         turns.sent()
         if (images) pictures.clear()
-        if (attachment && preview(agentId)?.file === attachment) setAttachment(agentId)
         setUrgent(false)
       })
       .catch(error => showNotice(`Send failed: ${describeError(error)}`, 'error'))
@@ -328,10 +322,6 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
         <span data-drag-handle="" className="h-1 w-12 rounded-full bg-white/20 transition group-hover:bg-white/55" />
       </div>
       <PictureChips pictures={pictures.list} onRemove={pictures.remove} large={large} />
-      {attachment && <div className="flex items-center gap-2 text-sm opacity-90" title={attachment}>
-        <span className="truncate">Conversation.md</span>
-        <button type="button" disabled={sending} className="underline" onClick={() => setAttachment(agentId)}>Remove attachment</button>
-      </div>}
       <div className="relative">
         <textarea
           ref={textareaRef}
@@ -411,7 +401,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
           )}
           <button
             type="button"
-            disabled={(!text.trim() && !pictures.list.length && !attachment) || sending}
+            disabled={(!text.trim() && !pictures.list.length) || sending}
             onClick={send}
             className="rounded-md border border-emerald-300/40 bg-emerald-400/20 px-3 py-1 text-[11px] font-black uppercase tracking-[0.1em] text-emerald-50 transition hover:bg-emerald-400/35 disabled:cursor-not-allowed disabled:opacity-35"
           >

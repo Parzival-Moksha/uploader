@@ -5,13 +5,11 @@
 // Academy reads; it lists your own agents too, and picking a new one enrols it. The next-step strip says,
 // in one line, where the path goes from here, with a button that opens that skill.
 
-import { useMemo, useSyncExternalStore } from 'react'
+import { useMemo } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { OASIS_TRAINEE, academyNextStep, type AcademySkill, type AcademyTraineeView } from '../../lib/village/village-academy'
-import { nextLocalPlayInvite } from '../../lib/village/local-academy-play-ids'
-import { localAcademyPlaySkills } from './workshop-progress'
 import { showNotice } from '../forge/GlobalNotice'
-import { academyKeyOf, getAcademyState, openAcademyReader, selectAcademyTrainee, setAgentTraining, subscribeAcademy } from './academy-store'
+import { academyKeyOf, openAcademyReader, selectAcademyTrainee, setAgentTraining } from './academy-store'
 import { agentDisplayName, canTalkTo } from './village-status'
 
 const START = 'start:'
@@ -81,38 +79,13 @@ export function AcademyTraineeSelect({ trainee, trainees: everyone, className }:
   )
 }
 
-/** Plain wording for where to summon an agent when the visitor has none yet (desktop vs phone). */
-export function summonAgentWhere(compact: boolean): string {
-  return compact ? 'close this menu, then tap Agents on the left' : 'Agents on the left bar'
-}
-
-/** Primary next-step text and button for Skills (shared by the full banner and the phone folded bar). */
-export function describeAcademyNextStep(opts: {
+/** What comes next, and the button for it (the banner, and the phone's folded bar). */
+export function describeAcademyNextStep({ trainee, skills }: {
   trainee: AcademyTraineeView | null
   skills: readonly AcademySkill[]
-  played: ReadonlySet<string>
-  lane: string | null
-  hasAgents: boolean
-  compact: boolean
 }): { kind: ReturnType<typeof academyNextStep>['kind']; text: string; action: { label: string; skillId: string } | null } {
-  const step = academyNextStep(opts.trainee, opts.skills)
-  const playInvite = step.kind === 'pick' ? nextLocalPlayInvite(opts.played, opts.lane) : null
-  if (step.kind === 'pick') {
-    if (playInvite) {
-      return {
-        kind: step.kind,
-        text: opts.hasAgents ? playInvite.inviteWithAgents : playInvite.invite,
-        action: { label: playInvite.button, skillId: playInvite.id },
-      }
-    }
-    return {
-      kind: step.kind,
-      text: opts.hasAgents
-        ? 'Raise an agent into your co-founder, one skill at a time. Start by picking one of your agents under Your agent.'
-        : `Raise an agent into your co-founder, one skill at a time. Summon an agent first (${summonAgentWhere(opts.compact)}), then pick it under Your agent.`,
-      action: null,
-    }
-  }
+  const step = academyNextStep(trainee, skills)
+  if (step.kind === 'pick') return { kind: step.kind, text: 'Open any skill on the map.', action: null }
   if (step.kind === 'do') {
     return {
       kind: step.kind,
@@ -137,30 +110,12 @@ export function describeAcademyNextStep(opts: {
 }
 
 /** One line: where the path goes from here. `fromMap`: the sheet opens inside the Character menu. */
-export function AcademyNextStep({
-  trainee,
-  skills,
-  fromMap,
-  lane = null,
-  compact = false,
-}: {
+export function AcademyNextStep({ trainee, skills, fromMap }: {
   trainee: AcademyTraineeView | null
   skills: readonly AcademySkill[]
   fromMap: boolean
-  lane?: string | null
-  compact?: boolean
 }) {
-  const anyAgents = useSyncExternalStore(subscribeAcademy, () => getAcademyState().trainees.length > 0, () => false)
-  const owned = useOasisStore(s => s.agentEngine.order.some(id => canTalkTo(s.agentEngine.agents[id])))
-  const played = localAcademyPlaySkills.useFlags()
-  const { kind, text, action } = describeAcademyNextStep({
-    trainee,
-    skills,
-    played,
-    lane,
-    hasAgents: owned || anyAgents,
-    compact,
-  })
+  const { kind, text, action } = describeAcademyNextStep({ trainee, skills })
   const open = (skillId: string) => openAcademyReader(skillId, fromMap)
   return (
     <div data-academy-next={kind} className="pointer-events-auto flex w-full max-w-[640px] items-center gap-2 rounded-xl border border-amber-300/30 bg-slate-950/85 px-2.5 py-1.5 text-[11.5px] text-white/90 shadow-[0_10px_30px_rgba(0,0,0,0.4)] sm:w-auto sm:px-3 sm:text-[12px]">

@@ -259,6 +259,10 @@ export const RETIRED_SKILLS: ReadonlyMap<string, { name: string; xp: number }> =
   ['firstfilm', { name: 'First film', xp: 20 }],
   ['firstposter', { name: 'First poster', xp: 20 }],
   ['soul', { name: 'Name and soul', xp: 20 }],
+  // The toy games (the owner, 1 Jan: an Oasis-wide ban).
+  ['firstmatch', { name: 'Night market', xp: 20 }],
+  ['firstaudit', { name: 'Double scan', xp: 20 }],
+  ['firstapp', { name: 'First app', xp: 20 }],
 ])
 
 /** Services the Academy no longer offers (the owner, 1 Jan: prune what nobody uses). A folder's own skill may still name them. */
@@ -459,10 +463,14 @@ export function oasisView(content: Pick<AcademyContent, 'skills' | 'levels'>, tr
 }
 
 /**
- * Skills this computer can have by itself: Voice in with the local transcriber, Body with any harness installed (the
- * owner, 1 Jan: "simply having any CLI installed"). Shown as done, never a paid mark.
+ * Skills this computer can have by itself: Spirit with a subscription or OpenRouter, Body with any harness installed
+ * (the owner, 1 Jan: "simply having any CLI installed"), Voice in with the local transcriber. Shown as done, never a
+ * paid mark.
  */
-export const DEVICE_SKILLS: readonly string[] = ['voicein', 'body']
+export const DEVICE_SKILLS: readonly string[] = ['spirit', 'body', 'voicein']
+
+/** Where everybody starts (the owner, 1 Jan): a mind and hands, which the Oasis ticks by itself, then a real job. */
+export const ACADEMY_FIRST_STEPS: readonly string[] = ['spirit', 'body', 'diskclean']
 
 /** The view with the computer's own skills counted: they are not waiting, and what needs them is open. */
 export function withDeviceSkills<T extends Pick<AcademyTraineeView, 'skills' | 'available'>>(view: T | null, skills: readonly AcademySkill[], onDevice: ReadonlySet<string>): T | null {
@@ -664,7 +672,8 @@ export type AcademyNextStep =
 
 export function academyNextStep(trainee: Pick<AcademyTraineeView, 'skills' | 'available'> | null, skills: readonly AcademySkill[]): AcademyNextStep {
   if (!trainee) return { kind: 'pick' }
-  const ordered = [...skills].sort((a, b) => a.order - b.order)
+  const early = (id: string) => (ACADEMY_FIRST_STEPS.indexOf(id) + 1) || ACADEMY_FIRST_STEPS.length + 1
+  const ordered = [...skills].sort((a, b) => early(a.id) - early(b.id) || a.order - b.order)
   const first = !ordered.some(skill => trainee.skills[skill.id] && trainee.skills[skill.id].state !== 'none')
   const doable = ordered.find(skill => trainee.available.includes(skill.id))
   if (doable) return { kind: 'do', skill: doable, first }
@@ -719,6 +728,8 @@ export interface AcademyNeeds {
   keys?: boolean
   /** Voice input is ready on this device. This is a display default, never a paid mark. */
   localVoice?: boolean
+  /** Spirit: a subscription or key of its list is held here. */
+  mind?: boolean
   /** Body: the harnesses found on this computer (ACADEMY_HARNESSES ids). Names of programs, nothing was started. */
   harnesses?: string[]
 }

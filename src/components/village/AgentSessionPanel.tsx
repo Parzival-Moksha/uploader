@@ -586,7 +586,8 @@ function useRuntimeMove(agent: EngineAgentState) {
   useEffect(() => { runtimeMoves.dispatch({ type: 'observe', agentId: agent.id, runtime: runtimeNow, phase, reason: agent.statusReason || undefined }) }, [agent.id, runtimeNow, phase, agent.statusReason])
   const run = (target: string, label: string, lands: string, call: MoveCall) => beginMove(runtimeMoves, {
     agent: { id: agent.id, name: agent.name, runtime: runtimeNow },
-    target, label, lands, call, redirecting: Boolean(agent.parked?.movingTo),
+    target, label, lands, call, redirecting: Boolean(agent.runtimeMovingTo || agent.parked?.movingTo),
+    turnEnd: agent.runtimeMovingTo !== undefined,
     fromLabel: RUNTIME_LABEL[runtimeNow as EngineRuntime] || runtimeNow,
     describe: describeError,
     say: (text, kind) => showNotice(text, kind, kind === 'info' ? { hint: true } : undefined),
@@ -660,8 +661,9 @@ const MOVING = '__moving'
 /** Runtime, from his click, between turns: same avatar, home, memory and mission, a fresh session. Any model waits for an address and a model. */
 export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
   // The move in flight, from his click until the engine answers (it summarizes the thread and waits for the old process to stop).
-  const { view: { switching, result: moveResult, cancelling }, run, cancel: takeBack } = useRuntimeMove(agent)
-  const pending = cancelling || Boolean(switching)
+  const { view: { switching: localMove, result: moveResult, cancelling }, run, cancel: takeBack } = useRuntimeMove(agent)
+  const turnEnd = agent.runtimeMovingTo !== undefined
+  const pending = cancelling || Boolean(localMove && !turnEnd)
   const [picked, setPicked] = useState<EngineRuntime | null>(null)
   const [remember, setRemember] = useState(false)
   // Said here and not as a notice: the one that says it has moved would take its place at once.
@@ -685,8 +687,20 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
   const can = !pending && blocked !== 'remote'
   const booked = agent.bookedMove || null
   const labelOf = (runtime: string) => PANEL_RUNTIMES.find(([id]) => id === runtime)?.[1] || RUNTIME_LABEL[runtime as EngineRuntime] || runtime
+  const switching = agent.runtimeMovingTo
+    ? { runtime: agent.runtimeMovingTo, label: labelOf(agent.runtimeMovingTo) }
+    : localMove
+  const moveNow = () => {
+    if (!booked || !turnEnd) return
+    beginCancel(runtimeMoves, agent.id, () => getAgentEngineClient().cmd('moveBookedNow', { agentId: agent.id, at: booked.at }),
+      error => showNotice(describeError(error), 'error'))
+  }
   const hint = blocked === 'remote'
     ? 'This agent runs on another machine. Its runtime stays there.'
+    : agent.runtimeMovingTo
+      ? 'Pick another runtime to move there next.'
+    : working && turnEnd
+      ? 'Pick a runtime to move when this turn ends. Move now interrupts this turn.'
     : working
       ? 'It is working. Pick a runtime and it moves at its next pause.'
       : 'Same avatar, home, memory and mission. A fresh session on the runtime you pick. It is told its handover file, up to 20 recent messages, excerpts of up to 10 of your recent requests (400 characters each), and a short summary of its recent history when one could be written. The rest of the older thread stays on disk; the new session does not read it.'
@@ -719,7 +733,7 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
         onChange={event => {
           const line = lines.find(l => l.value === event.target.value)
           // Taking a booked move back is the button's job; the menu only changes what is picked.
-          if (!line || line.runtime === current) { setPicked(null); return }
+          if (!line || (line.runtime === current && !agent.runtimeMovingTo)) { setPicked(null); return }
           if (line.runtime === 'pi') { setPicked('pi'); return }
           setPicked(null)
           moveTo(line)
@@ -747,8 +761,11 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
         </div>
       )}
       {booked && (
-        <div data-runtime-booked={booked.runtime} className="flex flex-wrap items-center gap-2 text-[12px]">
-          <span>{agent.parked?.movingTo ? 'Moving' : 'Next pause'} → {booked.model === NEON_HIGH ? NEON_LABEL : labelOf(booked.runtime)}{booked.mode ? ` (${withoutThere(moveModeWords(booked.runtime, booked.mode))})` : booked.promised === 'nothing' ? ' (asks nothing)' : ''}.</span>
+        <div data-runtime-booked={booked.runtime} role="status" className="flex flex-wrap items-center gap-2 text-[12px]">
+          <span>{agent.runtimeMovingTo ? 'Then move to ' : agent.parked?.movingTo ? 'Moving → ' : turnEnd && booked.asker === 'person' ? 'Moves to ' : 'Next pause → '}{booked.model === NEON_HIGH ? NEON_LABEL : labelOf(booked.runtime)}{booked.mode ? ` (${withoutThere(moveModeWords(booked.runtime, booked.mode))})` : booked.promised === 'nothing' ? ' (asks nothing)' : ''}{booked.waitingForHelper ? ' after a running helper finishes' : turnEnd && !switching && working && booked.asker === 'person' ? ' when this turn ends' : ''}.</span>
+          {turnEnd && !switching && (working || booked.waitingForHelper) && booked.asker === 'person' && (
+            <KitButton type="button" variant="primary" disabled={pending} title={booked.waitingForHelper ? 'Move without waiting for helpers. Running helpers may stop.' : 'Interrupt this turn and move. Waiting messages go along.'} onClick={moveNow}>Move now</KitButton>
+          )}
           <KitButton type="button" variant="plain" disabled={pending} onClick={takeBack}>Take it back</KitButton>
         </div>
       )}

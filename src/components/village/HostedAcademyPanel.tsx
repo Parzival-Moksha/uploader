@@ -26,18 +26,14 @@ import {
   HOSTED_ACADEMY_FONT_DISPLAY,
   HOSTED_ACADEMY_TYPE_CLASS,
   buildHostedTraineeView,
-  hostedFirstSteps,
   hostedKeyStates,
-  hostedNextStep,
   hostedSheetGeometry,
-  hostedAcademyAgentChosen,
   readHostedAcademyAgent,
   writeHostedAcademyAgent,
 } from '../../lib/village/hosted-academy'
 import { askHostedSkill, askedHostedSkill, onHostedSkillAsked, registerHostedSkillSheetCloser } from '../../lib/village/hosted-academy-sheet'
-import { ACADEMY_PLAY_TITLES, isAcademyPlay, isFirstLesson } from '../../lib/village/academy-play'
 import { KitButton, KitChip, KitPanel, useKitStyle } from '../ui-kit'
-import { AcademyPlay } from './AcademyPlay'
+import { showOwnOasisNote } from '../forge/full-oasis-note'
 import { SkillLabel, SkillParts, sheetBack } from './SkillParts'
 import { AcademyMapEngine, type MapNodeSpec } from './academy-map-engine'
 import { setCharacterTab } from './character-store'
@@ -87,8 +83,6 @@ export interface HostedAcademySheetProps {
   onPickSkill: (skillId: string) => void
   onOpenKeychain: () => void
   onToggleTried: (skillId: string, next: boolean) => void
-  /** The visitor goes on to build this agent: its lane and the first skill on it. */
-  onPickPath?: (lane: string, skillId: string) => void
 }
 
 /** Browser-only skill sheet matching the local AcademySheet's look, with zero Prof or local API actions. */
@@ -102,7 +96,6 @@ export function HostedAcademySheet({
   onPickSkill,
   onOpenKeychain,
   onToggleTried,
-  onPickPath,
 }: HostedAcademySheetProps) {
   const zIndex = useLayer('village-academy', 'place', true, onClose)
   const [viewport, setViewport] = useState(() =>
@@ -110,8 +103,6 @@ export function HostedAcademySheet({
   )
   const kit = useKitStyle()
   const box = useRef<HTMLDivElement>(null)
-  /** The first three are played; their plain page stays one tap away. */
-  const [plainFor, setPlainFor] = useState<string | null>(null)
 
   // The sheet hangs at the end of the page: a keyboard goes into it as it opens, and back to where it was.
   // Where it was is noted as the sheet is drawn: a button inside that takes the focus by itself comes first otherwise.
@@ -146,43 +137,6 @@ export function HostedAcademySheet({
   const needs = skill.needs
     .map(id => content.skills.find(item => item.id === id))
     .filter((item): item is AcademySkill => Boolean(item))
-
-  if (isAcademyPlay(skill.id) && plainFor !== skill.id) {
-    const step = isFirstLesson(skill.id) ? hostedNextStep(trainee, content, null) : hostedNextStep(trainee, content, skill.lane, true)
-    const next = step.kind === 'do' && step.skill.id !== skill.id ? step.skill : null
-    return (
-      <div
-        ref={box}
-        role="dialog"
-        aria-label={ACADEMY_PLAY_TITLES[skill.id].title}
-        tabIndex={-1}
-        data-ui-panel="village-academy"
-        data-workshop="skill-detail"
-        className="fixed rounded-xl bg-[#0b0f18] outline-none"
-        style={
-          geometry.side === 'right'
-            ? { ...positionStyle, zIndex }
-            : { ...positionStyle, height: 'auto', maxHeight: `calc(100dvh - ${geometry.margin * 2}px)`, display: 'flex', flexDirection: 'column', zIndex }
-        }
-      >
-        <KitPanel title={ACADEMY_PLAY_TITLES[skill.id].title} onClose={onClose} className={geometry.side === 'right' ? 'h-full w-full' : 'min-h-0 w-full'}>
-          <AcademyPlay
-            key={skill.id}
-            skillId={skill.id}
-            trainee={trainee}
-            xp={skill.xp}
-            done={isTried}
-            onDone={() => onToggleTried(skill.id, true)}
-            next={next ? { title: isAcademyPlay(next.id) ? ACADEMY_PLAY_TITLES[next.id].title : next.name, website: next.id === 'website', open: () => onPickSkill(next.id) } : null}
-            paths={hostedFirstSteps(trainee, content).map(path => ({ ...path, open: () => onPickPath?.(path.lane, path.skillId) }))}
-          />
-          <button type="button" data-academy-plain className="mt-2 min-h-[32px] text-[12.5px] underline" onClick={() => setPlainFor(skill.id)}>
-            See the prompt and checklist
-          </button>
-        </KitPanel>
-      </div>
-    )
-  }
 
   return (
     <div
@@ -232,23 +186,21 @@ export function HostedAcademySheet({
           </div>
 
           <div className="flex shrink-0 flex-col gap-1 border-t pt-2" style={{ borderColor: 'color-mix(in srgb, currentColor 25%, transparent)' }}>
-            <div className="flex items-center gap-2">
-              <KitButton
-                variant="primary"
+            <p data-academy-own-oasis className="text-[13.5px]">It works in the Oasis on your own computer, with your own agents.</p>
+            <KitButton variant="primary" data-academy-get-oasis className="min-h-[44px] w-full text-[16px]" onClick={() => void showOwnOasisNote()}>
+              Get the Oasis
+            </KitButton>
+            <div className="flex flex-wrap items-center gap-2 text-[13px]">
+              <KitChip
                 data-workshop-tried={skill.id}
-                aria-pressed={isTried}
-                className="min-h-[44px] flex-1 text-[16px]"
+                pressed={isTried}
                 onClick={() => onToggleTried(skill.id, !isTried)}
+                title={isTried ? 'Back to not tried' : 'Your own checklist, saved in this browser'}
               >
                 {isTried ? 'Tried ✓' : 'I tried this skill'}
-              </KitButton>
-              {isTried && (
-                <KitChip data-workshop-reset onClick={() => onToggleTried(skill.id, false)} title="Back to not tried">
-                  Start over
-                </KitChip>
-              )}
+              </KitChip>
+              <span className="opacity-90">Saved in this browser.</span>
             </div>
-            <p className="text-[13px] opacity-90">Saved in this browser. Your own checklist.</p>
           </div>
         </div>
       </KitPanel>
@@ -265,7 +217,6 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
   const agents = useMemo(() => academyAgentsIn(content.skills), [content])
   const validLanes = useMemo(() => agents.map(item => item.lane), [agents])
   const [lane, setLane] = useState<string | null>(() => readHostedAcademyAgent(validLanes))
-  const [laneChosen, setLaneChosen] = useState(() => hostedAcademyAgentChosen(validLanes))
   const [agentsOpen, setAgentsOpen] = useState(true)
   useEffect(() => {
     if (typeof window !== 'undefined' && (window.innerWidth < 640 || window.innerHeight < 520)) {
@@ -309,18 +260,14 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
   const kitStyle = useKitStyle()
   const trainee = useMemo(() => buildHostedTraineeView(saved, content), [saved, content])
   const layout = useMemo(() => layoutAcademyMap(content.skills, content.lanes, HOSTED_MAP_ROOM), [content])
-  const nextStep = useMemo(() => hostedNextStep(trainee, content, lane, laneChosen), [trainee, content, lane, laneChosen])
-  // Agent paths mean nothing to somebody who has met no agent yet ("whose map is this?", Wizard, 27 Dec): until the core
-  // lessons are done the map stands on the circle in the middle, where the lessons are, and the rest is faint.
-  const firstLessons = nextStep.kind === 'do' && isFirstLesson(nextStep.skill.id) && [...tried].every(isFirstLesson)
   const openSkill = useMemo(
     () => (openSkillId ? content.skills.find(skill => skill.id === openSkillId) || null : null),
     [content, openSkillId],
   )
   const activeAgent = useMemo(() => (lane ? agents.find(item => item.lane === lane) || null : null), [agents, lane])
   const focusNodeIds = useMemo(
-    () => firstLessons ? content.skills.filter(skill => skill.lane === 'core').map(skill => skill.id) : (lane ? content.skills.filter(skill => inAgentPath(skill, lane)).map(skill => skill.id) : null),
-    [content, lane, firstLessons],
+    () => (lane ? content.skills.filter(skill => inAgentPath(skill, lane)).map(skill => skill.id) : null),
+    [content, lane],
   )
   const mapInsets = useMemo(() => {
     const compact = boardSize.width > 0 && boardSize.width < 640
@@ -328,8 +275,8 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
       // Under the bars as they really are; an unfolded list covers most of a phone, so leave the map a strip.
       return { left: 8, top: Math.min(overlayHeight || 148, Math.max(148, boardSize.height - 160)), right: 8, bottom: 32 }
     }
-    return { left: agentsOpen && !firstLessons ? 316 : 16, top: 112, right: 16, bottom: 38 }
-  }, [boardSize.width, boardSize.height, agentsOpen, firstLessons, overlayHeight])
+    return { left: agentsOpen ? 316 : 16, top: 112, right: 16, bottom: 38 }
+  }, [boardSize.width, boardSize.height, agentsOpen, overlayHeight])
 
   useEffect(() => {
     if (!frame.current) return
@@ -393,8 +340,8 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
   const specsKey = useMemo(() => {
     const heldKeyIds = [...heldKeys].sort().join(',')
     const triedIds = [...tried].sort().join(',')
-    return `${firstLessons ? 'first' : lane || 'all'}|${triedIds}|${heldKeyIds}`
-  }, [firstLessons, lane, tried, heldKeys])
+    return `${lane || 'all'}|${triedIds}|${heldKeyIds}`
+  }, [lane, tried, heldKeys])
 
   useEffect(() => {
     if (!engine.current) return
@@ -421,7 +368,7 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
         flag: Boolean(skill.flag),
         look,
         stateWord: look === 'verified' ? 'TRIED' : undefined,
-        dim: firstLessons ? skill.lane !== 'core' : !inAgentPath(skill, lane),
+        dim: !inAgentPath(skill, lane),
       }
     })
     engine.current.setInsets(mapInsets)
@@ -453,23 +400,16 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
     engine.current?.setSelected(openSkillId)
   }, [openSkillId])
 
-  const focusSkillId = nextStep.kind === 'do' ? nextStep.skill.id : null
-  useEffect(() => {
-    engine.current?.setFocus(focusSkillId)
-  }, [focusSkillId])
-
   useEffect(() => {
     engine.current?.setKitStyle(kitStyle)
   }, [kitStyle])
 
   const pickAgent = (nextLane: string | null) => {
     setLane(nextLane)
-    setLaneChosen(nextLane !== null)
     writeHostedAcademyAgent(nextLane)
   }
 
   const showList = listOpen || webglError !== null
-  const building = !!openSkillId && isAcademyPlay(openSkillId) && openSkillId !== 'spirit'
   const wanted = search.trim().toLowerCase()
   const listed = useMemo(
     () =>
@@ -498,10 +438,6 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
       onPickSkill={id => setOpenSkillId(id)}
       onOpenKeychain={openKeychain}
       onToggleTried={(id, next) => workshopSkills.set(id, next)}
-      onPickPath={(nextLane, id) => {
-        pickAgent(nextLane)
-        setOpenSkillId(id)
-      }}
     />
   ) : null
 
@@ -648,42 +584,23 @@ export function HostedAcademyPanel({ initialSkillId = null }: { initialSkillId?:
           </div>
         </div>
 
-        {/* Give a first visitor a way straight to a playable result. Spirit is also available on the map. */}
-        {!openSkill && triedCount === 0 && (
-          <KitButton variant="primary" data-academy-door-start className="pointer-events-auto min-h-[48px] w-full sm:max-w-[350px]" onClick={() => setOpenSkillId('body')}>
-            Make a secret door with AI
-          </KitButton>
-        )}
-
-        {!building && <div
-          data-academy-next={nextStep.kind}
-          className="pointer-events-auto flex w-full max-w-[640px] items-center gap-2 rounded-xl border border-amber-300/30 bg-slate-950 px-2.5 py-1.5 text-[11.5px] text-white/90 shadow-[0_10px_30px_rgba(0,0,0,0.4)] sm:w-auto sm:px-3 sm:text-[12px]"
+        {/* Nobody has an agent here: what the skills do, where they work, and the way there (the owner, 1 Jan). */}
+        <div
+          data-academy-get
+          className="pointer-events-auto flex w-full max-w-[640px] items-center gap-2 rounded-xl border border-amber-300/30 bg-slate-950 px-2.5 py-1.5 text-[12.5px] text-white/90 shadow-[0_10px_30px_rgba(0,0,0,0.4)] sm:w-auto sm:px-3"
         >
-          {nextStep.kind === 'do' && nextStep.first && (
-            <span className="min-w-0 flex-1 sm:hidden">{isAcademyPlay(nextStep.skill.id) ? ACADEMY_PLAY_TITLES[nextStep.skill.id].invite : 'New here? Start with this one.'}</span>
-          )}
-          <span className={`min-w-0 flex-1 ${nextStep.kind === 'do' && nextStep.first ? 'hidden sm:inline' : ''}`}>
-            {nextStep.kind === 'do'
-              ? isAcademyPlay(nextStep.skill.id)
-                ? ACADEMY_PLAY_TITLES[nextStep.skill.id].invite
-                : nextStep.first
-                ? `Start with ${nextStep.skill.name}: open it, copy the prompt into your AI, then tick it when you have tried it.`
-                : `Next up: ${nextStep.skill.name}${nextStep.skill.xp > 0 ? `, ${nextStep.skill.xp} XP` : ''}, about ${nextStep.skill.mins} min.`
-              : `You have ticked all ${content.skills.length} skills on this map.`}
-          </span>
-          {nextStep.kind === 'do' && (
-            <button
-              type="button"
-              data-academy-next-open={nextStep.skill.id}
-              onClick={() => setOpenSkillId(nextStep.skill.id)}
-              className="shrink-0 rounded-md border border-amber-300/50 bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold text-amber-50 transition hover:bg-amber-400/35 sm:text-[11.5px]"
-            >
-              {isAcademyPlay(nextStep.skill.id) ? ACADEMY_PLAY_TITLES[nextStep.skill.id].button : nextStep.first ? `Open ${nextStep.skill.name}` : 'Open'}
-            </button>
-          )}
-        </div>}
+          <span className="min-w-0 flex-1">This is what your agents can learn. It works in the Oasis on your own computer.</span>
+          <button
+            type="button"
+            data-academy-get-oasis
+            onClick={() => void showOwnOasisNote()}
+            className="min-h-[36px] shrink-0 rounded-md border border-amber-300/50 bg-amber-400/20 px-2.5 py-1 text-[12px] font-bold text-amber-50 transition hover:bg-amber-400/35"
+          >
+            Get the Oasis
+          </button>
+        </div>
 
-        {agents.length > 0 && !firstLessons && !building && (
+        {agents.length > 0 && (
           <div
             data-academy-agents
             data-agents-open={agentsOpen ? '1' : '0'}

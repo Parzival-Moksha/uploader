@@ -18,7 +18,6 @@ import {
   type AcademyUpdate,
   nodeLook,
 } from '../../lib/village/village-academy'
-import { isLocalAcademyPlay } from '../../lib/village/local-academy-play-ids'
 import { getCameraSnapshot } from '../../lib/camera-bridge'
 import { requestPlayerAvatarTeleport } from '../../lib/player-avatar-runtime'
 import { useOasisStore } from '../../store/oasisStore'
@@ -202,7 +201,7 @@ const noSubscription = () => () => {}
 const deviceSets = new Map<string, ReadonlySet<string>>()
 /** The skills this computer has by itself (village-academy DEVICE_SKILLS): the same set object until the answer changes. */
 function deviceSkills(): ReadonlySet<string> {
-  const ids = [skillNeeds('voicein')?.localVoice && 'voicein', skillNeeds('body')?.harnesses?.length && 'body'].filter((id): id is string => Boolean(id))
+  const ids = [skillNeeds('spirit')?.mind && 'spirit', skillNeeds('body')?.harnesses?.length && 'body', skillNeeds('voicein')?.localVoice && 'voicein'].filter((id): id is string => Boolean(id))
   const key = ids.join()
   let found = deviceSets.get(key)
   if (!found) deviceSets.set(key, found = new Set(ids))
@@ -318,11 +317,11 @@ function take(setKey: string, body: string): void {
   held.set(setKey, { fetchedAt: Date.now(), body, rev: data.rev || '', content })
   const sets = Array.isArray(data.sets) && JSON.stringify(data.sets) !== JSON.stringify(state.sets) ? data.sets : state.sets
   if (setKey === '') {
-    const keep = (current: AcademyContent | null) => Boolean(state.reader && (current?.skills.some(skill => skill.id === state.reader) || isLocalAcademyPlay(state.reader)))
+    const keep = (current: AcademyContent | null) => Boolean(state.reader && current?.skills.some(skill => skill.id === state.reader))
     set({ content, trainees: data.trainees, sets, reader: state.readerMap || keep(content) ? state.reader : null })
   } else if (setKey === state.mapSet) {
     // A sheet open on a skill this set no longer has closes.
-    const gone = Boolean(state.readerMap && state.reader && !content.skills.some(skill => skill.id === state.reader) && !isLocalAcademyPlay(state.reader))
+    const gone = Boolean(state.readerMap && state.reader && !content.skills.some(skill => skill.id === state.reader))
     set({ mapContent: content, mapTrainees: data.trainees, sets, ...(gone ? { reader: null, readerMap: false } : {}) })
   }
 }
@@ -451,7 +450,7 @@ export function updateAcademyProximity(actor: Vec3 | null, agentDistance: number
 
 export function openAcademyReader(skillId: string, fromMap = false): boolean {
   const content = fromMap ? mapContent() : state.content
-  if (!content || (!content.skills.some(skill => skill.id === skillId) && !(fromMap && isLocalAcademyPlay(skillId)))) return false
+  if (!content?.skills.some(skill => skill.id === skillId)) return false
   set({ reader: skillId, readerMap: fromMap })
   return true
 }

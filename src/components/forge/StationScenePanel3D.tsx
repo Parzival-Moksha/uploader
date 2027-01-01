@@ -8,8 +8,12 @@ import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import type { SpatialWebObject } from '@/lib/spatial-web'
 import { controlCode, keyShort } from '@/lib/controls/keybindings'
+import { useShallow } from 'zustand/react/shallow'
+import { VIDEO_BUTTON_EVENT } from '@/lib/video-keys'
+import { chooseSpeakerLabels, subscribeSpeakerLabelChoice, wantsCloudSpeakerLabels } from '@/lib/studio/speaker-label-choice'
+import { toggleUploadPart } from '@/lib/studio/output-options'
 import { STATION_ACCENTS, STUDIO_IDS, stationById, stationValue, stationExplain, stationStatus, stationStatusLine } from '@/lib/studio/studio-ids'
-import { useFeedStudioKeys, useStudioStationKeyName, useStudioStationLocked, useStudioStationWhy } from '@/lib/studio/use-studio'
+import { useFeedStudioKeys, useStudioStationKeyName, useStudioStationLocked, useStudioStationWhy, useStudioVoiceReady } from '@/lib/studio/use-studio'
 import { useStationFocused } from '@/lib/studio/use-station-focus'
 import { registerPanelAim } from '@/lib/studio/station-focus'
 import {
@@ -17,9 +21,9 @@ import {
   withMode, writePanel, type PanelKind, type PanelMode, type PanelState,
 } from '@/lib/studio/station-panel'
 import { C, PX_LIVE, edgeBand, paintFarPlate, plateHeight, type FarPlateModel, type PlateHit } from './StationFarPlate3D'
-import { effectPreview, hasPreview, previewPlan } from '@/lib/studio/station-preview'
-import { musicProgress, seekMusic, playStationPreview, stationPreviewLabel, stationPreviewPlaying, stopStationPreview, subscribeStationPreview, toggleStationPreview } from '@/lib/studio/station-preview-player'
-import { STATION_PANEL_LAYER, closeStationPanel, playerPress, quickChangePanel, setPanelValue, stationPanelOpen, useStationPanelOpen } from './station-panel-control'
+import { effectPreview, hasPreview, previewPlan, voiceSample } from '@/lib/studio/station-preview'
+import { musicProgress, playPersonalVoice, seekMusic, playStationPreview, stationPreviewLabel, stationPreviewPlaying, stopStationPreview, subscribeStationPreview, toggleStationPreview } from '@/lib/studio/station-preview-player'
+import { STATION_PANEL_LAYER, playerPress, quickChangePanel, setPanelValue, stationPanelOpen, useStationPanelOpen } from './station-panel-control'
 import { useOasisStore } from '@/store/oasisStore'
 import { BoardHover, useBoardFace } from './StudioBoard'
 import { useStudioSceneFont } from './studio-scene-font'
@@ -52,6 +56,7 @@ export type StationPainter = typeof paintFarPlate
 
 export const STATION_SCALE = 1.5
 const noPick = () => {}
+const EDIT_STATIONS = new Set(['captions', 'hook', 'style', 'fillers', 'pacing', 'sfx', 'vfx', 'music', 'fx-corner'])
 
 export function seekFraction(hit: PlateHit, u: number): number {
   return Math.max(0, Math.min(1, (u * PANEL_WIDTH_PX - hit.x) / hit.w))
@@ -106,6 +111,9 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
   const open = useStationPanelOpen(object.id)
   const locked = useStudioStationLocked(object.id)
   const why = useStudioStationWhy(object.id)
+  const worldId = useOasisStore(st => st.viewingWorldId || st.activeWorldId)
+  const cloudSpeakers = useSyncExternalStore(subscribeSpeakerLabelChoice, () => wantsCloudSpeakerLabels(worldId), () => false)
+  const voiceReady = useStudioVoiceReady()
   const keyName = useStudioStationKeyName(object.id)
   const s = useMemo(() => readPanel(kind, station?.noAuto ? stationValue(station, object.value) : object.value, details),
     [kind, station, object.value, details])
@@ -115,9 +123,22 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
   const turnKey = keyShort(controlCode('focus'))
   const show = useOasisStore(st => st.spatialWebObjects.find(o => o.id === SHOW_SWITCH_ID)?.value)
   const styleValue = useOasisStore(st => key === 'music' ? st.spatialWebObjects.find(o => o.id === 'studio-style')?.value : undefined)
+  const results = useOasisStore(useShallow(st => st.placedCatalogAssets.filter(asset =>
+    key === 'shorts' ? /^studio-result-short(?:-\d+)?$/.test(asset.id) && Boolean(asset.videoUrl) :
+      key === 'thumbnail' && asset.id === STUDIO_IDS.thumbPick && Boolean(asset.imageUrl))))
+  const textResult = useOasisStore(st => key === 'upload-text'
+    ? st.spatialWebObjects.find(o => o.id === STUDIO_IDS.resultText)?.value : null)
+  const transcriptResult = useOasisStore(st => key === 'transcription'
+    ? st.spatialWebObjects.find(o => o.id === 'studio-result-transcript')?.value : undefined)
+  const mainResult = useOasisStore(st => EDIT_STATIONS.has(key)
+    ? st.placedCatalogAssets.find(a => a.id === STUDIO_IDS.resultVideo && a.videoUrl) : undefined)
+  const stationResults = useMemo(() => [
+    ...results.map((asset, index) => ({ id: `result:${asset.id}`, label: asset.videoUrl ? `Play / pause short ${index + 1}` : 'View thumbnail' })),
+    ...(mainResult ? [{ id: `result:${mainResult.id}`, label: 'Play / pause video' }] : []),
+    ...(typeof textResult === 'string' && /(?:^|\n)(?:Title|Description|Chapters)\n/.test(textResult) ? [{ id: 'copy-result', label: 'Copy upload text' }] : []),
+    ...(typeof transcriptResult === 'string' && transcriptResult ? [{ id: 'copy-transcript', label: 'Copy transcript excerpt' }] : []),
+  ], [mainResult, results, textResult, transcriptResult])
   const previews = hasPreview(key) && status === 'works'
-  const conversation = useOasisStore(st => key === 'diarization' && st.spatialWebObjects.some(o => o.id === STUDIO_IDS.shrine)
-    && st.agentEngine.order.some(id => st.agentEngine.agents[id]?.owned))
   const previewLabel = useSyncExternalStore(subscribeStationPreview,
     () => stationPreviewPlaying() === object.id ? stationPreviewLabel() : null, () => null)
   const playing = previewLabel !== null
@@ -154,8 +175,8 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
   // The painting: the far plate's model, near or not, with its hits; its height follows what it paints.
   const model = useMemo<FarPlateModel>(() => ({
     stationKey: key,
-    title: key === 'pacing' || key === 'sfx' ? station!.label : object.label || station?.label || '',
-    accent: s.mode === 'off' ? '#9ca3af' : accent,
+    title: station?.label || object.label || '',
+    accent: (key === 'voice' ? !voiceReady : s.mode === 'off' || status === 'soon') ? '#9ca3af' : accent,
     kind,
     state: s,
     details,
@@ -171,8 +192,11 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
     playing,
     previewLabel,
     styleValue,
-    conversation,
-  }), [key, object.label, s, station, accent, kind, details, noAuto, locked, why, keyName, show, playing, previewLabel, styleValue, status, conversation])
+    voiceReady,
+    cloudSpeakers,
+    uploadResult: typeof textResult === 'string' ? textResult : undefined,
+    stationResults,
+  }), [key, object.label, s, station, accent, kind, details, noAuto, locked, why, keyName, show, playing, previewLabel, styleValue, status, stationResults, textResult, voiceReady, cloudSpeakers])
   const [hover, setHover] = useState<PlateHit | undefined>()
   const [heightPx, setHeightPx] = useState(560)
   const hits = useRef<PlateHit[]>([])
@@ -242,12 +266,42 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
   const actAt = (uv: THREE.Vector2 | undefined) => {
     const t = hitAt(uv)
     if (!t) return
-    if (t.id === 'keychain') { quickChangePanel(object.id); return }
-    if (t.id === 'conversation' && conversation) {
-      closeStationPanel()
-      window.dispatchEvent(new Event('oasis:studio-conversation'))
+    if (t.id === 'speakers:local' || t.id === 'speakers:cloud') {
+      chooseSpeakerLabels(worldId, t.id === 'speakers:cloud')
       return
     }
+    if (t.id.startsWith('pair:')) {
+      const choice = t.id.slice(5)
+      setPanelValue(object.id, choice === 'Off' ? 'off' : 'on:' + choice)
+      return
+    }
+    if (t.id.startsWith('upload-part:')) {
+      const value = toggleUploadPart(latest.current, Number(t.id.slice(12)))
+      latest.current = value
+      setPanelValue(object.id, value)
+      return
+    }
+    const copyText = t.id === 'copy-result' ? textResult : t.id === 'copy-transcript' ? transcriptResult : null
+    if (typeof copyText === 'string') {
+      void navigator.clipboard?.writeText(copyText).catch(() => {})
+      return
+    }
+    if (t.id.startsWith('result:')) {
+      const id = t.id.slice(7)
+      const asset = results.find(item => item.id === id) || (mainResult?.id === id ? mainResult : undefined)
+      if (asset?.videoUrl) window.dispatchEvent(new CustomEvent(VIDEO_BUTTON_EVENT, { detail: { id, action: 'toggle' } }))
+      else if (asset?.imageUrl && /^\/api\/studio\/file\/results\/[\w.-]+\.jpg$/.test(asset.imageUrl)) {
+        window.open(asset.imageUrl, '_blank', 'noopener,noreferrer')
+      }
+      return
+    }
+    if (t.id === 'voice:personal' && voiceReady) {
+      if (stationPreviewPlaying() === object.id && stationPreviewLabel() === 'My voice') stopStationPreview()
+      else void playPersonalVoice(object.id)
+      return
+    }
+    if (t.id.startsWith('voice:')) { toggleStationPreview(object.id, voiceSample(t.id.slice(6))); return }
+    if (t.id === 'keychain') { quickChangePanel(object.id); return }
     if (t.id === 'seek' && uv) { seekMusic(object.id, previewPlan(key, s, styleValue), seekFraction(t, uv.x)); return }
     if (t.id.startsWith('effect:')) { toggleStationPreview(object.id, effectPreview(t.id.slice(7))); return }
     if (t.id === 'hear') {

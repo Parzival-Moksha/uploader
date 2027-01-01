@@ -4,13 +4,13 @@
 // Tyler's prompt (packages/tyler-studio/build_agent_prompt.md) filled from his press. Pure: tested.
 
 /** The placeholders the prompt carries, all filled. */
-export interface BuildPromptVars { TITLE: string; JOB: string; CLIP: string; SETTINGS: string; TY: string; STUDIO: string; OASIS: string }
+export interface BuildPromptVars { TITLE: string; JOB: string; CLIP: string; SETTINGS: string; TY: string; STUDIO: string; OASIS: string; RUN?: string; HANDOFF?: string }
 
 /** The prompt with every {NAME} filled; a placeholder left unknown stays as written (and is reported by missingVars). */
 export function fillBuildPrompt(template: string, vars: BuildPromptVars): string {
   return template
     .replace(/^<!--[\s\S]*?-->\s*/, '') // the file's own note to Tyler, not for the agent
-    .replace(/\{(TITLE|JOB|CLIP|SETTINGS|TY|STUDIO|OASIS)\}/g, (_, name: keyof BuildPromptVars) => vars[name])
+    .replace(/\{(TITLE|JOB|CLIP|SETTINGS|TY|STUDIO|OASIS|RUN|HANDOFF)\}/g, (original, name: keyof BuildPromptVars) => vars[name] ?? original)
 }
 
 /** Placeholders still in a filled prompt ({NAME} in capitals): none means it is ready to send. */

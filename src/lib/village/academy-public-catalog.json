@@ -882,31 +882,6 @@
     },
     {
       "order": 26,
-      "id": "firstmatch",
-      "name": "Night market",
-      "tier": 1,
-      "lane": "sales",
-      "what": "Three market stalls at night. One of them really needs your lamp.",
-      "prompt": "Play the owners of three fictional market stalls with me. I have a solar lamp. Let me hear one request from each stall, pick the right person and try a line. Reply as that person.",
-      "proof": "The stall with no power wants your lamp.",
-      "tryIt": "Offer the lamp to the wrong stall first and hear what the owner says.",
-      "xp": 20,
-      "mins": 2,
-      "keys": [],
-      "way": null,
-      "needs": [],
-      "short": "Night market",
-      "icon": [
-        [
-          "path",
-          {
-            "d": "M3 9l2-6h14l2 6-3 3-3-3-3 3-3-3-3 3zM5 11v10h14V11M10 21v-6h4v6"
-          }
-        ]
-      ]
-    },
-    {
-      "order": 27,
       "id": "leads",
       "name": "Leads",
       "tier": 3,
@@ -941,7 +916,7 @@
       ]
     },
     {
-      "order": 28,
+      "order": 27,
       "id": "outreach",
       "name": "Outreach",
       "tier": 3,
@@ -985,7 +960,7 @@
       ]
     },
     {
-      "order": 29,
+      "order": 28,
       "id": "pipeline",
       "name": "CRM",
       "tier": 4,
@@ -1018,42 +993,7 @@
       ]
     },
     {
-      "order": 30,
-      "id": "firstapp",
-      "name": "First app",
-      "tier": 1,
-      "lane": "builder",
-      "what": "You say what it is and who it's for. Your agent builds it, and you play with it.",
-      "prompt": "Build me a little game I can play for half a minute, with points. It is for my best friend, so make it look and feel like that. One web page, all in one file, that works by tapping. No questions first, just build it and show it to me.",
-      "proof": "It plays, it spins, it makes a sound.",
-      "tryIt": "Send it to that friend and ask for their score.",
-      "xp": 20,
-      "mins": 3,
-      "keys": [],
-      "way": null,
-      "needs": [],
-      "short": "First app",
-      "icon": [
-        [
-          "rect",
-          {
-            "x": "5",
-            "y": "2.5",
-            "width": "14",
-            "height": "19",
-            "rx": "3"
-          }
-        ],
-        [
-          "path",
-          {
-            "d": "M10 8.8v6.4l5-3.2z"
-          }
-        ]
-      ]
-    },
-    {
-      "order": 31,
+      "order": 29,
       "id": "website",
       "name": "Website",
       "tier": 1,
@@ -1090,7 +1030,7 @@
       ]
     },
     {
-      "order": 32,
+      "order": 30,
       "id": "domain",
       "name": "Domain",
       "tier": 2,
@@ -1128,7 +1068,7 @@
       ]
     },
     {
-      "order": 33,
+      "order": 31,
       "id": "users",
       "name": "Users",
       "tier": 3,
@@ -1179,7 +1119,7 @@
       ]
     },
     {
-      "order": 34,
+      "order": 32,
       "id": "payments",
       "name": "Payments in",
       "tier": 3,
@@ -1216,7 +1156,7 @@
       ]
     },
     {
-      "order": 35,
+      "order": 33,
       "id": "appchat",
       "name": "Chat in your app",
       "tier": 4,
@@ -1259,7 +1199,7 @@
       ]
     },
     {
-      "order": 36,
+      "order": 34,
       "id": "mobile",
       "name": "Phone web app",
       "tier": 3,
@@ -1296,7 +1236,7 @@
       ]
     },
     {
-      "order": 37,
+      "order": 35,
       "id": "appstore",
       "name": "App stores",
       "tier": 5,
@@ -1336,7 +1276,7 @@
       ]
     },
     {
-      "order": 38,
+      "order": 36,
       "id": "desktop",
       "name": "Desktop app",
       "tier": 4,
@@ -1373,7 +1313,7 @@
       ]
     },
     {
-      "order": 39,
+      "order": 37,
       "id": "ships",
       "name": "Ship it",
       "tier": 2,
@@ -1426,7 +1366,7 @@
       ]
     },
     {
-      "order": 40,
+      "order": 38,
       "id": "clouddev",
       "name": "Works in the cloud",
       "tier": 2,
@@ -1462,7 +1402,7 @@
       ]
     },
     {
-      "order": 41,
+      "order": 39,
       "id": "sitemail",
       "name": "Site mail",
       "tier": 3,
@@ -1502,7 +1442,7 @@
       ]
     },
     {
-      "order": 42,
+      "order": 40,
       "id": "safetynet",
       "name": "Safety net",
       "tier": 4,
@@ -1539,7 +1479,7 @@
       ]
     },
     {
-      "order": 43,
+      "order": 41,
       "id": "wallet",
       "name": "Wallet",
       "tier": 3,
@@ -1575,7 +1515,7 @@
       ]
     },
     {
-      "order": 44,
+      "order": 42,
       "id": "sends",
       "name": "Sends money",
       "tier": 4,
@@ -1616,7 +1556,7 @@
       ]
     },
     {
-      "order": 45,
+      "order": 43,
       "id": "buys",
       "name": "Buys for you",
       "tier": 4,
@@ -1666,7 +1606,7 @@
       ]
     },
     {
-      "order": 46,
+      "order": 44,
       "id": "trades",
       "name": "Trades",
       "tier": 5,
@@ -1700,32 +1640,7 @@
       "perk": true
     },
     {
-      "order": 47,
-      "id": "firstaudit",
-      "name": "Double scan",
-      "tier": 1,
-      "lane": "sally",
-      "what": "Two copies of the same receipt in the pile. Find them and watch the total fall.",
-      "prompt": "Help me check four pretend receipts. Give two copies the same number. Let me find the duplicate and show what changes in the total.",
-      "proof": "You spot the two matching numbers, and the total falls.",
-      "tryIt": "Look at the numbers, not at the shops.",
-      "xp": 20,
-      "mins": 2,
-      "keys": [],
-      "way": null,
-      "needs": [],
-      "short": "Double scan",
-      "icon": [
-        [
-          "path",
-          {
-            "d": "M5 3l2 2 3-2 2 2 2-2 3 2 2-2v18l-3-2-2 2-2-2-2 2-2-2-3 2zM8 9h8M8 13h5"
-          }
-        ]
-      ]
-    },
-    {
-      "order": 48,
+      "order": 45,
       "id": "receipts",
       "name": "Receipts",
       "tier": 1,
@@ -1756,7 +1671,7 @@
       ]
     },
     {
-      "order": 49,
+      "order": 46,
       "id": "books",
       "name": "Keeps the books",
       "tier": 2,
@@ -1789,7 +1704,7 @@
       ]
     },
     {
-      "order": 50,
+      "order": 47,
       "id": "legalpages",
       "name": "Legal pages",
       "tier": 2,
@@ -1822,7 +1737,7 @@
       ]
     },
     {
-      "order": 51,
+      "order": 48,
       "id": "invoices",
       "name": "Invoices",
       "tier": 3,
@@ -1855,7 +1770,7 @@
       ]
     },
     {
-      "order": 52,
+      "order": 49,
       "id": "contracts",
       "name": "Reads contracts",
       "tier": 3,
@@ -1880,7 +1795,7 @@
       ]
     },
     {
-      "order": 53,
+      "order": 50,
       "id": "taxes",
       "name": "Tax prep",
       "tier": 4,
@@ -1917,7 +1832,7 @@
       ]
     },
     {
-      "order": 54,
+      "order": 51,
       "id": "sally",
       "name": "The whole back office",
       "tier": 5,
@@ -1966,7 +1881,7 @@
       ]
     },
     {
-      "order": 55,
+      "order": 52,
       "id": "draw",
       "name": "Image gen",
       "tier": 1,
@@ -2017,7 +1932,7 @@
       ]
     },
     {
-      "order": 56,
+      "order": 53,
       "id": "films",
       "name": "Video gen",
       "tier": 2,
@@ -2080,7 +1995,7 @@
       ]
     },
     {
-      "order": 57,
+      "order": 54,
       "id": "music",
       "name": "Music",
       "tier": 2,
@@ -2146,7 +2061,7 @@
       ]
     },
     {
-      "order": 58,
+      "order": 55,
       "id": "text3d",
       "name": "Text to 3D",
       "tier": 2,
@@ -2183,7 +2098,7 @@
       ]
     },
     {
-      "order": 59,
+      "order": 56,
       "id": "model3d",
       "name": "Photo to 3D",
       "tier": 3,
@@ -2221,7 +2136,7 @@
       ]
     },
     {
-      "order": 60,
+      "order": 57,
       "id": "uploadtext",
       "name": "Upload Text",
       "tier": 2,
@@ -2255,7 +2170,7 @@
       ]
     },
     {
-      "order": 61,
+      "order": 58,
       "id": "linkedin",
       "name": "LinkedIn upload",
       "tier": 3,
@@ -2297,7 +2212,7 @@
       ]
     },
     {
-      "order": 62,
+      "order": 59,
       "id": "instagram",
       "name": "Instagram upload",
       "tier": 3,
@@ -2347,7 +2262,7 @@
       ]
     },
     {
-      "order": 63,
+      "order": 60,
       "id": "xpost",
       "name": "X upload",
       "tier": 3,
@@ -2384,7 +2299,7 @@
       ]
     },
     {
-      "order": 64,
+      "order": 61,
       "id": "youtube",
       "name": "YouTube upload",
       "tier": 3,
@@ -2432,7 +2347,7 @@
       ]
     },
     {
-      "order": 65,
+      "order": 62,
       "id": "adammo",
       "name": "Ad ammo",
       "tier": 4,
@@ -2477,7 +2392,7 @@
       ]
     },
     {
-      "order": 66,
+      "order": 63,
       "id": "runsad",
       "name": "Runs an ad",
       "tier": 5,
@@ -2513,7 +2428,7 @@
       "perk": true
     },
     {
-      "order": 67,
+      "order": 64,
       "id": "studio",
       "name": "The Studio",
       "tier": 1,
@@ -2549,7 +2464,7 @@
       "perk": true
     },
     {
-      "order": 68,
+      "order": 65,
       "id": "vidprompt",
       "name": "Video as a prompt",
       "tier": 2,
@@ -2586,7 +2501,7 @@
       ]
     },
     {
-      "order": 69,
+      "order": 66,
       "id": "cleancut",
       "name": "Clean cut",
       "tier": 2,
@@ -2629,7 +2544,7 @@
       ]
     },
     {
-      "order": 70,
+      "order": 67,
       "id": "podsound",
       "name": "Podcast sound",
       "tier": 2,
@@ -2660,7 +2575,7 @@
       ]
     },
     {
-      "order": 71,
+      "order": 68,
       "id": "captions",
       "name": "Captions",
       "tier": 2,
@@ -2697,7 +2612,7 @@
       ]
     },
     {
-      "order": 72,
+      "order": 69,
       "id": "broll",
       "name": "B-roll",
       "tier": 2,
@@ -2736,7 +2651,7 @@
       ]
     },
     {
-      "order": 73,
+      "order": 70,
       "id": "sfx",
       "name": "Sound effects",
       "tier": 2,
@@ -2771,7 +2686,7 @@
       ]
     },
     {
-      "order": 74,
+      "order": 71,
       "id": "vfx",
       "name": "Transitions",
       "tier": 3,
@@ -2808,7 +2723,7 @@
       ]
     },
     {
-      "order": 75,
+      "order": 72,
       "id": "overlays",
       "name": "Overlays and filters",
       "tier": 3,
@@ -2839,7 +2754,7 @@
       ]
     },
     {
-      "order": 76,
+      "order": 73,
       "id": "gifs",
       "name": "GIFs and memes",
       "tier": 3,
@@ -2876,7 +2791,7 @@
       ]
     },
     {
-      "order": 77,
+      "order": 74,
       "id": "shorts",
       "name": "Shorts",
       "tier": 3,
@@ -2940,7 +2855,7 @@
       ]
     },
     {
-      "order": 78,
+      "order": 75,
       "id": "thumbs",
       "name": "Title & Thumbnails",
       "tier": 3,
@@ -2991,7 +2906,7 @@
       ]
     },
     {
-      "order": 79,
+      "order": 76,
       "id": "anim",
       "name": "Animation",
       "tier": 3,
@@ -3022,7 +2937,7 @@
       ]
     },
     {
-      "order": 80,
+      "order": 77,
       "id": "threed",
       "name": "3D",
       "tier": 4,
@@ -3055,7 +2970,7 @@
       ]
     },
     {
-      "order": 81,
+      "order": 78,
       "id": "tyler",
       "name": "The whole video",
       "tier": 5,
@@ -3085,7 +3000,7 @@
       ]
     },
     {
-      "order": 82,
+      "order": 79,
       "id": "browser",
       "name": "Uses a browser",
       "tier": 1,
@@ -3130,7 +3045,7 @@
       ]
     },
     {
-      "order": 83,
+      "order": 80,
       "id": "diskclean",
       "name": "Disk cleanup",
       "tier": 1,
@@ -3173,7 +3088,7 @@
       ]
     },
     {
-      "order": 84,
+      "order": 81,
       "id": "passwords",
       "name": "Password manager",
       "tier": 2,
@@ -3206,7 +3121,7 @@
       ]
     },
     {
-      "order": 85,
+      "order": 82,
       "id": "hackersafe",
       "name": "Protect me from hackers",
       "tier": 3,

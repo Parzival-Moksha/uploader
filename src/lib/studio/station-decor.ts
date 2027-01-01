@@ -10,8 +10,16 @@ const lamp = [
   ['sphere', 1.58, 0.4], ['cone', 1.83, 0.32], ['sphere', 1.93, 0.06],
 ] as const
 
+/** The legacy built-in speaker station. Other Studio objects keep their saved positions. */
+export function isRetiredSpeakerStation(object: { id?: string; name?: string; catalogId?: string }): boolean {
+  return object.id === 'studio-diarization' || object.id === 'studio-scene-diarization'
+    || object.id === 'studio-art-diarization' || object.name === 'Studio · Diarization'
+    || object.catalogId === 'studio_diarization_machine'
+}
+
 /** Use the very same pieces for drawing, walking and the room camera. Never mutate the save. */
 export function visibleStationPieces<T extends Piece>(scene: { name?: string; objects: T[] }): T[] {
+  if (isRetiredSpeakerStation(scene)) return []
   const pieces = scene.objects || []
   const station = scene.name && STATION_CONTROLS[scene.name]
   if (!station || !pieces.length) return pieces

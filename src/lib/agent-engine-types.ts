@@ -260,7 +260,8 @@ export interface EngineAgentSnapshot {
   /** It waits for the internet (engine network.js): offline since then. Missing on older engines. */
   offline?: { since: number } | null
   /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
-  bookedMove?: { runtime: string; model?: string; mode?: string; promised?: string; at: number } | null
+  runtimeMovingTo?: string | null
+  bookedMove?: { runtime: string; model?: string; mode?: string; promised?: string; asker?: 'person' | 'other'; waitingForHelper?: boolean; at: number } | null
   /** It moved here because its own app's plan ran out, and goes back to `runtime` when that refills (about `until`, ms). */
   planHome?: { runtime: string; until: number } | null
   /** On Gemini by his standing pick: the mode before it, which a move away starts from. */
@@ -849,14 +850,6 @@ export interface EngineCommandMap {
   installEars: { args: Record<string, never>; result: EarsSetupState }
   /** The helper's setup as it stands, read-only (the line while it sets itself up). */
   earsSetup: { args: Record<string, never>; result: EarsSetupState }
-  conversation: {
-    args: { action: 'start'; jobId: string; speakers: -1 | 2 | 3 | 4; model: 'moonshine-medium' | 'parakeet-v3'; bytes: number }
-      | { action: 'chunk'; jobId: string; offset: number; pcm: string }
-      | { action: 'attach'; jobId: string; labels: string[] }
-      | { action: 'status' | 'cancel'; jobId: string }
-    result: { phase: 'upload' | 'running' | 'done' | 'error' | 'missing'; offset?: number; text?: string; error?: string; file?: string
-      turns?: Array<{ speaker: number; start: number; text: string; unsure?: boolean }> }
-  }
   listLive: { args: Record<string, never>; result: Array<EngineLiveRegistryEntry & { sessionId: string }> }
   spawnAgent: { args: SpawnAgentArgs; result: EngineAgentSnapshot }
   /** Any model (Hermes builder): a key kept on this machine, set from his page only, never read back (an empty key removes it). */
@@ -873,6 +866,8 @@ export interface EngineCommandMap {
   changeRuntime: { args: { agentId: string; runtime: string; model?: string; endpoint?: AnyModelEndpoint; /** his pick, from the target's own modes, when the agent's mode has no equivalent there */ mode?: string; /** keep the move for the agent's next pause when it is working */ book?: boolean; /** what the menu's line said it does there: a move that would land otherwise is not made */ promised?: string }; result: { ok: boolean; booked?: boolean; from?: string; to?: string; oldSession?: string | null; error?: string } }
   /** What a move to each app does now, by the function that makes the move; moves nothing. */
   moveOffers: { args: { agentId: string }; result: { ok: boolean; data: { strict: boolean; offers: Record<string, { mode?: string | null; lands?: string; words?: string; refused?: string; pick?: boolean; choices: Array<{ mode: string; lands: string; words: string }> }> } } }
+  /** Explicitly finish this turn early, only if this exact booking is still waiting. */
+  moveBookedNow: { args: { agentId: string; at: number }; result: { ok: boolean } }
   /** Takes a booked runtime move back. */
   cancelRuntimeMove: { args: { agentId: string }; result: { ok: boolean } }
   /** effort: a level, or null / 'default' for the CLI default. Live, no restart and no turn. */

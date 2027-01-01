@@ -3,7 +3,7 @@
 // The picture on each main-menu tile, drawn in SVG (no image files). Each has its own palette,
 // its own surface pattern and one emblem.
 
-export type MenuTileId = 'mindcraft' | 'character' | 'config' | 'help' | 'invite' | 'continue' | 'feedback' | 'own'
+export type MenuTileId = 'mindcraft' | 'books' | 'character' | 'config' | 'help' | 'invite' | 'continue' | 'feedback' | 'own'
 
 export interface MenuTileDef {
   id: MenuTileId
@@ -14,6 +14,7 @@ export interface MenuTileDef {
 
 export const MENU_TILES: MenuTileDef[] = [
   { id: 'mindcraft', label: 'Mindcraft', sub: 'Your days, missions and XP', accent: '#5ef0a8' },
+  { id: 'books', label: 'Receipts & Books', sub: 'What came in, what went out', accent: '#f6b35a' },
   // The player menu (CharacterMenu.tsx): Character, Skills (the skill map, K) and Keys (the keychain).
   { id: 'character', label: 'Character', sub: 'Level, skills and keys', accent: '#c59bff' },
   { id: 'config', label: 'Settings', sub: 'Graphics, sound, controls', accent: '#6fe3ff' },
@@ -29,7 +30,7 @@ export const MENU_TILES: MenuTileDef[] = [
 export const FEEDBACK_TILE: MenuTileDef = { id: 'feedback', label: 'Feedback', sub: 'What broke, what you loved', accent: '#ff7ab8' }
 /** The way from a visit to an Oasis of one's own (Onlin0r, 26 Dec, played as a stranger: nothing in the demo said there is one). */
 export const OWN_TILE: MenuTileDef = { id: 'own', label: 'Your own Oasis', sub: 'Free, on your computer', accent: '#ffd66b' }
-export const HOSTED_MENU_TILES: MenuTileDef[] = [FEEDBACK_TILE, ...MENU_TILES.filter(t => t.id !== 'mindcraft' && t.id !== 'continue'), OWN_TILE]
+export const HOSTED_MENU_TILES: MenuTileDef[] = [FEEDBACK_TILE, ...MENU_TILES.filter(t => t.id !== 'mindcraft' && t.id !== 'books' && t.id !== 'continue'), OWN_TILE]
 /** Each tile's painting. "Your own Oasis" shows the one of Continue, which the deployed Oasis's menu does not have. */
 export const menuTilePainting = (id: MenuTileId) => `/ui/menu/tiles/${id === 'own' ? 'continue' : id}.webp`
 
@@ -97,6 +98,20 @@ function Art({ id }: { id: MenuTileId }) {
           <path d="M100 22L138 50L100 112L62 50Z" fill="none" stroke="#d9fff0" strokeOpacity="0.7" strokeWidth="1.2" />
           <path d="M150 26l2.5 7 7 2.5-7 2.5-2.5 7-2.5-7-7-2.5 7-2.5z" fill="#eafff6" opacity="0.9" />
           <path d="M48 78l1.6 4.4 4.4 1.6-4.4 1.6-1.6 4.4-1.6-4.4-4.4-1.6 4.4-1.6z" fill="#eafff6" opacity="0.7" />
+        </>
+      )
+    case 'books':
+      return (
+        <>
+          <Surface id={id} from="#4a2c0c" to="#140b04" pattern={
+            <pattern id={`ogm-pat-${id}`} width="16" height="16" patternUnits="userSpaceOnUse">
+              <path d="M0 15.5H16" stroke="#f6b35a" strokeOpacity="0.1" />
+            </pattern>
+          } />
+          {[0, 1, 2, 3].map(i => <rect key={i} x={128 + i * 16} y={92 - i * 14} width={11} height={30 + i * 14} rx={2} fill="#f6b35a" opacity={0.3 + i * 0.14} />)}
+          <path d="M52 20H116V118L108 111L100 118L92 111L84 118L76 111L68 118L60 111L52 118Z" fill="#fff8e6" />
+          <path d="M62 38H106M62 52H94M62 66H106M62 80H88" stroke="#7a5a2c" strokeWidth="3.4" strokeLinecap="round" />
+          <path d="M62 97H106" stroke="#e76624" strokeWidth="6" strokeLinecap="round" />
         </>
       )
     case 'character':

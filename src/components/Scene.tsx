@@ -80,6 +80,7 @@ import {
   HelpPanel,
   ObjectInspector,
   PillDeckLayer,
+  BooksScreen3D,
   PostEffectsRig,
   RealtimeCallPanel,
   SessionPicker,
@@ -1359,6 +1360,8 @@ const SceneCanvas = memo(function SceneCanvas({
         {localOasis && <VillageIdentityGate><VillageWorld /></VillageIdentityGate>}
         {/* The 3D Pill Deck: the world "ASI Pill <date>" shows that day's Daily Pill (local only; components/forge/pill-deck/). */}
         {!hostedMode && <PillDeckLayer enabled />}
+        {/* Receipts & Books: the big screen beside the agent who keeps them (local only; components/books/). */}
+        {localOasis && <BooksScreen3D />}
         {!vrActive && <WorldMapHost />}
         {/* ─═̷─═̷─⚔ Combat-bolt dispatcher — routes to the 10 designs in
             src/components/forge/bolts/ based on settings.{spell}Design.

@@ -14,7 +14,7 @@ export interface SkillNeeds { met: boolean; why?: string; setup?: string }
 
 /** One keyed station's key on this machine (GET /api/keys/status, Tyler's bb5b33b6): the feature id is the station's
  *  object id (studio-voice, studio-illustration). */
-export interface StationKeyState { ready: boolean; keychainKey?: string }
+export interface StationKeyState { ready: boolean; keychainKey?: string; voiceConfigured?: boolean }
 
 let needs: Readonly<Record<string, SkillNeeds>> | null = null
 let keys: Readonly<Record<string, StationKeyState>> | null = null
@@ -40,7 +40,7 @@ export function setStudioSkillNeeds(next: Readonly<Record<string, SkillNeeds>> |
  *  /api/keys/status; null when unknown (then no station is locked for a key). */
 export function setStudioKeyStates(next: Readonly<Record<string, StationKeyState>> | null): void {
   const same = keys === next || (!!keys && !!next && Object.keys(FEATURE_KEY_RULES).every(id =>
-    keys![id]?.ready === next[id]?.ready && keys![id]?.keychainKey === next[id]?.keychainKey))
+    keys![id]?.ready === next[id]?.ready && keys![id]?.keychainKey === next[id]?.keychainKey && keys![id]?.voiceConfigured === next[id]?.voiceConfigured))
   if (same) return
   keys = next
   listeners.forEach(fn => fn())
@@ -79,6 +79,10 @@ function needsOf(objectId: string): { skill: string; needs: SkillNeeds } | null 
 export function studioSkillToLearn(objectId: string): string | null {
   const found = needsOf(objectId)
   return found && !found.needs.met ? found.skill : null
+}
+
+export function studioVoiceReady(): boolean {
+  return keys?.['studio-voice']?.voiceConfigured === true
 }
 
 export function studioStationLocked(objectId: string): boolean {

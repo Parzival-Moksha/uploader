@@ -53,8 +53,6 @@ export interface MapNodeSpec {
   stateWord?: string
   /** Not on the picked agent's path: drawn faint, no glow ("click on Tyler and have the Tyler skills light up"). */
   dim?: boolean
-  /** Browser-playable game node: marked with a small gold play badge on its top-right rim (clear of ring and key dots). */
-  playable?: boolean
 }
 
 export interface MapEngineHandlers {
@@ -64,8 +62,6 @@ export interface MapEngineHandlers {
   onUserMove?: () => void
 }
 
-/** Playable game badge geometry in board units from face center: stays strictly inside the NEXT ring (<= 0.665 < 0.72) and opposite key dots (top-right). */
-export const PLAY_BADGE = { dist: 0.50, radius: 0.165 } as const
 
 // Board units.
 const FACE = 1.5
@@ -253,27 +249,6 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
     ctx.fillText(String(node.order), cx, cy + face * 0.02)
   }
 
-  // Playable game badge: small gold play disc tucked at top-right rim (strictly inside NEXT ring, opposite bottom key dots).
-  if (node.playable) {
-    const offset = PLAY_BADGE.dist * Math.SQRT1_2 * u
-    const bx = cx + offset
-    const by = cy - offset
-    const br = PLAY_BADGE.radius * u
-    ctx.beginPath()
-    ctx.arc(bx, by, br, 0, Math.PI * 2)
-    ctx.fillStyle = '#fbbf24'
-    ctx.fill()
-    ctx.lineWidth = Math.max(1.5, u * 0.025)
-    ctx.strokeStyle = '#141008'
-    ctx.stroke()
-    ctx.beginPath()
-    ctx.moveTo(bx - br * 0.28, by - br * 0.44)
-    ctx.lineTo(bx + br * 0.5, by)
-    ctx.lineTo(bx - br * 0.28, by + br * 0.44)
-    ctx.closePath()
-    ctx.fillStyle = '#141008'
-    ctx.fill()
-  }
 
   // The label.
   const lh = LABEL.height * u
@@ -351,7 +326,7 @@ function drawLaneTile(ctx: CanvasRenderingContext2D, name: string, color: string
 
 /** What a node's tile shows: when this changes, the tile is printed again. */
 function tileSignature(spec: MapNodeSpec): string {
-  return `${spec.look}|${spec.stateWord || ''}|${spec.playable ? 'p' : ''}|${spec.keys.map(key => key.state[0]).join('')}`
+  return `${spec.look}|${spec.stateWord || ''}|${spec.keys.map(key => key.state[0]).join('')}`
 }
 
 // ─── shaders ────────────────────────────────────────────────────────────────

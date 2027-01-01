@@ -25,7 +25,7 @@ function audio(): AudioContext | null {
   }
 }
 
-interface Tone {
+export interface Tone {
   type: OscillatorType
   from: number
   to?: number
@@ -36,7 +36,7 @@ interface Tone {
   attack?: number
 }
 
-function tone(ctx: AudioContext, out: AudioNode, t0: number, n: Tone) {
+export function tone(ctx: AudioContext, out: AudioNode, t0: number, n: Tone) {
   const start = t0 + (n.at ?? 0)
   const osc = ctx.createOscillator()
   const gain = ctx.createGain()
@@ -51,7 +51,7 @@ function tone(ctx: AudioContext, out: AudioNode, t0: number, n: Tone) {
   osc.stop(start + n.length + 0.02)
 }
 
-function noise(ctx: AudioContext, out: AudioNode, t0: number, length: number, gainValue: number, cutoff: number) {
+export function noise(ctx: AudioContext, out: AudioNode, t0: number, length: number, gainValue: number, cutoff: number) {
   const frames = Math.max(1, Math.floor(ctx.sampleRate * length))
   const buffer = ctx.createBuffer(1, frames, ctx.sampleRate)
   const data = buffer.getChannelData(0)
@@ -67,7 +67,7 @@ function noise(ctx: AudioContext, out: AudioNode, t0: number, length: number, ga
   source.start(t0)
 }
 
-type Recipe = (ctx: AudioContext, out: AudioNode, t: number) => void
+export type Recipe = (ctx: AudioContext, out: AudioNode, t: number) => void
 
 const RECIPES: Record<Exclude<MenuSoundId, 'studio' | 'classic' | 'off'>, Record<MenuSoundEvent, Recipe>> = {
   glass: {
@@ -160,4 +160,19 @@ function playMenuSoundUnsafe(style: MenuSoundId, event: MenuSoundEvent): void {
   // Studio: Glass's ticks around the recorded click (and Glass's click if no recording is picked).
   RECIPES[style === 'studio' ? 'glass' : style][event](ctx, master, ctx.currentTime + 0.005)
   window.setTimeout(() => { try { master.disconnect() } catch { /* already gone */ } }, 900)
+}
+
+/** A sound of a panel's own, made from `tone` and `noise`: same volume and mute as the menu's, silent when its sound is off. */
+export function playRecipe(style: MenuSoundId, recipe: Recipe, seconds = 1): void {
+  try {
+    const manager = useAudioManager.getState()
+    if (style === 'off' || manager.muted || manager.volume <= 0) return
+    const ctx = audio()
+    if (!ctx) return
+    const master = ctx.createGain()
+    master.gain.value = Math.min(1, manager.volume) * 0.6
+    master.connect(ctx.destination)
+    recipe(ctx, master, ctx.currentTime + 0.005)
+    window.setTimeout(() => { try { master.disconnect() } catch { /* already gone */ } }, seconds * 1000 + 300)
+  } catch (error) { console.warn('[menu-sounds] skipped:', error) }
 }

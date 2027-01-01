@@ -125,6 +125,36 @@ export function playStationPreview(id: string, plan: PreviewPlan | null): boolea
   return true
 }
 
+export async function playPersonalVoice(id: string): Promise<void> {
+  const { muted, volume } = useAudioManager.getState()
+  if (muted || volume <= 0) return
+  stopStationPreview()
+  const controller = new AbortController()
+  const attempt: Active = { id, label: 'My voice', stop: () => controller.abort() }
+  current = attempt
+  emit()
+  try {
+    const response = await fetch('/api/studio/voice-preview', {
+      method: 'POST',
+      headers: { 'x-oasis-action': 'studio-voice-preview' },
+      signal: controller.signal,
+    })
+    if (!response.ok) throw Error('Voice preview unavailable')
+    const blob = await response.blob()
+    if (current !== attempt) return
+    const url = URL.createObjectURL(blob)
+    if (!playStationPreview(id, { kind: 'voice', label: 'My voice', url, gain: 0.8 })) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    const entry = current as Active
+    const stop = entry.stop
+    entry.stop = () => { stop(); URL.revokeObjectURL(url) }
+  } catch {
+    if (current === attempt) stopStationPreview()
+  }
+}
+
 export function toggleStationPreview(id: string, plan: PreviewPlan | null): boolean {
   if (current?.id === id && (!plan || current.label === plan.label)) { stopStationPreview(); return false }
   return playStationPreview(id, plan)

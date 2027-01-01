@@ -1,4 +1,4 @@
-"""The DIARIZATION station: who speaks when, on this machine, with no key or token (Anorak 6 Dec, from the owner's take of 5 Dec:
+"""Automatic speaker labels: who speaks when, on this machine, with no key or token (Anorak 6 Dec, from the owner's take of 5 Dec:
 "Diarization, that's already included").
 
 pyannote's segmentation 3.0 finds the voices, WeSpeaker's ResNet34 tells them apart, sherpa-onnx runs both on the CPU (measured on his
@@ -76,3 +76,60 @@ def on_edit_clock(trs, ranges):
                 out.append((acc + lo - a, acc + hi - a, k))
         acc += b - a
     return out
+def scribe_turns(flac, key):
+    """Use Scribe's word timestamps solely to find which voice is speaking."""
+    import http.client
+    import json
+    from uuid import uuid4
+
+    boundary = uuid4().hex
+    fields = {"model_id": "scribe_v2", "diarize": "true", "tag_audio_events": "false"}
+    body = b"".join(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n'.encode()
+        for field, value in fields.items()
+    )
+    body += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.flac"\r\n'
+             'Content-Type: audio/flac\r\n\r\n').encode() + flac + f'\r\n--{boundary}--\r\n'.encode()
+    connection = http.client.HTTPSConnection("api.elevenlabs.io", timeout=120)
+    try:
+        connection.request("POST", "/v1/speech-to-text", body, {
+            "xi-api-key": key,
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        })
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError("ElevenLabs speaker detection unavailable")
+        result = json.load(response)
+    finally:
+        connection.close()
+    return scribe_word_turns(result.get("words", []))
+
+
+def scribe_word_turns(words):
+    """Collapse adjacent words by speaker, numbering voices in order of appearance."""
+    out, order = [], {}
+    for word in words:
+        if word.get("type") != "word" or not word.get("speaker_id"):
+            continue
+        start, end = float(word["start"]), float(word["end"])
+        if not (0 <= start < end):
+            continue
+        speaker = order.setdefault(word["speaker_id"], len(order))
+        if out and out[-1][2] == speaker and start - out[-1][1] <= 0.5:
+            out[-1] = (out[-1][0], max(end, out[-1][1]), speaker)
+        else:
+            out.append((start, end, speaker))
+    return out
+
+
+def speaker_lines(words, speaker_turns):
+    """Keep the original transcript words and break lines when a voice changes."""
+    if len({speaker for _, _, speaker in speaker_turns}) < 2:
+        return []
+    lines = []
+    for word, start, end in words:
+        speaker = speaker_at(speaker_turns, start, end)
+        if not lines or lines[-1][1] != speaker:
+            lines.append((start, speaker, []))
+        lines[-1][2].append(word)
+    return [(start, f"Speaker {speaker + 1}: {' '.join(words)}") for start, speaker, words in lines]

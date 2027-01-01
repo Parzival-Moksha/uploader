@@ -15,7 +15,8 @@ import * as THREE from 'three'
 import {
   PANEL_PX_PER_M, PANEL_WIDTH_PX, chipWord, chipsWord, levelSteps, modesFor, panelLine, soonWord, type PanelKind, type PanelMode, type PanelState,
 } from '@/lib/studio/station-panel'
-import { previewPlan } from '@/lib/studio/station-preview'
+import { TITLE_PAIR_COUNTS, UPLOAD_PARTS, uploadPartMask, uploadSections } from '@/lib/studio/output-options'
+import { previewPlan, VOICE_SAMPLES } from '@/lib/studio/station-preview'
 import { pauseLimit, pauseRows, pauseDemo, DEMO_MS } from '@/lib/studio/pause-demo'
 import { AMOUNTS, SFX_TILES } from '@/lib/studio/sfx-tiles'
 
@@ -41,7 +42,10 @@ export interface FarPlateModel {
   playing?: boolean
   previewLabel?: string | null
   styleValue?: unknown
-  conversation?: boolean
+  voiceReady?: boolean
+  cloudSpeakers?: boolean
+  uploadResult?: string
+  stationResults?: readonly { id: string; label: string }[]
 }
 
 const PX = 2 // canvas pixels per panel pixel (from afar)
@@ -231,7 +235,8 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
   const left = fx + 22
   let y = fy + 18
   const music = m.stationKey === 'music'
-  text(ctx, m.title.toUpperCase(), W / 2, y + (music ? 26 : 20), music ? 44 : 36, C.brassHi, 0.12)
+  const titleSize = music ? 44 : m.stationKey === 'thumbnail' ? 28 : 36
+  text(ctx, m.title.toUpperCase(), W / 2, y + (music ? 26 : 20), titleSize, C.brassHi, 0.12)
   y += music ? 52 : 40
   if (m.tag) {
     ctx.font = `700 15px ${FONT}`
@@ -253,7 +258,7 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
     y += 10 + 16 + 16 + lines.length * 24
   }
   // A skill lock, wrapped inside the face (Architect, 9 Dec: it ran over the frame), never on a station that is ALWAYS on.
-  if (m.locked && !m.needsKey && m.status !== 'always') {
+  if (m.locked && !m.needsKey && m.status === 'works') {
     for (const l of wrap(ctx, `${m.why || 'Needs setup'} · click to learn`, 21, inner)) { text(ctx, l, W / 2, y + 4, 21, '#fca5a5'); y += 27 }
     y += 3
   }
@@ -265,6 +270,8 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
     text(ctx, m.needsKey, W / 2, y + 14, 26, C.brassHi, 0.04); y += 36
     button(ctx, left, y, inner, 48, `OPEN KEYS · ${o.keys?.focus ?? 'F'}`, false, m.accent, 20, false, at('keychain'))
     y += 56
+  } else if (m.stationKey === 'voice') {
+    if (!m.voiceReady) line(m.statusLine)
   } else if (m.status === 'soon' && !soonWord(m.statusLine)) {
     // Its own line big, as the live panel shows it (not the word SOON).
     for (const l of wrap(ctx, m.statusLine, 40, inner)) { text(ctx, l, W / 2, y + 30, 40, C.cream); y += 46 }
@@ -272,10 +279,30 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
   } else if (m.status === 'soon') {
     text(ctx, 'SOON', W / 2, y + 44, 72, m.accent, 0.1); y += 96
     line(m.statusLine)
+  } else if (m.stationKey === 'transcription') {
+    line('Labels speakers automatically.')
+    const bw = (inner - 8) / 2
+    button(ctx, left, y, bw, 48, 'Local', !m.cloudSpeakers, '#93c5fd', 20, false, at('speakers:local'))
+    button(ctx, left + bw + 8, y, bw, 48, 'ElevenLabs', Boolean(m.cloudSpeakers), '#93c5fd', 20, false, at('speakers:cloud'))
+    y += 62
+    line('ElevenLabs sends the next recording to its servers and uses credits.')
   } else if (m.status === 'always') {
     text(ctx, 'ALWAYS', W / 2, y + 18, 30, C.brassHi, 0.12); y += 36
     text(ctx, 'ON', W / 2, y + 44, 84, C.cream, 0.04); y += 92
     line(m.statusLine)
+  } else if (m.stationKey === 'thumbnail') {
+    const counts = ['Off', ...TITLE_PAIR_COUNTS]
+    const bw = (inner - (counts.length - 1) * 7) / counts.length
+    const selected = m.state.mode === 'off' ? 'Off' : TITLE_PAIR_COUNTS.find(n => n === m.state.choice) ?? '5'
+    counts.forEach((value, i) => button(ctx, left + i * (bw + 7), y, bw, 54, value, value === selected,
+      m.accent, 24, false, at(`pair:${value}`)))
+    y += 70
+  } else if (m.stationKey === 'upload-text') {
+    const mask = uploadPartMask(m.state.mode === 'on' ? `on:${m.state.choice || ''}` : m.state.mode)
+    const bw = (inner - 16) / 3
+    UPLOAD_PARTS.forEach((label, index) => button(ctx, left + index * (bw + 8), y, bw, 54, label,
+      Boolean(mask & (1 << index)), m.accent, 21, false, at(`upload-part:${index}`)))
+    y += 70
   } else if (m.stationKey === 'pacing') {
     y = drawPauseRows(ctx, m, o, left, y, inner)
   } else if (music) {
@@ -335,12 +362,48 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
       button(ctx, left, y + 8, inner, 60, 'AUTO', s.mode === 'auto', m.accent, 22, true, at('mode:auto'))
       y += 76
     }
-    if (m.stationKey === 'diarization' && m.conversation) {
-      button(ctx, left, y + 12, inner, 58, 'CONVERSATION', false, m.accent, 24, false, at('conversation'))
-      y += 72
-    }
     const said = panelLine(m.stationKey, s)
     if (said && said !== 'Tyler decides' && said !== 'off' && m.kind !== 'level') line(said)
+  }
+  if (m.stationKey === 'voice') {
+    const bw = (inner - 8) / 2
+    VOICE_SAMPLES.forEach((sample, index) => {
+      const active = m.previewLabel === sample.label
+      button(ctx, left + index * (bw + 8), y, bw, 45, active ? 'Stop sample' : '▶ ' + sample.label,
+        active, m.accent, 20, false, at('voice:' + sample.id))
+    })
+    y += 58
+    if (m.voiceReady) {
+      button(ctx, left, y, inner, 45, m.previewLabel === 'My voice' ? 'Stop my voice' : '▶ Preview my voice',
+        m.previewLabel === 'My voice', m.accent, 20, false, at('voice:personal'))
+      y += 58
+    }
+  }
+  if (m.stationKey === 'shorts' && !m.stationResults?.length) {
+    line('No short in your last result.')
+    if (m.state.mode === 'auto') line('For recordings under two minutes, choose a count.')
+  }
+  if (m.stationResults?.length) {
+    line('Your last result')
+    if (m.uploadResult) {
+      const parts = uploadSections(m.uploadResult)
+      for (const part of UPLOAD_PARTS) {
+        const value = parts[part]
+        if (!value) continue
+        text(ctx, part, left + 6, y + 10, 20, C.brassHi, 0, 'left')
+        y += 25
+        const rows = value.split('\n').flatMap(row => wrap(ctx, row, 19, inner - 12))
+        for (const [i, row] of rows.slice(0, 3).entries()) {
+          text(ctx, row + (i === 2 && rows.length > 3 ? '...' : ''), left + 6, y + 8, 19, C.cream, 0, 'left')
+          y += 24
+        }
+        y += 8
+      }
+    }
+    for (const result of m.stationResults) {
+      button(ctx, left, y, inner, 45, result.label, false, m.accent, 21, false, at(result.id))
+      y += 52
+    }
   }
   // The hovered place: an outline in the light brass, as the live panel's :hover.
   const hovered = o.hover ? o.hits?.find(h => h.id === o.hover) : undefined
@@ -348,8 +411,8 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
   // The foot, at the face's bottom.
   const turn = o.keys?.focus ?? 'F'
   const footLeft = music ? 'click a track or seek' : 'click or tap'
-  text(ctx, footLeft, left, fy + fh - 26, 16, C.muted, 0.04, 'left')
-  text(ctx, `${turn} quick change`, left + inner, fy + fh - 26, 16, C.muted, 0.04, 'right')
+  if (m.stationKey !== 'illustration') text(ctx, footLeft, left, fy + fh - 26, 16, C.muted, 0.04, 'left')
+  if (m.stationKey !== 'illustration' && m.stationKey !== 'voice' && m.stationKey !== 'transcription') text(ctx, `${turn} quick change`, left + inner, fy + fh - 26, 16, C.muted, 0.04, 'right')
   return y
 }
 

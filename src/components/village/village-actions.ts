@@ -127,6 +127,11 @@ export function getVillageStation(agentId: string): VillageStationPlacement | nu
   return liveStations.get(agentId) || places.stations.get(agentId) || null
 }
 
+/** Its desk, also while it walks with the owner: what stands beside a desk does not walk along. */
+export function getVillageHome(agentId: string): VillageStationPlacement | null {
+  return places.stations.get(agentId) ?? null
+}
+
 /** The body each agent wears (VillageWorld writes it; the presence report to the engine reads it). */
 
 export function setVillageAvatars(next: Record<string, string>): void {

@@ -48,7 +48,7 @@ def _lines(words, n):
 def compose(frame_png, face, words, style, out_jpg, ff, fonts_dir, work):
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
-    words = " ".join(str(words).replace("{", "").replace("}", "").replace("\\", "").split())[:60] or "WATCH THIS"
+    words = " ".join(str(words).replace("{", "").replace("}", "").replace("\\", "").split())[:60]
     fx, fy, fw, fh = face or (W // 2 - 150, H // 2 - 150, 300, 300)
     face_left = fx + fw / 2 < W / 2
     fd = _esc(fonts_dir)
@@ -64,7 +64,7 @@ def compose(frame_png, face, words, style, out_jpg, ff, fonts_dir, work):
         _ass(ass, [(1, f"{{\\an{align}\\pos({x},{H // 2 - size})\\fs{size}\\c&H3FC8F5&\\3c&H101010&\\bord12\\shad6\\4c&H80000000&}}{text}")])
         graph = f"[0:v]scale={W}:{H},eq=contrast=1.08:saturation=1.15,vignette=PI/5,{sub(ass)}[v]"
     elif style == "one-word":
-        word = max(words.split() or ["WOW"], key=len).upper()          # the longest word carries the most meaning
+        word = max(words.split(), key=len, default="").upper()          # the longest word carries the most meaning
         size = _fit(word, 760, 400, 0.30)
         cx = max(0, min(W - 430, int(fx + fw / 2 - 215)))
         _ass(ass, [(1, f"{{\\an5\\pos(850,{H // 2})\\fs{size}\\bord16\\shad0}}{word}")])

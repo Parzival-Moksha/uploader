@@ -21,7 +21,6 @@ export const STATION_SKILLS: Readonly<Record<string, string>> = {
   'Studio · Upload': 'youtube',
   'Studio · Shorts': 'shorts',
   'Studio · Transcription': 'transcription',
-  'Studio · Diarization': 'diarization',
   'Studio · prompt inside the video': 'prompt',
 }
 
@@ -40,7 +39,6 @@ export const STATION_CONTROLS: Readonly<Record<string, string>> = {
   'Studio · Upload text': 'studio-uploadtext',
   'Studio · Shorts': 'studio-shorts',
   'Studio · Transcription': 'studio-transcription',
-  'Studio · Diarization': 'studio-diarization',
   'Studio · prompt inside the video': 'studio-prompt',
   'Studio · Effect labels': 'studio-fxcorner',
   'Studio · Upload': 'studio-upload',

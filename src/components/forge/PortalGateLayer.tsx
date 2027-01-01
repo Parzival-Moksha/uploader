@@ -32,11 +32,16 @@ import {
 } from '../../lib/portal-gates'
 import {
   PORTAL_ZERO_RETURN_GATE_ID,
+  settleReturnPortal,
   upsertPortalZeroReturnGate,
+  type ReturnSight,
 } from '../../lib/portal-zero-return-gate'
+import { deckReturnSights, readDeckLook } from '../../lib/powerpoint-presets'
+import { slideDeckSlides } from '../../lib/presentation-mode'
+import { readStandScale, type SlidePlace } from '../../lib/slide-place'
 import { settledWorldId } from '../../lib/village/agent-selection'
 import { openWorldDestination } from '../../lib/world-open'
-import { createWorld, loadWorld, saveWorld, watchPortalWorldAvailability } from '../../lib/forge/world-persistence'
+import { createWorld, loadWorld, saveWorld, watchPortalWorldAvailability, type WorldState } from '../../lib/forge/world-persistence'
 import {
   PORTAL_TRANSITION_READY_EVENT,
   PORTAL_TRANSITION_START_EVENT,
@@ -322,6 +327,39 @@ async function waitForWorldReady(worldId: string, timeoutMs = 1800): Promise<voi
   }
 }
 
+function sightsForWorld(state: {
+  slideAlignment?: unknown
+  slideStandScale?: unknown
+  slidePlaces?: SlidePlace[] | null
+  catalogPlacements?: { id: string; imageUrl?: string }[] | null
+  placedCatalogAssets?: { id: string; imageUrl?: string }[] | null
+}): ReturnSight[] {
+  const alignment = readDeckLook(state).alignment
+  const slides = slideDeckSlides(state.catalogPlacements || state.placedCatalogAssets)
+  if (alignment === 'places') {
+    const places = slides.flatMap(slide => {
+      const place = state.slidePlaces?.find(row => row.slideId === slide.id)
+      return place ? [place] : []
+    })
+    return deckReturnSights(alignment, places.length, places, readStandScale(state.slideStandScale))
+  }
+  return deckReturnSights(alignment, slides.length, undefined, readStandScale(state.slideStandScale))
+}
+
+async function saveSettledReturn(
+  worldId: string,
+  targetState: WorldState,
+  settled: { gates: PortalGate[]; transforms: WorldState['transforms'] | undefined; changed: boolean },
+): Promise<void> {
+  if (!settled.changed) return
+  const { version: _version, savedAt, ...targetSaveState } = targetState
+  await saveWorld({
+    ...targetSaveState,
+    portalGates: settled.gates,
+    transforms: settled.transforms ?? targetSaveState.transforms,
+  }, worldId, savedAt ? { clientLoadedAt: savedAt } : {}).catch(() => null)
+}
+
 function findReturnGate(targetGates: PortalGate[], sourceGate: PortalGate, sourceWorldId: string, targetWorldId: string) {
   return targetGates.find(gate =>
     gate.linkedPortalId === sourceGate.id ||
@@ -359,11 +397,19 @@ async function ensureReturnPortalForArrival(args: {
   const existingReturnGate = findReturnGate(targetGates, sourceGate, sourceWorldId, targetWorldId)
 
   if (existingReturnGate) {
+    const sights = sightsForWorld(targetState)
+    if (sights.length > 0) {
+      const settled = settleReturnPortal(targetGates, targetState.transforms, targetWorldId, sights)
+      await saveSettledReturn(targetWorldId, targetState, settled)
+      const poseGate = settled.gates.find(gate => gate.id === existingReturnGate.id) || existingReturnGate
+      return derivePortalArrivalPose(poseGate, settled.transforms)
+    }
     return derivePortalArrivalPose(existingReturnGate, targetState.transforms)
   }
 
   if (sourceWorldId === WELCOME_HUB_WORLD_ID && targetWorldId !== WELCOME_HUB_WORLD_ID) {
-    const nextPortalGates = upsertPortalZeroReturnGate(targetGates, targetWorldId)
+    const sights = sightsForWorld(targetState)
+    const nextPortalGates = upsertPortalZeroReturnGate(targetGates, targetWorldId, sights)
     const returnGate = nextPortalGates.find(gate => gate.id === PORTAL_ZERO_RETURN_GATE_ID)
       || nextPortalGates.find(gate => gate.targetWorldId === WELCOME_HUB_WORLD_ID)
     if (returnGate && nextPortalGates !== targetGates) {
@@ -413,7 +459,8 @@ async function ensurePortalZeroReturnGateForNewWorld(worldId: string): Promise<P
   if (!targetState) return null
 
   const existingGates = targetState.portalGates || []
-  const nextGates = upsertPortalZeroReturnGate(existingGates, worldId)
+  const sights = sightsForWorld(targetState)
+  const nextGates = upsertPortalZeroReturnGate(existingGates, worldId, sights)
   const returnGate = nextGates.find(gate => gate.id === PORTAL_ZERO_RETURN_GATE_ID)
     || nextGates.find(gate => gate.targetWorldId === WELCOME_HUB_WORLD_ID)
   if (!returnGate) return null
@@ -504,6 +551,10 @@ export function PortalGateLayer() {
   const { camera } = useThree()
   const activeWorldId = useOasisStore(s => s.viewingWorldId || s.activeWorldId)
   const persistentPortalGates = useOasisStore(s => s.portalGates)
+  const slideAlignment = useOasisStore(s => s.slideAlignment)
+  const slideStandScale = useOasisStore(s => s.slideStandScale)
+  const slidePlaces = useOasisStore(s => s.slidePlaces)
+  const placedCatalogAssets = useOasisStore(s => s.placedCatalogAssets)
   const personalGates = useOasisStore(s => s.localPortalGates)
   const roomWorld = useOasisStore(s => s._worldFromRoom)
   // A personal portal belongs to the local world it was made in, not to the room's world that stands here now.
@@ -526,10 +577,21 @@ export function PortalGateLayer() {
   const [, setRuntimeRevealVersion] = useState(0)
   const [revealBursts, setRevealBursts] = useState<PortalRevealBurst[]>([])
 
+  const returnSights = useMemo(
+    () => sightsForWorld({ slideAlignment, slideStandScale, slidePlaces, placedCatalogAssets }),
+    [placedCatalogAssets, slideAlignment, slidePlaces, slideStandScale],
+  )
+  const settledPersistent = useMemo(() => {
+    if (!activeWorldId || roomWorld || returnSights.length === 0) {
+      return { gates: persistentPortalGates, transforms, changed: false }
+    }
+    return settleReturnPortal(persistentPortalGates, transforms, activeWorldId, returnSights)
+  }, [activeWorldId, persistentPortalGates, returnSights, roomWorld, transforms])
   const portalGates = useMemo(() => {
     const activeLocalGates = localPortalGates.filter(gate => !gate.sourceWorldId || gate.sourceWorldId === activeWorldId)
-    return [...persistentPortalGates, ...activeLocalGates]
-  }, [activeWorldId, localPortalGates, persistentPortalGates])
+    return [...settledPersistent.gates, ...activeLocalGates]
+  }, [activeWorldId, localPortalGates, settledPersistent.gates])
+  const shownTransforms = settledPersistent.transforms ?? transforms
 
   const handleTransformChange = useCallback((
     id: string,
@@ -607,8 +669,8 @@ export function PortalGateLayer() {
     const unavailable = unavailableTargets?.key === unknownTargetKey && unavailableTargets.worldId === activeWorldId
       ? unavailableTargets.ids
       : new Set<string>()
-    return portalGates.map(gate => resolvePortalAvailability(applyPortalTransform(gate, transforms[gate.id]), unavailable))
-  }, [activeWorldId, portalGates, transforms, unavailableTargets, unknownTargetKey])
+    return portalGates.map(gate => resolvePortalAvailability(applyPortalTransform(gate, shownTransforms[gate.id]), unavailable))
+  }, [activeWorldId, portalGates, shownTransforms, unavailableTargets, unknownTargetKey])
 
   useEffect(() => {
     gatesRef.current = gates
@@ -775,9 +837,10 @@ export function PortalGateLayer() {
           const template = await loadWorld(action.templateWorldId)
           if (template) {
             const { version: _version, savedAt: _savedAt, ...templateState } = template
+            const sights = fromPortalZero ? sightsForWorld(templateState) : []
             await saveWorld({
               ...templateState,
-              portalGates: fromPortalZero ? upsertPortalZeroReturnGate(templateState.portalGates, meta.id) : templateState.portalGates,
+              portalGates: fromPortalZero ? upsertPortalZeroReturnGate(templateState.portalGates, meta.id, sights) : templateState.portalGates,
             }, meta.id)
           }
           return meta
@@ -883,10 +946,14 @@ export function PortalGateLayer() {
       if (xrTravel && xrAction?.type === 'load_world') {
         const target = xrAction.worldId
         xrTravel.go(target, () => {
-          // Reuse a return gate in the loaded destination. A missing gate falls back to the world's own spawn.
-          const { portalGates: destinationGates, transforms: destinationTransforms } = useOasisStore.getState()
-          const returnGate = findReturnGate(destinationGates, gate, activeWorldId, target)
-          return returnGate ? derivePortalArrivalPose(returnGate, destinationTransforms) : null
+          // Reuse a return gate in the loaded destination, settled to the same clear pose rendered on screen.
+          const destination = useOasisStore.getState()
+          const sights = destination._worldFromRoom ? [] : sightsForWorld(destination)
+          const settled = sights.length > 0
+            ? settleReturnPortal(destination.portalGates, destination.transforms, target, sights)
+            : { gates: destination.portalGates, transforms: destination.transforms }
+          const returnGate = findReturnGate(settled.gates, gate, activeWorldId, target)
+          return returnGate ? derivePortalArrivalPose(returnGate, settled.transforms ?? destination.transforms) : null
         })
       } else {
         void handlePortalAction(gate)

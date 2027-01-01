@@ -89,7 +89,7 @@ Do exactly this:
      `studio-result-short-N` (N = 2 to 6), url `/api/studio/file/results/<job>-short-N.mp4`, kind video, paused, name "Short N: <title>",
      offset (0.34, -2.33, 9.6 / 11.6 / 13.6 / 15.6 / 17.6) for N = 2 / 3 / 4 / 5 / 6, then scale 2.35. At most 6 shorts stand in the
      world; name any past that in your reply. Every `studio-result-short-N` this job did not make: `remove_object` it.
-   - **the title and chapters**: step 4b's panel `studio-result-text`, right of the screen.
+   - **the upload text**: write the selected parts in step 4b and file them in step 4c.
    - **the thumbnail**: step 4c, in its frame right of the panel.
 4. Say one line: it's playing, and what you did (e.g. "cut 12 pauses, bold captions, music on"). If the JSON says the music is off for
    lack of a bed, say so. If it has `auto_chose`, say in plain words what auto decided and why (e.g. "it's a screen recording, so I
@@ -111,7 +111,7 @@ Do exactly this:
    2. <a second title, a different angle>   ... up to 5. (five when Thumbnail is on: one per thumbnail)
 
    THUMBNAIL
-   1. <2-4 words for thumbnail 1, paired with title 1; they must NOT repeat that title: each says its own part>
+   1. <1-3 words for thumbnail 1, paired with title 1; they must NOT repeat that title: each says its own part>
    2. <the words for thumbnail 2, paired with title 2>   ... as many lines as titles
 
    DESCRIPTION
@@ -121,26 +121,23 @@ Do exactly this:
    0:00 <first topic>
    <m:ss> <next topic>   (only when the video is 2 minutes or longer: at least 3 chapters, each 10 s or more; times from the file)
    ```
-   Five combos when Thumbnail is on (the owner: five thumbnails, each with its own title, for the person to pick): line N of TITLE
+   Use the count in the job message when Title and thumbnails is on: line N of TITLE
    goes with line N of THUMBNAIL and becomes thumbnail N in its own style (1 default, 2 one-word, 3 cinematic, 4 editorial,
-   5 screenshot), so make the five truly different: one a flat claim of 2-4 words, one plain "what you get", the rest free.
+   5 screenshot), so make each pair different from the others.
    THUMBNAIL line 2 is ONE word: that style shows only one (of several it keeps the longest, "NO MORE UHMS" became "MORE"). Thumbnail off: one title, one line of words is enough. Title 1 is the one
    shown on the panel and used when nobody picks. No number puzzles in a title ("10 YEARS / 9 HOURS"), no clickbait the video
-   doesn't deliver, never `<` or `>` (YouTube refuses them). Then show it beside the screen:
-   `create_spatial_web_object` with id `studio-result-text` (it replaces the last job's panel): type `output`, label `Upload text`,
-   formId `studio`, visualStyle `terminal-panel`,
-   scale 1.15, the screen's rotation, at the screen's position plus (0.24, -1.0, -8.2). Its value is the title, an empty line and the
-   chapters only (the panel shows about six lines; the description stays in the file). Say one line: the upload text is ready.
-   Upload text off this time: `remove_object` `studio-result-text`, so no old title stands beside this video.
+   doesn't deliver, never `<` or `>` (YouTube refuses them).
+   Write only the upload sections named in the job. When Title and thumbnails is on, write its TITLE and THUMBNAIL pairs too.
+   The Studio shows the selected upload sections after step 4c. Leave the output object to the Studio, including when Upload text is off.
    Few or no words (the JSON has `kept_whole`: the clip had no real speech and is kept uncut): still write the upload text, a
    plain title from the clip's name and length and one line of description, no chapters. Never leave the panel empty.
 4c. After writing the upload text, or if the JSON has `thumbnail_next` (the Thumbnail station), call `studio_run` with
    `{"verb": "thumbs", "job": "<job>"}`: it files the upload text beside the video and, when Thumbnail is on, makes the pictures.
-   It writes five local thumbnails, `results/<job>-thumb-<style>.jpg` (default, one-word, cinematic, editorial, screenshot,
+   It writes the requested number of local thumbnails, `results/<job>-thumb-<style>.jpg` (default, one-word, cinematic, editorial, screenshot,
    the five samples on the wall), from the clip's best frame, thumbnail N with your THUMBNAIL line N, and `results/<job>-thumb.jpg` =
    the station's pick. With two titles or more it also writes `results/<job>-combos.jpg`: every thumbnail with its own title under
    it, side by side. Send that sheet into your thread (SendUserFile) with the numbered titles in your reply, so the person picks a
-   combo by its number; its answer lists them as `combos`. No key, no image model. With an image key in the person's own setup you may offer a model-made one as the
+   combo by its number; its answer lists them as `combos`. With an image key in the person's own setup you may offer a model-made one as the
    better option; without one, the local pick is the answer. Show it: `place_media` id `studio-result-thumb`, url
    `/api/studio/file/results/<job>-thumb.jpg`, kind image, name "Thumbnail: <title>", offset (0.34, -2.33, -14.5), then
    `modify_object` `studio-result-thumb` scale 2.35. Thumbnail off this time: `remove_object` `studio-result-thumb`.
@@ -190,12 +187,11 @@ The steps, with Claude in Chrome:
 | upload-text | on/off (auto = on): you write work/inbox/<job>.upload.txt (step 4b), step 4c files it beside the video |
 | thumbnail | default, one-word, cinematic, editorial, screenshot (auto = default; screenshot for a screen recording); step 4c |
 | upload | on (= unlisted), on:unlisted, on:public; auto = OFF (the Upload part above) |
-| diarization | on/off (auto = on): who speaks when, here, no key; work/<job>/speakers.json (turns, each word's speaker); with two voices or more each gets its own caption colour; no speaker models installed: "diarization" in the result says so |
 | prompt | on/off (auto = on): what was said to the editor in the take, found and cut (notes.py); "spoken_notes" in the result |
 | illustration, voice | not built yet: the job says so in "notes" |
 
 ## Rules
-- The clip never leaves this machine. Upload nothing anywhere unless the person asks for it by name.
+- Speaker labels are local by default. Only a job marked speaker-labels: elevenlabs may send its audio to ElevenLabs for speaker labels. Upload no video unless the person asks for it by name.
 - No key is needed for any of this. If someone asks for more (thumbnails, narration, new music, uploads), say which key or account that
   skill needs (see LICENSES.md and the Studio's skills board) and offer what you can do without it.
 - Delete nothing. The job never overwrites; the person clears their own results.

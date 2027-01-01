@@ -35,7 +35,6 @@ const SHORT_XS = [-0.9, -0.15, 0.6]
 
 /** The pictures a result covers: hidden while a result of that kind is in the world. */
 export const STUDIO_HIDDEN_BY_RESULTS: ReadonlyArray<{ hide: string; while: RegExp }> = [
-  { hide: 'studio-art-shorts', while: /^studio-result-short(-\d+)?$/ },
   { hide: 'studio-preview-thumbnail-1', while: /^studio-result-thumb$/ },
 ]
 
@@ -50,6 +49,7 @@ type Entry = { id?: string; name?: string; position?: unknown; rotation?: unknow
 export interface WorldLike {
   spatialWebObjects?: Entry[]
   craftedScenes?: Entry[]
+  catalogPlacements?: Array<{ id?: string; videoUrl?: string }>
   transforms?: Record<string, { position?: unknown; rotation?: unknown; scale?: unknown } | undefined>
 }
 
@@ -89,11 +89,14 @@ export function resultPlaces(world: WorldLike): ResultPlaces {
   const shortsFrame = poseOf(bundle(world, 'Shorts'), transforms)
   const thumbFrame = poseOf(bundle(world, 'Thumbnail'), transforms)
   const text = poseOf(objects.find(o => o.id === 'studio-result-text'), transforms)
+  const uploadStation = poseOf(objects.find(o => o.id === 'studio-uploadtext'), transforms)
   return {
     // Centred on the screen's centre: its bottom edge half its height below, 0.15 m toward the room.
     video: screen ? { position: frameToWorld(screen, [0, -RESULT_VIDEO_HEIGHT_M / 2, 0.15]), rotationY: round(screen.rotationY), scale: RESULT_VIDEO_HEIGHT_M } : null,
     shorts: shortsFrame ? SHORT_XS.slice(0, RESULT_SHORTS_MAX).map(x => ({ position: frameToWorld(shortsFrame, [x, 1.97, -0.64]), rotationY: round(shortsFrame.rotationY), scale: RESULT_SHORT_HEIGHT_M })) : [],
     thumbnail: thumbFrame ? { position: frameToWorld(thumbFrame, [0.15, 1.175, -0.645]), rotationY: round(thumbFrame.rotationY), scale: RESULT_THUMB_HEIGHT_M } : null,
-    uploadText: text ? { position: text.position.map(round) as Vec3, rotationY: round(text.rotationY), scale: round(text.scale) } : null,
+    uploadText: text ? { position: text.position.map(round) as Vec3, rotationY: round(text.rotationY), scale: round(text.scale) } : uploadStation ? {
+      position: frameToWorld(uploadStation, [2.4, 0.3, 0]), rotationY: round(uploadStation.rotationY), scale: 1,
+    } : null,
   }
 }

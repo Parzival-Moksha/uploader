@@ -126,16 +126,6 @@ const nextConfig = {
         source: '/:path*',
         headers: securityHeaders,
       },
-      // The Academy's door (public/academy-door.html): a page a visitor pasted runs inside it. The first header closes the
-      // network to it where a browser knows it (Chrome; WebRTC and link rel=prerender too), others ignore it. The policy
-      // takes the place of the one above, whose base-uri would refuse the base that hides our address (Hacker, 27 Dec).
-      {
-        source: '/academy-door.html',
-        headers: [
-          { key: 'Connection-Allowlist', value: '()' },
-          { key: 'Content-Security-Policy', value: "object-src 'none'; frame-ancestors 'self'" },
-        ],
-      },
     ]
   },
 }

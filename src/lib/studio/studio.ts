@@ -13,6 +13,7 @@ import path from 'node:path'
 
 import { STUDIO_IDS, STUDIO_SHORTS_IN_WORLD, STUDIO_SHORT_ROW_STEP_M, STUDIO_STATIONS, resultShortId, stationStatus, stationValue, type StationValue } from './studio-ids'
 import { RESULT_SHORTS_MAX, type ResultPlaces, type ResultPose } from './result-places'
+import { UPLOAD_PARTS, uploadPartMask } from './output-options'
 import { STUDIO_NOTES_MAX } from './studio-rules'
 
 export { STUDIO_DEFAULT_AGENT, STUDIO_IDS, STUDIO_STATIONS, stationValue, studioAgentFor, type StationValue, type StudioStation } from './studio-ids'
@@ -158,7 +159,11 @@ export function notesBlock(notes: readonly string[] = [], unread: readonly strin
   return out
 }
 
-export function makeVideoMessage(input: { job: string; clipPath: string; seconds: number | null; stations: Record<string, StationValue>; resultsDir: string; worldId: string | null; places?: ResultPlaces | null; notes?: readonly string[]; unread?: readonly string[] }): string {
+export function makeVideoMessage(input: { job: string; speakerLabels?: 'local' | 'elevenlabs'; clipPath: string; seconds: number | null; stations: Record<string, StationValue>; resultsDir: string; worldId: string | null; places?: ResultPlaces | null; notes?: readonly string[]; unread?: readonly string[] }): string {
+  const mask = uploadPartMask(input.stations['upload-text'])
+  const uploadParts = UPLOAD_PARTS.filter((_, index) => mask & (1 << index))
+  const thumbnail = input.stations.thumbnail
+  const pairCount = typeof thumbnail === 'string' && /^on:[1-5]$/.test(thumbnail) ? Number(thumbnail.slice(3)) : 5
   const where = input.worldId && /^world-[a-z0-9-]{4,60}$/i.test(input.worldId) ? ` in world ${input.worldId}` : ''
   // Every short's fixed id, and where shorts 2 to 6 stand: a row beyond the first (Tyler, 2 Dec: he picks 5, he sees 5).
   const shortIds = Array.from({ length: STUDIO_SHORTS_IN_WORLD }, (_, i) => resultShortId(i + 1))
@@ -168,6 +173,9 @@ export function makeVideoMessage(input: { job: string; clipPath: string; seconds
     `job: ${input.job}`,
     `clip: ${input.clipPath}`,
     ...(input.seconds ? [`length: ${input.seconds} s`] : []),
+    `speaker-labels: ${input.speakerLabels === 'elevenlabs' ? 'elevenlabs' : 'local'}`,
+    ...(uploadParts.length ? [`write these upload parts: ${uploadParts.join(', ')}. Write several titles, one description, and timestamped chapters only when their part is selected. Skip hashtags.`] : []),
+    ...(thumbnail !== 'off' ? [`title and thumbnail pairs: ${pairCount}. Give each its own title and 1–3 different words on the picture. Use a frame with the speaker's face when available.`] : []),
     // Only the stations the job really does (Tyler's list): a soon one, or transcription (always on), changes nothing.
     ...STUDIO_STATIONS.filter(st => stationStatus(st.key) === 'works').map(st => `${st.key}: ${stationLine(stationValue(st, input.stations[st.key]))}`),
     `output: ${path.join(input.resultsDir, `${input.job}.mp4`)}`,

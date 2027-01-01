@@ -29,7 +29,7 @@ import {
 import { VR_CONFIG_PAGES, VR_CONFIG_PAGE_LABEL, VR_VOLUME_KEYS, VR_VOLUME_LABEL, shadowsLabel, viewDistanceLabel, volumeLabel, type VrConfigPage, type VrVolumeKey, type VrVolumes } from './vr-settings'
 import type { ShadowMode } from '@/lib/graphics-prefs'
 
-export type VrMenuView = 'tiles' | 'mindcraft' | 'character' | 'config' | 'help' | 'invite' | 'feedback' | 'own'
+export type VrMenuView = 'tiles' | 'mindcraft' | 'books' | 'character' | 'config' | 'help' | 'invite' | 'feedback' | 'own'
 
 /** Every id a press can carry: the tiles' own ids, then the menu's buttons. */
 export type VrMenuHitId = MenuTileId | 'menu-back' | 'vr-sharpness' | 'vr-fps' | 'vr-always-sprint' | 'vr-dom-test' | 'vr-turning' | 'vr-shadows' | 'vr-view-distance' | VrConfigTabId | VrVolumeHitId | 'agent-panel' | 'exit-vr' | 'copy-invite' | 'copy-own'
@@ -121,6 +121,7 @@ export function vrMenuTileRects(count: number, area: { x: number; y: number; w: 
 
 const PAGE_TITLES: Record<Exclude<VrMenuView, 'tiles'>, string> = {
   mindcraft: 'Mindcraft',
+  books: 'Receipts & Books',
   character: 'Character',
   config: 'Settings',
   help: 'Help',
@@ -287,10 +288,10 @@ function drawPage(ctx: CanvasRenderingContext2D, state: VrMenuState, body: { x: 
   const w = body.x + body.w - x
   let y = body.y + 22 * u
 
-  if (view === 'mindcraft' || view === 'character') {
+  if (view === 'mindcraft' || view === 'books' || view === 'character') {
     heading(ctx, 'Not in VR yet', x, y, u); y += 26 * u
-    const what = view === 'mindcraft' ? 'your days, missions and XP' : 'your level, skills and keys'
-    const key = view === 'mindcraft' ? 'M (the menu), then Mindcraft' : 'K'
+    const what = view === 'mindcraft' ? 'your days, missions and XP' : view === 'books' ? 'what came in and what went out' : 'your level, skills and keys'
+    const key = view === 'mindcraft' || view === 'books' ? `M (the menu), then ${tile?.label}` : 'K'
     y = paragraph(ctx, `${tile?.label ?? 'This page'} (${what}) is a desktop panel, and it doesn't draw in the headset yet.`, x, y, w, u)
     y += 6 * u
     paragraph(ctx, `To open it: Exit VR, then ${key} on the desktop.`, x, y, w, u, 15, FORGED.bodyDim)

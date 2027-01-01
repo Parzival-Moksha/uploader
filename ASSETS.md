@@ -71,7 +71,6 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 
 | Folder | Files | Source | Licence |
 |---|---|---|---|
-| `public/academy-door.html` | 1 | the Oasis | Academy preview frame, MIT with the code |
 | `public/animations/ual/` | 4 | Quaternius, Universal Animation Library (Standard and Pro; both CC0 1.0 per their License.txt) | CC0 1.0 |
 | `public/audio/ambience/` | 2 | Adam Clark, "Nightingale song May 2012" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis. Details in manifest.json beside the file | CC0 1.0 (the edits too) |
 | `public/audio/kenney` | 474 | Kenney (kenney.nl) | CC0 1.0 |
@@ -157,9 +156,12 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/studio-pack/thumbnails-demo/4_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/thumbnails-demo/5_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/vfx-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (the Daily Pill of 29 Nov 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
+| `public/studio-pack/voice-samples/README.md` | 1 | the Oasis | Made by the Oasis, MIT with the code |
+| `public/studio-pack/voice-samples/kitten-mini.mp3` | 1 | https://huggingface.co/KittenML/kitten-tts-2-mini | Academy stock-voice recording from KittenTTS 2 Mini, whose model is Apache-2.0. No model weights included. |
+| `public/studio-pack/voice-samples/supertonic-3.mp3` | 1 | https://huggingface.co/Supertone/supertonic-3 | Academy stock-voice recording from Supertonic 3 INT8, whose model is OpenRAIL-M. No model weights included. |
 | `public/thumbs/` | 1128 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
 | `public/thumbs/worlds/` | 5 | the Oasis | Made by us: views rendered from the Oasis worlds below, including their own textures and skies. MIT with the code |
-| `public/ui/` | 268 | the Oasis | Made for the Oasis (generated art); MIT with the code |
+| `public/ui/` | 291 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/ui/keys-open/` | 39 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
 | `public/ui/rail/parchment-btn-` | 5 | the Oasis | Made for the Oasis (5 deckled antique parchment button strips generated with Google Imagen/Nano Banana on the owner's plan, Dec 2026); MIT with the code |
 | `public/ui/rail/parchment-sheet.webp` | 1 | the Oasis | Made for the Oasis (antique torn-edge parchment sheet generated with Google Imagen/Nano Banana on the owner's plan, Dec 2026); MIT with the code |

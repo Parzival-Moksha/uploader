@@ -64,10 +64,15 @@ export interface FeatureKeyState {
   line: string
   /** Where to add it: the keychain's id for the key. */
   keychainKey?: string
+  voiceConfigured?: boolean
 }
 
 export function missingKeyLine(rule: FeatureKeyRule): string {
   return `${rule.name} needs your own ${rule.service} key. Click to add it in the keychain.`
+}
+
+export function studioVoiceConfigured(env: Record<string, string | undefined>): boolean {
+  return Boolean(env.ELEVENLABS_API_KEY?.trim()) && /^[A-Za-z0-9]{16,40}$/.test(env.OASIS_STUDIO_VOICE_ID?.trim() || '')
 }
 
 /** The state of every keyed feature, given an environment. */
@@ -76,6 +81,7 @@ export function featureKeyStates(env: Record<string, string | undefined>): Recor
   for (const [id, rule] of Object.entries(FEATURE_KEY_RULES)) {
     const ready = rule.anyOf.some(key => Boolean((env[key] || '').trim()))
     states[id] = { ready, line: ready ? '' : missingKeyLine(rule), keychainKey: rule.keychainKey }
+    if (id === 'studio-voice') states[id].voiceConfigured = studioVoiceConfigured(env)
   }
   return states
 }

@@ -101,7 +101,7 @@ import { bindPlacementClicks, PlacementRaycaster, placementOnlyRaycast, placemen
 import { clickedGround } from '../../lib/forge/ground-click'
 import { StudioBoard } from './StudioBoard'
 import { isFixedStudioBoard } from '@/lib/studio/fixed-board'
-import { isOldPacingPreview } from '@/lib/studio/station-decor'
+import { isOldPacingPreview, isRetiredSpeakerStation } from '@/lib/studio/station-decor'
 import { FIXED_BOARD, touchTarget } from '../../lib/forge/touch-target'
 import { ndcFromEvent } from '../../lib/cursor-aim'
 import { ModelLoadBoundary } from './ModelLoadBoundary'
@@ -3848,7 +3848,8 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
   const setObjectTransform = useOasisStore(s => s.setObjectTransform)
   const transforms = useOasisStore(s => s.transforms)
   const behaviors = useOasisStore(s => s.behaviors)
-  const catalogAssets = useOasisStore(s => s.placedCatalogAssets)
+  const placedCatalogAssets = useOasisStore(s => s.placedCatalogAssets)
+  const catalogAssets = useMemo(() => placedCatalogAssets.filter(asset => !isRetiredSpeakerStation(asset) && asset.id !== 'studio-art-shorts'), [placedCatalogAssets])
   const hiddenByResults = useMemo(() => studioPicturesHidden(catalogAssets.map(a => a.id)), [catalogAssets])
   const portalGates = useOasisStore(s => s.portalGates)
   const spatialWebObjects = useOasisStore(s => s.spatialWebObjects)
@@ -4167,6 +4168,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
 
       {/* ░▒▓ Crafted scenes — LLM-procedural geometry ▓▒░ */}
       {craftedScenes.map(scene => {
+        if (isRetiredSpeakerStation(scene)) return null
         const t = transforms[scene.id]
         return (
           <SelectableWrapper
@@ -4260,6 +4262,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
 
       {/* Spatial web primitives - buttons, sliders, selectors, text, and outputs */}
       {spatialWebObjects.map(object => {
+        if (isRetiredSpeakerStation(object)) return null
         const t = transforms[object.id]
         const content = (
           <CatalogModelErrorBoundary path={object.id} name={object.label}>

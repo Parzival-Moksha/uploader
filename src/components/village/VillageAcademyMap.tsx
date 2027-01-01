@@ -11,11 +11,8 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
-import { academyAgentsIn, academyLaneColor, academyNextStep, inAgentPath, withDeviceSkills, type AcademyKeyKind } from '../../lib/village/village-academy'
+import { academyAgentsIn, academyLaneColor, academyNextStep, inAgentPath, nodeLook, withDeviceSkills, type AcademyKeyKind } from '../../lib/village/village-academy'
 import { academyLaneLook, layoutAcademyMap } from '../../lib/village/academy-map'
-import { localPlayNodeLook, withLocalPlaySkills } from '../../lib/village/local-academy-play'
-import { LOCAL_PLAY_LIST, isLocalAcademyPlay, nextLocalPlayInvite } from '../../lib/village/local-academy-play-ids'
-import { localAcademyPlaySkills } from './workshop-progress'
 import { AcademyMapEngine, type MapNodeSpec } from './academy-map-engine'
 import { HostedAcademyPanel } from './HostedAcademyPanel'
 import { AcademyProfileProgress } from './AcademyProfileProgress'
@@ -33,29 +30,12 @@ import {
   useDeviceSkills,
 } from './academy-store'
 import { closeCharacter, getCharacterState, openCharacter, setCharacterTab, subscribeCharacter } from './character-store'
-import { KitCard, useKitStyle } from '../ui-kit'
+import { useKitStyle } from '../ui-kit'
 import { showNotice } from '../forge/GlobalNotice'
 import { AcademyNextStep, describeAcademyNextStep } from './AcademyGuide'
 import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS } from './village-status'
-import { useOasisStore } from '../../store/oasisStore'
-import { canTalkTo } from './village-status'
 
 const BUTTON = 'rounded-md border border-white/15 bg-white/5 px-2 py-1 text-[11px] font-bold text-white/85 transition hover:bg-white/15'
-const GAMES_MENU_BG: Record<string, string> = {
-  glass: 'rgba(12, 16, 28, 0.94)',
-  forged: '#1c1710',
-  parchment: '#f4ead0',
-  terminal: '#050b07',
-}
-
-/** Crisp monochrome play triangle (avoids Windows emoji rendering of U+25B6 as a blue box). */
-function PlayTriangle({ size = 10 }: { size?: number }) {
-  return (
-    <svg viewBox="0 0 12 12" width={size} height={size} aria-hidden className="shrink-0">
-      <path d="M3 2L10.2 6L3 10Z" fill="currentColor" />
-    </svg>
-  )
-}
 
 /** The HUD's way in. */
 export function AcademyMapButton() {
@@ -77,6 +57,8 @@ export function AcademyMapButton() {
 }
 
 const COMPACT_WIDTH = 640
+/** Under a skill the Oasis found here by itself. */
+const DEVICE_WORD: Record<string, string> = { spirit: 'CONNECTED', body: 'INSTALLED' }
 
 /** Compact, balanced spacing for the 30-skill starter tree so faces fill the free space and zoomed-in names never collide. */
 export const LOCAL_STARTER_ROOM = {
@@ -130,31 +112,27 @@ export function localMapInsets(opts: {
   }
 }
 
-/** Phone bars may only fold when compact and no game/sheet, Games list, or Agent paths list is open. */
+/** Phone bars may only fold when compact and no skill and no Agent paths list is open. */
 export function shouldFoldPhoneBars(opts: {
   compact: boolean
   folded: boolean
   readerOpen: boolean
-  gamesOpen: boolean
   agentsOpen: boolean
 }): boolean {
-  return opts.compact && opts.folded && !opts.readerOpen && !opts.gamesOpen && !opts.agentsOpen
+  return opts.compact && opts.folded && !opts.readerOpen && !opts.agentsOpen
 }
 
 /** The local board with its bar, filling the box it is put in (the Character menu's Skills tab). */
 function LocalSkillMapBoard({ active }: { active: boolean }) {
   const kitStyle = useKitStyle()
-  const rawContent = useSyncExternalStore(subscribeAcademy, () => mapContent(), () => null)
-  const content = useMemo(() => withLocalPlaySkills(rawContent), [rawContent])
-  const played = localAcademyPlaySkills.useFlags()
+  const content = useSyncExternalStore(subscribeAcademy, () => mapContent(), () => null)
   const selected = useSyncExternalStore(subscribeAcademy, () => mapTrainee(), () => null)
   const onDevice = useDeviceSkills(active)
   // What this computer has by itself is no suggestion, and opens what needs it, without inventing a paid skill.
   const trainee = useMemo(() => withDeviceSkills(selected, content?.skills || [], onDevice), [selected, content, onDevice])
-  const { sets, trainees, reader, readerMap, agent } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
-  const owned = useOasisStore(s => s.agentEngine.order.some(id => canTalkTo(s.agentEngine.agents[id])))
+  const { sets, reader, readerMap, agent } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
   // "What agent do you want to build?": the agents this set has; the picked one's skills light up.
-  const agents = useMemo(() => (rawContent ? academyAgentsIn(rawContent.skills) : []), [rawContent])
+  const agents = useMemo(() => (content ? academyAgentsIn(content.skills) : []), [content])
   const lane = agents.some(item => item.lane === agent) ? agent : agents[0]?.lane ?? null
   const activeAgent = useMemo(() => (lane ? agents.find(item => item.lane === lane) || null : null), [agents, lane])
   const setId = useSyncExternalStore(subscribeAcademy, () => mapSetId(), () => null)
@@ -168,7 +146,6 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
   // Folded by default on phone widths (<640px), open by default on desktop, toggleable on both.
   const [agentsOpen, setAgentsOpen] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= COMPACT_WIDTH))
   const [agentsToggled, setAgentsToggled] = useState(false)
-  const [gamesOpen, setGamesOpen] = useState(false)
   const [phoneFolded, setPhoneFolded] = useState(false)
   const [touch, setTouch] = useState(false)
   const [hintGone, setHintGone] = useState(false)
@@ -189,9 +166,9 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
   }, [boardSize.width, agentsToggled])
 
   const compact = boardSize.width > 0 && boardSize.width < COMPACT_WIDTH
-  const canFoldPhone = shouldFoldPhoneBars({ compact, folded: true, readerOpen: Boolean(reader), gamesOpen, agentsOpen })
+  const canFoldPhone = shouldFoldPhoneBars({ compact, folded: true, readerOpen: Boolean(reader), agentsOpen })
   canFoldPhoneRef.current = canFoldPhone
-  const phoneBarsFolded = shouldFoldPhoneBars({ compact, folded: phoneFolded, readerOpen: Boolean(reader), gamesOpen, agentsOpen })
+  const phoneBarsFolded = shouldFoldPhoneBars({ compact, folded: phoneFolded, readerOpen: Boolean(reader), agentsOpen })
   const mapInsets = useMemo(
     () => localMapInsets({
       width: boardSize.width,
@@ -219,7 +196,7 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
     try {
       made = new AcademyMapEngine(canvas, {
         onHover: () => {},
-        onPick: id => { setGamesOpen(false); openAcademyReader(id, true) },
+        onPick: id => { openAcademyReader(id, true) },
         onUserMove: () => { if (canFoldPhoneRef.current) setPhoneFolded(true) },
       })
     } catch (error) {
@@ -281,14 +258,13 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
     [content],
   )
   const nextSkillId = useMemo(() => {
-    if (!rawContent) return null
-    const step = academyNextStep(trainee, rawContent.skills)
+    if (!content) return null
+    const step = academyNextStep(trainee, content.skills)
     if (step.kind === 'do' || step.kind === 'check') return step.skill.id
-    if (step.kind === 'pick') return nextLocalPlayInvite(played, lane)?.id ?? null
     return null
-  }, [rawContent, trainee, played, lane])
+  }, [content, trainee])
   const byDefault = (id: string) => onDevice.has(id) && (selected?.skills[id]?.state ?? 'none') === 'none'
-  const looksKey = content ? `${[...onDevice].filter(byDefault).join('+')}:${lane}:${content.skills.map(skill => localPlayNodeLook(trainee, skill, played, onDevice.has(skill.id))).join(',')}` : ''
+  const looksKey = content ? `${[...onDevice].filter(byDefault).join('+')}:${lane}:${content.skills.map(skill => nodeLook(trainee, skill, onDevice.has(skill.id))).join(',')}` : ''
   useEffect(() => {
     if (!active || !engine.current || !content || !layout) return
     const kinds = new Map(content.keys.map(key => [key.id, key.kind]))
@@ -301,7 +277,7 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
         name: skill.short || skill.name,
         order: skill.order,
         xp: byDefault(skill.id) ? 0 : skill.xp,
-        stateWord: !byDefault(skill.id) ? undefined : skill.id === 'body' ? 'INSTALLED' : 'ON DEVICE',
+        stateWord: !byDefault(skill.id) ? undefined : DEVICE_WORD[skill.id] || 'ON DEVICE',
         color: academyLaneColor(skill.lane),
         corners: look.corners,
         pattern: look.pattern,
@@ -309,9 +285,8 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
         keys: skill.keys.map(id => ({ kind: kinds.get(id) || 'account' as AcademyKeyKind, state: held.get(id) || 'unknown' as const })),
         perk: Boolean(skill.perk),
         flag: Boolean(skill.flag),
-        look: localPlayNodeLook(trainee, skill, played, onDevice.has(skill.id)),
+        look: nodeLook(trainee, skill, onDevice.has(skill.id)),
         dim: !inAgentPath(skill, lane),
-        playable: isLocalAcademyPlay(skill.id),
       }
     })
     engine.current.setInsets(mapInsetsRef.current)
@@ -349,48 +324,9 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
   }
 
   const setHint = skillSetHint(sets)
-  const playedGamesCount = LOCAL_PLAY_LIST.filter(item => played.has(item.id)).length
-  const nextStepInfo = rawContent
-    ? describeAcademyNextStep({ trainee, skills: rawContent.skills, played, lane, hasAgents: owned || trainees.length > 0, compact })
+  const nextStepInfo = content
+    ? describeAcademyNextStep({ trainee, skills: content.skills })
     : null
-  const gamesMenu = gamesOpen && (
-    <KitCard
-      role="menu"
-      aria-label="Games"
-      data-academy-games-menu
-      className="pointer-events-auto absolute right-0 top-full z-30 mt-1.5 w-[272px] max-w-[calc(100vw-24px)] !p-2.5 shadow-[0_16px_44px_rgba(0,0,0,0.6)]"
-      style={{ color: 'var(--kit-fg, #eef1f5)', background: GAMES_MENU_BG[kitStyle] || GAMES_MENU_BG.forged }}
-    >
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="text-[11px] font-extrabold uppercase tracking-[0.14em] opacity-85">Games</span>
-        <span className="text-[11px] font-semibold opacity-70">{playedGamesCount}/{LOCAL_PLAY_LIST.length}</span>
-      </div>
-      <div className="flex flex-col gap-1">
-        {LOCAL_PLAY_LIST.map((item, idx) => {
-          const isDone = played.has(item.id)
-          return (
-            <button
-              key={item.id}
-              type="button"
-              role="menuitem"
-              data-academy-game-item={item.id}
-              onClick={() => {
-                setGamesOpen(false)
-                openAcademyReader(item.id, true)
-              }}
-              className="flex min-h-[40px] w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12.5px] font-semibold transition hover:brightness-125"
-              style={{ borderColor: 'color-mix(in srgb, currentColor 18%, transparent)' }}
-            >
-              <span aria-hidden className="flex w-4 shrink-0 items-center justify-center text-[12px] font-bold opacity-85">
-                {isDone ? '✓' : <PlayTriangle size={10} />}
-              </span>
-              <span className="min-w-0 flex-1 truncate">{idx + 1}. {item.title}</span>
-            </button>
-          )
-        })}
-      </div>
-    </KitCard>
-  )
   return (
     <div
       data-ui-panel="village-academy-map"
@@ -400,7 +336,7 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
       onContextMenu={event => event.preventDefault()}
     >
       <style>{ACADEMY_MAP_THEME_CSS}</style>
-      <div ref={frame} className="absolute inset-0" onPointerDown={() => { setHintGone(true); setGamesOpen(false) }} onWheel={() => setHintGone(true)} />
+      <div ref={frame} className="absolute inset-0" onPointerDown={() => setHintGone(true)} onWheel={() => setHintGone(true)} />
 
       <div ref={overlay} className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-start gap-1.5 p-2.5 sm:gap-2 sm:p-4">
         {phoneBarsFolded ? (
@@ -409,9 +345,9 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
             data-academy-phone-folded
             className="pointer-events-auto flex w-full items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/90 px-2 py-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.45)]"
           >
-            {rawContent && (
+            {content && (
               <span data-academy-trainee-progress className="min-w-0 max-w-full flex-1 overflow-hidden px-1 text-[12px]">
-                <AcademyProfileProgress trainee={trainee} skills={rawContent.skills} />
+                <AcademyProfileProgress trainee={trainee} skills={content.skills} />
               </span>
             )}
             {nextStepInfo?.action && (
@@ -424,17 +360,6 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
                 {nextStepInfo.action.label}
               </button>
             )}
-            <button
-              type="button"
-              data-academy-games-button
-              aria-label={`Games (${playedGamesCount} of ${LOCAL_PLAY_LIST.length})`}
-              aria-expanded={gamesOpen}
-              onClick={() => { setPhoneFolded(false); setGamesOpen(true) }}
-              className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 text-white/85 transition hover:bg-white/15"
-              title="Games"
-            >
-              <PlayTriangle size={13} />
-            </button>
             <button
               type="button"
               data-academy-phone-unfold
@@ -472,40 +397,28 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
                   {setHint && <span data-academy-set-hint className="text-[10.5px] text-white/60">{setHint}</span>}
                 </div>
               )}
-              {rawContent && (
+              {content && (
                 <span
                   data-academy-trainee-progress
                   className="flex min-w-0 max-w-full items-baseline gap-1.5 overflow-hidden rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[11.5px]"
                 >
-                  <AcademyProfileProgress trainee={trainee} skills={rawContent.skills} />
+                  <AcademyProfileProgress trainee={trainee} skills={content.skills} />
                 </span>
               )}
             </div>
             <div className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-xl border border-white/10 bg-slate-950/85 px-1.5 py-1.5 sm:px-2 sm:py-2">
-              <button
-                type="button"
-                data-academy-games-button
-                aria-expanded={gamesOpen}
-                aria-haspopup="menu"
-                className={BUTTON}
-                onClick={() => setGamesOpen(open => !open)}
-                title="Playable Academy games (progress stays in this browser)"
-              >
-                Games {playedGamesCount}/{LOCAL_PLAY_LIST.length}
-              </button>
               <button type="button" data-academy-map-keychain className={BUTTON} onClick={() => setCharacterTab('keys')} title="Which keys you hold: a key you hold lights its gem here">Keys</button>
               <button type="button" aria-label="Closer" className={BUTTON} onClick={() => engine.current?.zoomBy(-260)} title="Closer">+</button>
               <button type="button" aria-label="Further" className={BUTTON} onClick={() => engine.current?.zoomBy(260)} title="Further">−</button>
               <button type="button" data-academy-map-fit className={BUTTON} onClick={fitInFreeSpace} title="Fit the whole map into the free space">fit</button>
             </div>
-            {gamesMenu}
           </div>
           <div className="flex w-full flex-wrap items-center gap-1.5 sm:gap-2">
-            {rawContent && <AcademyNextStep trainee={trainee} skills={rawContent.skills} fromMap lane={lane} compact={compact} />}
+            {content && <AcademyNextStep trainee={trainee} skills={content.skills} fromMap />}
           </div>
         </div>
 
-        {rawContent && agents.length > 0 && (
+        {content && agents.length > 0 && (
           <div
             data-academy-agents
             data-agents-open={agentsOpen ? '1' : '0'}
@@ -537,7 +450,7 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
                 {agents.map(item => {
                   const color = academyLaneColor(item.lane)
                   const on = item.lane === lane
-                  const laneDone = trainee ? rawContent.skills.filter(skill => skill.lane === item.lane && trainee.skills[skill.id]?.state === 'verified').length : 0
+                  const laneDone = trainee ? content.skills.filter(skill => skill.lane === item.lane && trainee.skills[skill.id]?.state === 'verified').length : 0
                   return (
                     <button
                       key={item.lane}

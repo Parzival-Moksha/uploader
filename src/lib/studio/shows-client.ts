@@ -46,7 +46,7 @@ export function showValueFor(object: ObjectLike, settings: ShowSettings): string
   if (!station) return null
   // A legacy automatic speaker setting is now opt-in. Clear the previous show's On as well.
   const raw = settings.stations[station.key]
-  const v = station.key === 'diarization' ? stationValue(station, raw) : raw
+  const v = raw
   if (typeof v !== 'string' || stationValue(station, v) !== v || v === object.value) return null
   // Numeric pauses and old track aliases can be valid even when omitted from the saved select.
   const legacyTrack = station.key === 'music' && v.startsWith('on:') && station.legacy?.includes(v.slice(3))

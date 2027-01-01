@@ -849,7 +849,8 @@ export class HermesAgent {
       hermesVersion: this.agentVersion,
       worldToolsMissing: this.worldToolsMissing || null,
       asksNote: this.asksNote || null,
-      bookedMove: this.bookedMove || null,
+      bookedMove: this.bookedMove && this.waitingForHelper === this.bookedMove ? { ...this.bookedMove, waitingForHelper: true } : this.bookedMove || null,
+      runtimeMovingTo: this.switchingNow?.to || null,
       planHome: homeView(this.planHome),
       beforeStanding: this.beforeStanding || null,
       runningSubagents: [...this.subagents.values()],
@@ -876,6 +877,7 @@ export class HermesAgent {
   }
 
   isIdle({ takeOver = false } = {}) {
+    if (!takeOver && (this.switchingNow || this.hub.holdForMove?.(this))) return false;
     const waits = Boolean(takeOver || this.agyHeld || this.planHeld || this.netHeld || this.notOpened);
     return !this.turnRunning && !this.piCompacting && !this.piSessionEnded && !this.grokContextApplying && (waits || (!this.pendingUser.size && !this.queue.length)) && !this.permissions.size && !this.inFlight.size && !this.killing && !this.restartPending && !this.geminiModeRestart;
   }
@@ -2482,8 +2484,8 @@ export class HermesAgent {
       sayWaiting(this, text, opts, stopping ? WAIT_WHY.restart : WAIT_WHY.restore);
       return { uuid: opts.uuid, parked: true };
     }
-    if (this.isGone()) {
-      if (this.switchingNow && this.hub.isCurrent?.(this) !== false) sayWaiting(this, text, opts, WAIT_WHY.move);
+    if (this.isGone() || this.hub.holdForMove?.(this)) {
+      if (this.hub.isCurrent?.(this) !== false && (this.switchingNow || this.hub.holdForMove?.(this))) sayWaiting(this, text, opts, WAIT_WHY.move);
       return { uuid: opts.uuid, parked: true };
     }
     // He stopped it while its app was opening: only he starts it again, not another agent or a wake-up.
@@ -2541,7 +2543,7 @@ export class HermesAgent {
   /** After a start: what the journal still holds for this agent goes out first, oldest first. */
   async flushLeftovers({ resume = false } = {}) {
     const journal = this.hub.journal;
-    if (!journal || this.isGone()) return { resumed: false, delivered: 0 };
+    if (!journal || this.isGone() || this.hub.holdForMove?.(this)) return { resumed: false, delivered: 0 };
     if (resume) this.oweCarryOn();
     const left = journal.queuedFor(this.id).filter((e) => !this.inFlight.has(e.uuid) && !this.pendingUser.has(e.uuid) && !this.turnItems.includes(e.uuid));
     let resumed = false;
@@ -2701,7 +2703,7 @@ export class HermesAgent {
   pump() {
     if (!this.proc || !this.isReady || this.turnRunning || this.piCompacting || this.piSessionEnded || this.grokContextApplying || this.killing || this.piRecovering || this.restartPending || !this.queue.length) return;
     if (this.runtime === 'gemini' && !this.agyReady()) return;
-    if (this.isGone()) return; // a plan timer that fires during a move sends nothing here
+    if (this.isGone() || this.hub.holdForMove?.(this)) return; // a plan timer that fires during a move sends nothing here
     if (this.planHeld) return this.recomputeStatus();
     const trial = this.lineTrial; // tryLine: this one prompt
     this.lineTrial = false;
@@ -3111,7 +3113,7 @@ export class HermesAgent {
 
   // ------------------------------------------------------------------ commands
   /** byOwner: he pressed Stop himself: he waits for no answer to what he stopped (agent.js interrupt). */
-  async interrupt({ cancelQueued = false, byOwner = false } = {}) {
+  async interrupt({ cancelQueued = false, byOwner = false, forMove = false } = {}) {
     const waits = () => this.hub.journal?.queuedFor(this.id) || [];
     // Still opening, or its app just gave up and the Oasis is about to move it: there is no turn to stop, so the start
     // itself ends (Stop always frees it: Anorakdev, 25 Dec), and nothing that waits goes on by itself.
@@ -3157,7 +3159,7 @@ export class HermesAgent {
       try { this.notify('session/cancel', { sessionId: this.sessionId }); } catch (e) { return { ok: false, error: e.message }; }
       this.cancelPermissions();
     }
-    if (byOwner && this.ownerOpen) { this.ownerOpen = false; this.persist(); }
+    if (byOwner && !forMove && this.ownerOpen) { this.ownerOpen = false; this.persist(); }
     this.emit('notice', { subtype: 'interrupt', text: this.turnRunning ? `Interrupt sent${this.queue.length ? `, ${this.queue.length} message(s) still queued` : ''}` : 'Nothing to interrupt' });
     this.recomputeStatus();
     return { ok: true, data: { still_queued: this.queue.map((it) => it.uuid) } };

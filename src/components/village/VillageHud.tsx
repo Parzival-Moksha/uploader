@@ -15,7 +15,6 @@ import { VillageAgentsMenu } from './VillageAgentsMenu'
 import { AccountsWatch } from './AccountsWatch'
 import { NetworkWatch } from './NetworkWatch'
 import { VillageWatch } from './VillageWatch'
-import { StudioConversation } from './ConversationButton'
 import { VillageAcademyReader } from './VillageAcademyReader'
 import { GAME_HUD_TEXT, GameKeycap } from '../forge/GameKeycap'
 
@@ -67,7 +66,6 @@ export function VillageHud() {
       {/* A video to watch: the watched mark and the Later card. A page card: it lived inside the 3D scene until
           3 Dec, where its <div>/<span>/<button> crashed the renderer ("R3F: Span is not part of the THREE namespace"). */}
       <VillageWatch />
-      <StudioConversation />
       {/* The Academy: the prompt at a node of the skill tree, and the node's sheet. */}
       <VillageAcademyReader />
 

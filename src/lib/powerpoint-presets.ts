@@ -7,7 +7,8 @@
 
 import { residentIndices, type DeckStep, type MotionKind } from './slide-doorway'
 import { slideDeckSlides } from './presentation-mode'
-import { doorwayThrough, readSlidePlaces, readStandScale, SLIDE_PICTURE_ASPECT, type SlidePlace } from './slide-place'
+import type { ReturnSight } from './portal-zero-return-gate'
+import { doorwayThrough, readSlidePlaces, readStandScale, standAtScale, STAND_SCALE_MAX, SLIDE_PICTURE_ASPECT, type SlidePlace } from './slide-place'
 
 export const WORLD_PRESETS = [
   { id: 'halliday-vault', name: 'Halliday Starlight Vault', skyId: 'night007', groundId: 'none', ambient: '#1c1408', rim: '#f0c27a', frame: '#e4b15a', accent: '#f4e2b0', dressing: 'rings' },
@@ -582,6 +583,56 @@ export function layoutSlide(alignment: AlignmentId, index: number, count: number
   const board: [number, number, number] = [Math.sin(phi) * ringR, 1.7, Math.cos(phi) * ringR]
   const stand: [number, number, number] = [Math.sin(phi) * standR, 0, Math.cos(phi) * standR]
   return { board, boardYaw: yawToward(board, [0, board[1], 0]), stand, standYaw: yawToward(stand, board) }
+}
+
+type SightPlace = {
+  board: { position: readonly [number, number, number]; scale?: number }
+  stand: { position: readonly [number, number, number]; yaw: number }
+}
+
+function oneSight(board: readonly [number, number, number], stand: SightPlace['stand'], height: number, scale: number): ReturnSight {
+  const stood = standAtScale(board, { position: [stand.position[0], stand.position[1], stand.position[2]], yaw: stand.yaw }, scale)
+  return {
+    stand: stood.position,
+    board,
+    eye: [stood.position[0], board[1] + height / 2, stood.position[2]],
+  }
+}
+
+/**
+ * Sightlines the return portal must miss. A fixed line-up uses layoutSlide.
+ * Places uses the saved places, in the order given. Each slide is tested at the
+ * deck's stand scale and at the furthest the presenting eye can step back.
+ */
+export function deckReturnSights(
+  alignment: AlignmentId,
+  count: number,
+  places?: readonly SightPlace[] | null,
+  standScale?: number,
+): ReturnSight[] {
+  const n = Math.max(0, Math.floor(count))
+  const scale = readStandScale(standScale)
+  const scales = scale === STAND_SCALE_MAX ? [scale] : [scale, STAND_SCALE_MAX]
+  const sights: ReturnSight[] = []
+  for (let index = 0; index < n; index += 1) {
+    let board: readonly [number, number, number] | null = null
+    let stand: SightPlace['stand'] | null = null
+    let height = LINEUP_BOARD_HEIGHT
+    if (alignment === 'places') {
+      const place = places?.[index]
+      if (!place) continue
+      board = place.board.position
+      stand = place.stand
+      if (typeof place.board.scale === 'number' && place.board.scale > 0) height = place.board.scale
+    } else {
+      const pose = layoutSlide(alignment, index, n)
+      if (!pose) continue
+      board = pose.board
+      stand = { position: pose.stand, yaw: pose.standYaw }
+    }
+    for (const sized of scales) sights.push(oneSight(board, stand, height, sized))
+  }
+  return sights
 }
 
 type Movable = { id: string; position: [number, number, number]; rotation?: [number, number, number] }

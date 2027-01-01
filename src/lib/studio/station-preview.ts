@@ -9,8 +9,18 @@ export function hasPreview(stationKey: string): boolean {
 }
 
 export type PreviewPlan =
-  | { kind: 'music' | 'sfx'; label: string; url: string; gain: number }
+  | { kind: 'music' | 'sfx' | 'voice'; label: string; url: string; gain: number }
   | { kind: 'pacing'; label: string; limit: number | null }
+
+export const VOICE_SAMPLES = [
+  { id: 'supertonic', label: 'Warm sample', file: 'supertonic-3.mp3' },
+  { id: 'kitten', label: 'Bright sample', file: 'kitten-mini.mp3' },
+] as const
+
+export function voiceSample(id: string): PreviewPlan | null {
+  const sample = VOICE_SAMPLES.find(voice => voice.id === id)
+  return sample ? { kind: 'voice', label: sample.label, url: `/studio-pack/voice-samples/${sample.file}`, gain: 0.8 } : null
+}
 
 export function effectPreview(id: string): PreviewPlan | null {
   const tile = SFX_TILES.find(t => t.id === id)

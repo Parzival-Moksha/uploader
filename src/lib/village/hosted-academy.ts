@@ -8,13 +8,9 @@ import { ACADEMY_SAMPLE_KEYS } from './academy-sample'
 import type { KeyState } from './keychain'
 import {
   RETIRED_SKILLS,
-  academyAgentsIn,
-  academyNextStep,
-  inAgentPath,
   normalizeAcademyContent,
   traineeView,
   type AcademyContent,
-  type AcademyNextStep,
   type AcademyProgress,
   type AcademyTraineeView,
 } from './village-academy'
@@ -82,41 +78,6 @@ export function hostedKeyStates(
   return map
 }
 
-/** Guide the visitor along their picked agent's path first, falling back to the full map when that path is done. */
-export function hostedNextStep(
-  trainee: AcademyTraineeView,
-  content: Pick<AcademyContent, 'skills'> = HOSTED_ACADEMY_CONTENT,
-  activeLane: string | null = null,
-  /** After the door, follow the agent the visitor chose, including when they played the door first. */
-  chosen = false,
-): AcademyNextStep {
-  if (activeLane) {
-    const own = chosen && trainee.skills.body?.state === 'verified' ? firstOfOwnLane(trainee, content, activeLane) : undefined
-    if (own) return { kind: 'do', skill: own, first: false }
-    const pathSkills = content.skills.filter(skill => inAgentPath(skill, activeLane))
-    const pathStep = academyNextStep(trainee, pathSkills)
-    if (pathStep.kind !== 'done') return pathStep
-  }
-  return academyNextStep(trainee, content.skills)
-}
-
-function firstOfOwnLane(trainee: AcademyTraineeView, content: Pick<AcademyContent, 'skills'>, lane: string) {
-  return [...content.skills].sort((a, b) => a.order - b.order).find(skill => skill.lane === lane && trainee.available.includes(skill.id))
-}
-
-/** For each agent a visitor can build: the first skill on its own lane they can do now (else the next one of its path). */
-export function hostedFirstSteps(
-  trainee: AcademyTraineeView,
-  content: Pick<AcademyContent, 'skills'> = HOSTED_ACADEMY_CONTENT,
-): Array<{ lane: string; name: string; what: string; skillId: string }> {
-  return academyAgentsIn(content.skills).flatMap(agent => {
-    const own = firstOfOwnLane(trainee, content, agent.lane)
-    const step = own ? null : hostedNextStep(trainee, content, agent.lane)
-    const skillId = own?.id ?? (step?.kind === 'do' ? step.skill.id : null)
-    return skillId ? [{ lane: agent.lane, name: agent.name, what: agent.what, skillId }] : []
-  })
-}
-
 /** Remembered "What agent do you want to build?" lane in this browser; defaults to the first agent (Tyler). */
 export function readHostedAcademyAgent(validLanes: readonly string[]): string | null {
   const fallback = validLanes[0] ?? null
@@ -129,16 +90,6 @@ export function readHostedAcademyAgent(validLanes: readonly string[]): string | 
     /* storage blocked: keep default */
   }
   return fallback
-}
-
-/** Did the visitor choose an agent here, or is it only the one the page starts with? */
-export function hostedAcademyAgentChosen(validLanes: readonly string[]): boolean {
-  if (typeof window === 'undefined') return false
-  try {
-    return validLanes.includes(window.localStorage.getItem(HOSTED_ACADEMY_AGENT_KEY) ?? '')
-  } catch {
-    return false
-  }
 }
 
 export function writeHostedAcademyAgent(lane: string | null): void {

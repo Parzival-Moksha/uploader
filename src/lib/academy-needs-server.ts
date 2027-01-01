@@ -152,6 +152,7 @@ export async function machineNeeds(fresh = false): Promise<MachineNeeds> {
     const voice = skill.id === 'voicein'
     const needs = academySkillNeeds(skill, { keys: held, tools: voice ? tools : studioTools }, names)
     skills[skill.id] = voice && probe.localVoice ? { ...needs, localVoice: true } : needs
+    if (skill.id === 'spirit' && skill.keys.some(key => held.has(key))) skills.spirit = { ...needs, mind: true }
   }
   if (skills.body) skills.body = { ...skills.body, harnesses: harnessesHere(fresh) }
   // A second skill set may offer Voice In even when the main set does not.

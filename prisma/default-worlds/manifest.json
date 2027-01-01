@@ -88,8 +88,8 @@
     {
       "slug": "plaza",
       "id": "world-demo-plaza",
-      "file": "plaza.world.json",
-      "name": "The Plaza"
+      "file": "collab.world.json",
+      "name": "Collab"
     }
   ]
 }

@@ -27,11 +27,12 @@ export function isStudioOutput(object: SpatialWebObject): boolean {
 }
 
 export function SpatialStudioOutput3D({ object, accent }: { object: SpatialWebObject; accent: string }) {
-  const lines = typeof object.value === 'string' && object.value.trim() ? object.value.split('\n').slice(0, 9) : []
+  const maxLines = object.id === 'studio-result-text' ? 16 : 9
+  const lines = typeof object.value === 'string' && object.value.trim() ? object.value.split('\n').filter(Boolean).slice(0, maxLines) : []
   const width = object.width ?? 2.6
   // Architect, 9 Dec (still 011041): a panel that grew with its lines (0.5 + 0.16 a line) climbed out of its wall, its
   // header behind the wall's brass rail. It keeps the size it was hung at; more lines set smaller instead.
-  const height = object.height ?? OUTPUT_PANEL_H
+  const height = object.height ?? (object.id === 'studio-result-text' ? 2.2 : OUTPUT_PANEL_H)
   const k = Math.max(1, height / PLATE_UNIT_H)
   const w = width / k
   const h = height / k

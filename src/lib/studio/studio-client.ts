@@ -5,6 +5,7 @@
 // engine client (it imports the store, which calls this).
 
 import { STUDIO_DEFAULT_AGENT, STUDIO_NO_CLIP_LINE, STUDIO_PIECE_BYTES, studioAgentFor } from './studio-ids'
+import { takeSpeakerLabelChoice } from './speaker-label-choice'
 import { clearStudioTurns, rememberStudioAgent } from './studio-notes'
 import { TYLER_OFFER_LINE, summonTylerAndSend, tylerStep } from './summon-tyler'
 
@@ -174,6 +175,7 @@ export async function makeStudioVideo(press: StudioPress): Promise<{ ok: boolean
   const clipPath = typeof press.clipPath === 'string' ? press.clipPath : ''
   if (!clipPath) return { ok: false, line: STUDIO_NO_CLIP_LINE }
   const clipName = clipPath.split(/[\\/]/).pop() || ''
+  const speakerLabels = takeSpeakerLabelChoice(press.worldId)
   const clipSeconds = await clipLength(`/api/studio/file/clips/${encodeURIComponent(clipName)}`)
   let data: { ok?: boolean; agent?: string; job?: string; text?: string; title?: string; prompt?: string | null; buildJob?: string; profile?: Record<string, unknown> | null; error?: string } = {}
   let status = 0
@@ -181,7 +183,7 @@ export async function makeStudioVideo(press: StudioPress): Promise<{ ok: boolean
     const response = await fetch('/api/studio/make', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ clipPath, clipSeconds, stations: press.stations, worldId: press.worldId }),
+      body: JSON.stringify({ clipPath, clipSeconds, stations: press.stations, worldId: press.worldId, speakerLabels }),
     })
     status = response.status
     data = await response.json().catch(() => ({}))

@@ -335,7 +335,8 @@ export class Agent {
       allowRules: this.allowRules,
       parked: this.parked ? { until: this.parked.until, movingTo: this.switchingNow ? this.bookedMove?.runtime || this.switchingNow.to : null } : null,
       offline: this.offline && !this.offline.unsure ? { since: this.offline.since, reason: this.offline.reason } : null,
-      bookedMove: this.bookedMove || null,
+      bookedMove: this.bookedMove && this.waitingForHelper === this.bookedMove ? { ...this.bookedMove, waitingForHelper: true } : this.bookedMove || null,
+      runtimeMovingTo: this.switchingNow?.to || null,
       planHome: homeView(this.planHome),
     };
   }
@@ -352,9 +353,9 @@ export class Agent {
   }
 
   /** Nothing running, nothing queued, no decision open: a scheduled wake-up may go out now. */
-  isIdle() {
+  isIdle({ takeOver = false } = {}) {
     // An always-allow ask (askAllowedTools) waits on the owner without holding the agent: its wakes still go out.
-    return !this.turnRunning && !this.pendingUser.size && ![...this.permissions.values()].some((r) => !r.synthetic) && !this.inFlight.size && !this.killing && !this.restartPending;
+    return !this.turnRunning && !this.pendingUser.size && (takeOver || (!this.switchingNow && !this.hub.holdForMove?.(this))) && ![...this.permissions.values()].some((r) => !r.synthetic) && !this.inFlight.size && !this.killing && !this.restartPending;
   }
 
   /** A wake-up from the schedule (schedule.js wakeMessage: { note, text, label }). */
@@ -654,6 +655,8 @@ export class Agent {
     for (const p of this.pendingUser.values()) back = this.noteBack(p) || back;
     if (back) this.persist();
     this.pendingUser.clear();
+    // The old child can no longer finish its turn. Replay the journal on restart.
+    this.withdrawnForMove = false;
     this.turnRunning = false;
     if (this.compactWatch) {
       this.hub.log(`[${this.name}] its process stopped during a compaction: not checked`);
@@ -681,11 +684,14 @@ export class Agent {
   }
 
   /** Send a control_request and await its control_response. */
-  request(subtype, fields = {}, timeoutMs = 20000) {
+  request(subtype, fields = {}, timeoutMs = 20000, recall = null) {
     if (!this.proc) return Promise.resolve({ ok: false, error: 'not running' });
     const request_id = `oasis_${++this.reqN}`;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => { this.control.delete(request_id); resolve({ ok: false, error: 'timeout' }); }, timeoutMs);
+      // A recall belongs to one outstanding UUID. Its replay, removal or
+      // process exit also settles the request. A slow receipt is still valid.
+      if (recall) recall.endRecall = () => this.onControlResponse({ request_id, error: 'no longer pending' });
+      const timer = recall ? null : setTimeout(() => { this.control.delete(request_id); resolve({ ok: false, error: 'timeout' }); }, timeoutMs);
       this.control.set(request_id, { resolve, timer, subtype });
       try { this.write({ type: 'control_request', request_id, request: { subtype, ...fields } }); }
       catch (e) { clearTimeout(timer); this.control.delete(request_id); resolve({ ok: false, error: e.message }); }
@@ -903,6 +909,7 @@ export class Agent {
     if (late) this.takeMessage(late, { creditAt: this.creditStart(late) });
     for (const key of keys) {
       const p = this.pendingUser.get(key);
+      p.endRecall?.();
       this.pendingUser.delete(key);
       this.takeMessage(p, { creditAt: this.creditStart(p) });
       this.hub.journal?.done(this.id, key); // it is in the transcript now
@@ -951,6 +958,7 @@ export class Agent {
   dropPending(key, reason, { byOwner = false } = {}) {
     const p = this.pendingUser.get(key);
     if (!p) return;
+    p.endRecall?.();
     this.pendingUser.delete(key);
     const back = reason !== 'expired' && this.noteBack(p);
     const job = byOwner && reason === 'cancelled' && p.from?.kind === 'resume' ? [] : null;
@@ -1006,7 +1014,11 @@ export class Agent {
     if (this.lastOutcome && typeof this.lastOutcome.at !== 'number') this.lastOutcome = { ...this.lastOutcome, at: Date.now() };
     this.persist();
     this.expiredUser.clear();
-    for (const key of expiredAtResult(this.pendingUser, this.turnIndex || 0)) { this.expiredUser.set(key, this.pendingUser.get(key)); this.dropPending(key, 'expired'); }
+    for (const key of expiredAtResult(this.pendingUser, this.turnIndex || 0)) {
+      if (this.pendingUser.get(key)?.endRecall) continue;
+      this.expiredUser.set(key, this.pendingUser.get(key));
+      this.dropPending(key, 'expired');
+    }
     this.interruptTurn = null;
     this.hostDenied.clear();
     // Not signed in: its status and one line in its thread say what to do (a newcomer has no terminal open, and the
@@ -1260,8 +1272,8 @@ export class Agent {
       return { uuid: opts.uuid, parked: true };
     }
     // Moving: the message is in the journal, and the harness it moves to sends it.
-    if (this.isGone()) {
-      if (this.switchingNow && this.hub.isCurrent?.(this) !== false) sayWaiting(this, text, opts, WAIT_WHY.move);
+    if (this.isGone() || this.hub.holdForMove?.(this)) {
+      if (this.hub.isCurrent?.(this) !== false && (this.switchingNow || this.hub.holdForMove?.(this))) sayWaiting(this, text, opts, WAIT_WHY.move);
       return { uuid: opts.uuid, parked: true };
     }
     // Every account out (accounts.js): the message waits in the journal; the engine delivers it when one comes back.
@@ -1326,7 +1338,7 @@ export class Agent {
         }
       }
     }
-    if (this.isGone()) return { uuid: opts.uuid, parked: true }; // moved while it waited for its helpers
+    if (this.isGone() || this.hub.holdForMove?.(this)) return { uuid: opts.uuid, parked: true }; // moved while it waited for its helpers
     if (!this.proc) {
       if (waits) return this.inTurn(() => this.sendNow(text, { ...opts, myTurn: true }));
       this.start();
@@ -1661,7 +1673,7 @@ export class Agent {
    */
   async flushLeftovers({ resume = false, resumeText = RESUME_TEXT, limit = Infinity } = {}) {
     const journal = this.hub.journal;
-    if (!journal || this.isGone()) return { resumed: false, delivered: 0 };
+    if (!journal || this.isGone() || this.hub.holdForMove?.(this)) return { resumed: false, delivered: 0 };
     // What the CLI took in after all (its uuid is in the transcript) is crossed off first. That goes for an earlier
     // carry-on note too: taken in and then cut off again, the agent gets a new one.
     const waiting = journal.queuedFor(this.id);
@@ -1680,11 +1692,14 @@ export class Agent {
     let wrote = 0;
     const turnBeforeReplay = this.turnIndex;
     for (const e of left) {
-      if (this.isGone() || this.offline) break; // a move began or the line went down again: the rest waits
+      if (this.isGone() || this.hub.holdForMove?.(this) || this.offline) break; // a move began or the line went down again: the rest waits
       try {
         // The second one waits until the first has started its turn: written to an idle CLI together, the later
         // ones would count as "sent before this turn" and be given up on when that turn ends (pending.js).
-        if (wrote === 1) await this.untilTurnRuns(turnBeforeReplay);
+        if (wrote === 1) {
+          await this.untilTurnRuns(turnBeforeReplay);
+          if (this.isGone() || this.hub.holdForMove?.(this)) break;
+        }
         if (e.scheduled) this.scheduledPending = e.uuid;
         await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, voice: e.voice, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null, from: e.from || null, credit: e.credit || null, seenAt: e.seenAt ?? null });
         wrote += 1;
@@ -1730,6 +1745,10 @@ export class Agent {
     if (this.eyes && this.hub.eyes && !resume && !scheduled && !command) {
       try { picture = await this.hub.eyes(this.id); } catch { picture = null; }
       if (!this.proc) throw new Error(this.statusReason || 'agent process not running');
+    }
+    if (this.isGone() || this.hub.holdForMove?.(this)) {
+      sayWaiting(this, text, { uuid, priority, voice, images, scheduled, from: given }, WAIT_WHY.move);
+      return { uuid, parked: true };
     }
     this.sentSinceStart = true;
     const turnWasRunning = this.turnRunning;
@@ -1824,14 +1843,40 @@ export class Agent {
     return { uuid, midTurn: turnWasRunning };
   }
 
+  /** Withdraw only pending follow-ups, without interrupting Claude's turn.
+   * A folded or already-started prompt belongs to that turn. Only an explicit
+   * cancellation receipt releases the local copy. Its journal UUID stays. */
+  async recallForMove() {
+    const child = this.proc;
+    if (!child || !this.turnRunning) return;
+    const pending = [...this.pendingUser].filter(([, p]) =>
+      !p.booked && p.turnWasRunning && p.turnIndex === this.turnIndex);
+    await Promise.all(pending.map(async ([uuid, p]) => {
+      const r = await this.request('cancel_async_message', { message_uuid: uuid }, undefined, p);
+      delete p.endRecall;
+      if (r.ok && r.data?.cancelled === true && child === this.proc && this.pendingUser.get(uuid) === p) {
+        this.pendingUser.delete(uuid);
+        this.withdrawnForMove = true;
+        if (this.noteBack(p)) this.persist();
+        this.recomputeStatus();
+      }
+    }));
+  }
+
   /** byOwner: he pressed Stop himself: he waits for no answer to what he stopped (a message still queued asks again when taken). */
-  async interrupt({ cancelQueued = false, byOwner = false } = {}) {
+  async interrupt({ cancelQueued = false, byOwner = false, forMove = false } = {}) {
     if (!this.proc) return { ok: false, error: 'not running' };
     // Flag the running turn only: a turn that starts after this one is not interrupted by it.
     this.interruptTurn = this.turnRunning ? (this.turnIndex || 0) : null;
-    const r = await this.request('interrupt', cancelQueued ? { cancel_queued: true } : {});
+    const r = await this.request('interrupt', cancelQueued || forMove ? { cancel_queued: true } : {});
     if (r.ok) {
-      if (byOwner && this.ownerOpen) { this.ownerOpen = false; this.persist(); }
+      if (byOwner && !forMove && this.ownerOpen) { this.ownerOpen = false; this.persist(); }
+      // Stop Claude's private queue together with the turn. The journal
+      // still owns these UUIDs. Only the destination may take them in.
+      if (forMove) {
+        for (const p of this.pendingUser.values()) p.endRecall?.();
+        this.pendingUser.clear();
+      }
       const drop = cancelQueued ? [...this.pendingUser.keys()] : droppedAfterInterrupt(this.pendingUser, r.data?.still_queued);
       // First the move note, whichever of them holds it: a job dropped with them is dropped in the note too.
       let back = false;

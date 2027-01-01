@@ -273,6 +273,8 @@ export const ConsolePanel = createLazyPanel(() => import('./ConsolePanel').then(
 export const AgentSessionPanel = createLazyPanel(() => import('../village/AgentSessionPanel').then((m) => m.AgentSessionPanel), { label: 'Agent panel' })
 export const FormsFrontDoor = createLazyPanel(() => import('./FormsFrontDoor').then((m) => m.FormsFrontDoor), { label: 'Forms panel' })
 export const PillDeckLayer = createLazyPanel(() => import('./pill-deck/PillDeckLayer').then((m) => m.PillDeckLayer), { label: 'Pill deck' })
+export const BooksWindow = createLazyPanel(() => import('../books/BooksWindow').then((m) => m.BooksWindow), { label: 'Receipts & Books' })
+export const BooksScreen3D = createLazyPanel(() => import('../books/BooksScreen3D').then((m) => m.BooksScreen3D), { label: 'The books in the world' })
 export const PostEffectsRig = createLazyPanel(() => import('./PostEffectsRig').then((m) => m.PostEffectsRig), { label: 'Post-processing' })
 // Wave 2A bundle split: keep 3D agent windows (@zumer/snapdom), markdown reader (react-markdown/remark-gfm), and VR media controls off the boot chunk.
 export const AgentWindowPortals = createLazyPanel(() => import('./AgentWindowPortals').then((m) => m.AgentWindowPortals), { label: '3D agent windows' })

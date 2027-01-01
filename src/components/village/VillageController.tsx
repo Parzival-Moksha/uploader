@@ -20,7 +20,7 @@ import { VillageComingStrip } from './ComeWhenDone'
 import { setLocalVillageVoices, type VillageVoice } from '../../lib/village/village-voices'
 import { setAgentPanelTab } from './AgentPanelTabs'
 import { VillageImageViewer } from './VillageImageViewer'
-import { MarkdownReader } from '../forge/lazy-panels'
+import { BooksWindow, MarkdownReader } from '../forge/lazy-panels'
 import { closeMdReader, getMdReaderTarget, subscribeMdReader } from '../../lib/village/md-reader'
 import { VillageMissionReader } from './VillageMissionReader'
 import { WorkVowHud } from './WorkVowHud'
@@ -278,6 +278,7 @@ export function VillageController() {
       {!isFormWorld && <VillageComingStrip />}
       {/* The Mindcraft work counter, bottom left: hidden in Google Form worlds so forms stay bare. */}
       {!isFormWorld && <WorkVowHud />}
+      {!isFormWorld && <BooksWindow />}
     </>
   )
 }

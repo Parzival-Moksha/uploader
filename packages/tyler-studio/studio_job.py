@@ -769,6 +769,8 @@ def make_thumbs(job_file):
     up = out_dir / f"{job}.upload.txt"
     inbox = HERE / "work" / "inbox" / f"{job}.upload.txt"
     filed = None
+    upload_value = kv.get("upload-text", "auto")
+    upload_parts = 0 if upload_value == "off" else int(upload_value[-1]) if re.fullmatch(r"on:parts-[1-7]", upload_value) else 7
     if inbox.is_file():                                  # the agent's upload text goes beside the video, by this script only
         shutil.copyfile(inbox, up)
         filed = str(up)
@@ -784,27 +786,34 @@ def make_thumbs(job_file):
             if text and sect == "TITLE" and len(titles) < 5:
                 titles.append(text)
     title = titles[0] if titles else ""
-    words = (thumb_words[0] if thumb_words else "") or " ".join(title.split()[:3]) or "WATCH THIS"
+    words = thumb_words[0] if thumb_words else ""
     if not (work / "thumb_frame.png").is_file():           # Thumbnail off for this job: only the upload text was filed
-        return {"job": job, "upload_text": filed, "thumbnail": None}
+        return {"job": job, "upload_text": filed, "upload_parts": upload_parts, "thumbnail": None}
     state, _, detail = kv.get("thumbnail", "auto").lower().replace(" ", "").partition(":")
     face = json.loads((work / "thumb_face.json").read_text(encoding="utf-8"))
     pick = detail if detail in thumbs.STYLES else ("screenshot" if (work / "screen").exists() else "default")
+    count = int(detail) if detail in ("1", "2", "3", "4", "5") else len(thumbs.STYLES)
+    styles = list(thumbs.STYLES[:count])
+    if pick not in styles:
+        styles[-1] = pick
     made, combos = [], []
-    for i, st in enumerate(thumbs.STYLES):
+    for i, st in enumerate(styles):
         # combo i: its own words on style i, beside title i; fewer lines than five: the last ones repeat
         w_i = thumb_words[i] if i < len(thumb_words) else words
         t_i = titles[i] if i < len(titles) else title
+        title_words = set(re.findall(r"\w+", t_i.casefold()))
+        distinctive = [word for word in w_i.split() if word.casefold().strip(".,!?;:") not in title_words]
+        w_i = " ".join(distinctive[:3])
         dst = out_dir / f"{job}-thumb-{st}.jpg"
         thumbs.compose(work / "thumb_frame.png", face, w_i, st, dst, FF, MEDIA / "fonts", work / "thumbs")
         made.append(str(dst))
         combos.append({"title": t_i, "words": w_i, "thumb": str(dst), "style": st})
     shutil.copyfile(out_dir / f"{job}-thumb-{pick}.jpg", out_dir / f"{job}-thumb.jpg")
     sheet = None
-    if len(titles) > 1:                                  # the combos side by side, one picture for the thread
+    if len(combos) > 1 and len(titles) > 1:                                  # the combos side by side, one picture for the thread
         sheet = str(thumbs.sheet([(c["thumb"], c["title"]) for c in combos], out_dir / f"{job}-combos.jpg", FF, MEDIA / "fonts",
                                  work / "thumbs"))
-    return {"job": job, "upload_text": filed, "thumbnail": str(out_dir / f"{job}-thumb.jpg"), "style": pick, "words": words, "all": made,
+    return {"job": job, "upload_text": filed, "upload_parts": upload_parts, "thumbnail": str(out_dir / f"{job}-thumb.jpg"), "style": pick, "words": words, "all": made,
             "combos": combos, "sheet": sheet}
 
 
@@ -1615,7 +1624,7 @@ def clip_kind(clip, samples=24):
 
 
 def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, corner=False, upload=False, hook=False, shorts=False, thumbnail=False,
-        gap=None, fillers_on=None, quiet_db=-38.0, prompt=False, diar=False):
+        gap=None, fillers_on=None, quiet_db=-38.0, prompt=False, cloud_speakers=False):
     t0 = time.time()
     clip, out = Path(clip), Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1638,15 +1647,30 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
         (work / "spoken_notes.json").write_text(json.dumps(spoken, indent=1, ensure_ascii=False), encoding="utf-8")
     who, voiced, spk, diar_note = None, None, None, None
     setup = []
-    if diar:                                        # DIARIZATION (6 Dec): who speaks when, here, no key (diarize.py)
+    if words:
+        import http.client
         import diarize
         models = diarize.models_dir(CFG)
-        if not models:
-            diar_note = "diarization: the speaker models are not installed here (run the Studio's setup again, online); made without it"
+        progress("telling the voices apart", 0.0, None, force=True)
+        d0 = time.time()
+        key = _voice_key() if cloud_speakers else ""
+        if key:
+            try:
+                flac = ff_run([FF, "-v", "error", "-t", f"{dur:.3f}", "-i", str(clip), "-map", "0:a:0",
+                               "-af", "aresample=async=1:min_hard_comp=0.02:first_pts=0", "-ac", "1",
+                               "-ar", "16000", "-f", "flac", "-"], capture_output=True, check=True).stdout
+                who = diarize.scribe_turns(flac, key)
+            except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException, subprocess.CalledProcessError):
+                who = None
+        if not who and models:
+            try:
+                who = diarize.turns(load_audio(clip, dur), models)
+            except (ImportError, RuntimeError, OSError, subprocess.CalledProcessError):
+                who = None
+        if who is None:
+            diar_note = "Speaker labels are unavailable. Run Studio setup to install the local speaker models."
         else:
-            progress("telling the voices apart", 0.0, None, force=True)
-            d0 = time.time()
-            who = voiced = diarize.turns(load_audio(clip, dur), models)
+            voiced = who
             n = len({k for _, _, k in who})
             spk = [diarize.speaker_at(who, s0, e0) for _, s0, e0 in words]
             (work / "speakers.json").write_text(json.dumps({"speakers": n, "turns": who, "words": [[w0, s0, e0, k]
@@ -1871,7 +1895,13 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
     enc = (["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "21", "-b:v", "0"] if nvenc_ok() else CPU_ENC)
     (work / "graph.txt").write_text(";\n".join(fc), encoding="utf-8")
     dst = out / f"{job}.mp4"
-    words_txt = write_words(words, ranges, out / f"{job}.words.txt") if upload else None
+    speaker_text = None
+    if who:
+        lines = diarize.speaker_lines(on_edit_clock(words, ranges), diarize.on_edit_clock(who, ranges))
+        if lines:
+            speaker_text = out / f"{job}.transcript.txt"
+            speaker_text.write_text("".join(f"[{int(t // 60)}:{int(t % 60):02d}] {x}\n" for t, x in lines), encoding="utf-8")
+    words_txt = write_words(words, ranges, out / f"{job}.words.txt") if upload or thumbnail else None
     # GATE 2, THE MUSIC UNDER THE VOICE, MEASURED (Merge Goat on e1c81ea2: from the fixed gains it was arithmetic): the voice through its own
     # chain from the cut's pieces and the bed through its own chain (trim, fades), each by ebur128, BEFORE the render: a loud bed costs no render
     if bed_used:
@@ -1922,10 +1952,12 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
             **({"pace_gate": {k: v for k, v in gate.items() if not k.startswith("_")}} if gap is not None and gate else {}),
             **({"spoken_notes": [{"kind": n["kind"], "at": spoken_notes.at(n["start"]), "cut": n["cut"], "text": n["text"][:300]}
                                  for n in spoken]} if spoken else {}),
+            **({"transcript": str(speaker_text)} if speaker_text else {}),
             **({"diarization": diar_note} if diar_note else {}),
             **({"setup_labels": [{"at": round(a, 1), "text": t} for a, _, _, t in setup]} if setup else {}), "heard_s": round(heard, 1), "total_s": round(time.time() - t0, 1), "peak_ffmpeg_gb": round(PEAK_MEM[0] / 1e9, 2), "peak_mem_gb": round(PEAK_TREE[0] / 1e9, 2), "mem_limit_gb": round(MEM_LIMIT / 1e9, 1), "cleaned_gb": round(CLEANED[0] / 1e9, 2), "gates": gates,
             "music": "on" if bed_used else ("off" if music == "off" else "off: no music bed in this install"),
             **({"kept_whole": kept_whole} if kept_whole else {}),
+            "upload_text_enabled": bool(upload),
             **({"upload_words": str(words_txt)} if words_txt else {}), **({"hook": hook_note + (f"; its music fitted: {hook_cut}" if hook_cut else "")} if hook_note else {}),
             **({"short": str(short[0]), "short_s": round(short[1], 1)} if short else {}),
             **({"more_shorts": more} if more else {}),
@@ -2096,13 +2128,13 @@ def v2(kv):
     vs = get("vfx")[0]
     vfx = vs != "off"
     corner = get("fx-corner")[0] != "off"                      # auto = on: the station exists for his film idea (1 Dec)
-    upload = get("upload-text")[0] != "off"                    # auto = on: the words file is free; the agent writes the text
+    upload = get("upload-text", tuple(f"parts-{index}" for index in range(1, 8)))[0] != "off"                    # auto = on: the words file is free; the agent writes the text
     hs = get("hook")[0]                                        # a cold open from the clip's own densest seconds; auto: only on a
     hook = "auto" if hs == "auto" else hs == "on"              # take of HOOK_AUTO_MIN_S or more (run() decides, it knows the length)
     sv = str(kv.get("shorts", "auto")).lower().replace(" ", "")  # one 9:16 short, its best 25-60 s; on:count:N; on:range:A-B;
     shorts = "auto" if sv == "auto" else short_count(sv)       # auto: one, only from a take of SHORTS_AUTO_MIN_S or more
     import thumbs
-    thumbnail = get("thumbnail", thumbs.STYLES)[0] != "off"    # auto = on: five local thumbnails, no key (Anorak 15:26)
+    thumbnail = get("thumbnail", tuple(thumbs.STYLES) + ("1", "2", "3", "4", "5"))[0] != "off"    # auto = on: five local thumbnails, no key (Anorak 15:26)
     us, ud = get("upload", ("unlisted", "public"))             # auto = OFF (Anorak 15:15): only a press of the station for this job
     send = (ud or "unlisted") if us == "on" else None          # uploads; unlisted unless public was chosen. The job itself never
                                                                # uploads: it tells the agent, who does it in the person's browser
@@ -2143,10 +2175,7 @@ def parse_job(text):
         captions, pacing, music, sfx, vfx, bed, corner, notes, auto, upload, hook, shorts, send, thumbnail = v2(kv)
         gap, fillers_on = paced(kv)
         prompt_on = kv.get("prompt", "on").lower().replace(" ", "") != "off"        # Prompt inside the video: on unless off (5 Dec)
-        diar = kv.get("diarization", "auto").lower().replace(" ", "")                # Diarization: auto = on (6 Dec); off skips it
-        if diar not in ("auto", "on", "off"):
-            raise ValueError(f"diarization: {diar!r} (auto, off, on)")
-        return clip, job, out_dir, {"diar": diar != "off", "prompt": prompt_on,"gap": gap, "fillers_on": fillers_on, "captions": captions, "pacing": pacing, "music": music, "sfx": sfx, "vfx": vfx, "bed": bed,
+        return clip, job, out_dir, {"cloud_speakers": kv.get("speaker-labels") == "elevenlabs", "prompt": prompt_on,"gap": gap, "fillers_on": fillers_on, "captions": captions, "pacing": pacing, "music": music, "sfx": sfx, "vfx": vfx, "bed": bed,
                                     "corner": corner, "notes": notes, "auto": auto, "upload": upload, "hook": hook, "shorts": shorts, "send": send, "thumbnail": thumbnail}
     dials = {}
     for k, ok in DIALS.items():
@@ -2209,7 +2238,8 @@ if __name__ == "__main__":
                 chose.append(f"auto: camera defaults ({why})")
         res = run(clip, d["captions"], d["pacing"], d["music"], job, out_dir, sfx=d.get("sfx", True), vfx=d.get("vfx", True),
                   bed=d.get("bed"), corner=d.get("corner", False), upload=d.get("upload", False), hook=d.get("hook", False), shorts=d.get("shorts", False), thumbnail=d.get("thumbnail", False),
-                  gap=d.get("gap"), fillers_on=d.get("fillers_on"), prompt=d.get("prompt", False), diar=d.get("diar", False))
+                  gap=d.get("gap"), fillers_on=d.get("fillers_on"), prompt=d.get("prompt", False),
+                  cloud_speakers=d.get("cloud_speakers", False))
         if d.get("notes"):
             res["notes"] = d["notes"]
         if chose:

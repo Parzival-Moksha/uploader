@@ -1,7 +1,7 @@
 // A runtime move the owner booked while the agent was working (his words, 9 Dec 20:46, Conrad's Settings > Runtime menu
 // would not roll down mid-turn: "leave some kind of message that at the next compaction or the next tool call or whenever it
-// makes sense, the agent will continue in a new runtime"). The move happens at the agent's next pause: a turn over, nothing
-// queued, no open decision (isIdle). Pure parts here, tested in agent-engine-booked-move.test.ts; index.js books, cancels and runs it.
+// makes sense, the agent will continue in a new runtime"). The move happens at the agent's next pause: a turn over, no
+// open decision. An owner booking takes the queue with it. Pure parts here, tested in agent-engine-booked-move.test.ts; index.js books, cancels and runs it.
 
 /** The booking as the roster keeps it (survives an engine restart), or null for anything that is not one. The Pi key is only ever a NAME here. */
 export function cleanBooking(b) {
@@ -27,7 +27,7 @@ export function cleanBooking(b) {
 /** True when the agent is at a pause and has a booking: the move runs now. */
 export function bookingDue(agent) {
   return Boolean(agent && agent.bookedMove && !agent.switchingNow && !agent.movingOff && !agent.movingNow &&
-    typeof agent.isIdle === 'function' && agent.isIdle());
+    typeof agent.isIdle === 'function' && agent.isIdle({ takeOver: agent.bookedMove.asker === 'person' }));
 }
 
 /** The thread lines. */

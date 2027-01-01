@@ -12,6 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useInputManager } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import { openMindcraft } from '@/components/village/MindcraftView'
+import { openBooks } from '@/components/books/open-books'
 import { openCharacter } from '@/components/village/character-store'
 import { INTRO_EMBLEM_SIZE, menuEmblemUrl } from '@/components/forge/splash/intro-overlay'
 import { useGameMenu } from '@/lib/game-menu/menu-store'
@@ -407,6 +408,7 @@ export function GameMenuScreen({ closing, initialView = 'tiles' }: { closing: bo
     // Continue from mouse-look gives the mouse back to the camera once the menu is gone.
     menu.closeMenu({ relock: id === 'continue' && menu.openedFromMouseLook })
     if (id === 'mindcraft') openMindcraft()
+    if (id === 'books') openBooks()
     // The player menu: Character, Skills (K) and Keys (CharacterMenu.tsx).
     if (id === 'character') openCharacter()
     if (id === 'config') window.dispatchEvent(new CustomEvent(OPEN_CONFIG_EVENT))
