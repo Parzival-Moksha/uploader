@@ -1,7 +1,8 @@
 'use client'
 
 import { createContext, useContext, useRef, useState } from 'react'
-import type { ListedModel } from '@/lib/collab/online-world-upload'
+import type { SettingsState } from '@/lib/collab/online-settings-state'
+import type { ChosenCopy, ListedModel } from '@/lib/collab/online-world-upload'
 import type { OnlineSpeak, OnlineVoice } from '@/lib/collab/collab-online-types'
 
 export type Visibility = 'private' | 'unlisted' | 'public'
@@ -30,6 +31,14 @@ export interface OnlineWorld extends WorldOptions {
   canSendModels?: boolean
   /** When it was made (ms), to tell two with the same name apart. */
   madeAt?: number
+  /** The number of the import that made it; undefined when the server does not say. */
+  tryId?: string | null
+  /** Which state of its settings this is. */
+  settingsRev?: number
+  /** See SettingsState: never shown, `code` is. */
+  doorCode?: string | null
+  /** When something was last saved in it. */
+  updatedAt?: number
   code?: string | null
   revisions?: readonly { rev: number; at: number; bytes: number }[]
 }
@@ -62,12 +71,13 @@ export type OnlineAction =
   | { type: 'join'; invite: string; password?: string }
   | { type: 'enter'; id: string; password?: string }
   | { type: 'create'; options: WorldOptions; password?: string }
-  | { type: 'settings'; id: string; options: WorldOptions; password?: string | null }
+  /** from: the state the form was opened on, whatever the list says since. */
+  | { type: 'settings'; id: string; options: WorldOptions; password?: string | null; from?: SettingsState }
   | { type: 'list-revisions' | 'rotate-code'; id: string }
   | { type: 'restore-revision'; id: string; rev: number }
   | { type: 'delete-world'; id: string; expectedName?: string; expectedNeedsSuffix?: boolean }
   /** models: the files of this PC that may go, as the owner ticked them just now. Nothing else is sent, on neither. */
-  | { type: 'import'; localId: string; visibility?: 'private'; options?: WorldOptions; password?: string; models?: readonly string[]; /** After an import without an answer: the world that is its copy, or 'new'. */ copy?: string }
+  | { type: 'import'; localId: string; visibility?: 'private'; options?: WorldOptions; password?: string; models?: readonly string[]; /** After an import without an answer: the world that is its copy, as it stood when it was chosen, or 'new'. */ copy?: 'new' | ChosenCopy }
   /** missing: the placements that stand there without their model, when the list was of those only. */
   | { type: 'send-models'; id: string; models: readonly string[]; missing?: readonly string[] }
   | { type: 'add-mission'; title: string; notes: string }
@@ -116,6 +126,10 @@ export interface OnlineUI {
   room: { worldId: string; name: string; code?: string; inviteLink?: string; visitorLink?: string } | null
   /** Resolve true on success. Report failure in notice. */
   run: (action: OnlineAction) => Promise<boolean>
+  /** The worlds are looked at again: shows what the server holds now. */
+  lookAgain?: () => Promise<void>
+  /** The last look failed: the notice says so, and a button offers to look again. */
+  unsure?: boolean
   /** A local world's own models, or those of the local world an online one came from. Null when it cannot be read. */
   listModels?: (of: { localId: string } | { worldId: string }) => Promise<ListedModel[] | null>
 }
@@ -154,9 +168,10 @@ export function useOnlineAction(ui: OnlineUI) {
   return {
     send,
     listModels: ui.listModels,
+    lookAgain: ui.unsure ? ui.lookAgain : undefined,
     busy: !!ui.busy || pending,
     message: ui.busy || (pending ? 'Working…' : ui.notice || (failed ? 'Couldn’t finish that. Please try again.' : '')),
   }
 }
 
-export type OnlineControls = Omit<ReturnType<typeof useOnlineAction>, 'listModels'> & Pick<OnlineUI, 'listModels'>
+export type OnlineControls = Omit<ReturnType<typeof useOnlineAction>, 'listModels' | 'lookAgain'> & Pick<OnlineUI, 'listModels' | 'lookAgain'>

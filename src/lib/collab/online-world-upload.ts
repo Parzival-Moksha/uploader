@@ -313,8 +313,9 @@ const SENT = 'oasis-online-world-sent'
 /**
  * `models`: the last ticks, where the list starts. Null (from an older page): none.
  * `unfinished`: Put online has not reached its end with this copy; the print of what was sent (`printOf`).
+ * `by`: the page that is at it (`THIS_PAGE`), the last one the owner sent on with it.
  */
-export interface LocalSource { from: string; models: string[] | null; unfinished?: string }
+export interface LocalSource { from: string; models: string[] | null; unfinished?: string; by?: string }
 /** Per file: its fingerprint, the placements it stands at online, and those that are no longer there. */
 export type Sent = Record<string, { sha: string; on: string[]; gone: string[] }>
 
@@ -352,7 +353,7 @@ export function onlineWorldIdsForLocal(localId: string): string[] {
   }
   return ids.reverse()
 }
-/** The newest copy of `localId` that Put online did not finish. The next press goes on with it. */
+/** The newest copy of `localId` that Put online did not finish, in any tab. */
 export function unfinishedCopyOf(localId: string): { id: string; print: string } | null {
   for (const id of onlineWorldIdsForLocal(localId)) {
     const print = localSourceOf(id)?.unfinished
@@ -361,31 +362,130 @@ export function unfinishedCopyOf(localId: string): { id: string; print: string }
   return null
 }
 const UNANSWERED = 'oasis-online-world-unanswered'
-/** An import that went out and got no answer: whether the server made the copy is not known. `before`: the worlds that were there. */
-export interface UnansweredImport { name: string; print: string; before: string[] }
-/** The same for a browser that keeps nothing: then only until the page is closed. */
+/**
+ * An import that went out and got no answer: whether the server made the copy is not known. `before`: the worlds that were there.
+ * `tryId`: the number it carried; only when the server knows such numbers. `sentAt`: a numbered one is still on its way.
+ */
+export interface UnansweredImport { name: string; print: string; before: string[]; tryId?: string; sentAt?: number }
+/** 22 characters, 128 random bits, like a world id. */
+export function newTryId(): string {
+  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+}
+/** What this page sent itself. It goes before the shared note, which another tab may have written since. */
 const unansweredHere = new Map<string, UnansweredImport>()
-export function unansweredImportOf(localId: string): UnansweredImport | null {
+function sharedNote(localId: string): UnansweredImport | null {
   const all = kept<UnansweredImport>(UNANSWERED)
-  const one = (Object.hasOwn(all, localId) ? all[localId] : null) ?? unansweredHere.get(localId)
+  const one = Object.hasOwn(all, localId) ? all[localId] : null
   return one && typeof one.name === 'string' && typeof one.print === 'string' && Array.isArray(one.before) ? one : null
 }
-/** Written down before the import goes out, so a closed page does not forget it. Null: the outcome is known. */
+const sameTry = (a: UnansweredImport, b: UnansweredImport) => a.tryId || b.tryId ? a.tryId === b.tryId : a.print === b.print && a.before.join() === b.before.join()
+export function unansweredImportOf(localId: string): UnansweredImport | null {
+  return unansweredHere.get(localId) ?? sharedNote(localId)
+}
+/** Written down before the import goes out, so a closed page does not forget it. */
 export function rememberUnansweredImport(localId: string, asked: UnansweredImport | null): void {
   if (asked) unansweredHere.set(localId, asked)
   else unansweredHere.delete(localId)
   keep(UNANSWERED, localId, asked, 20)
 }
+/** The outcome of this try is known. The note of another try, from another tab, stays. */
+export function settleImport(localId: string, asked: UnansweredImport): void {
+  const here = unansweredHere.get(localId)
+  if (here && sameTry(here, asked)) unansweredHere.delete(localId)
+  const shared = sharedNote(localId)
+  if (shared && sameTry(shared, asked)) keep(UNANSWERED, localId, null, 20)
+}
+/** This try ended without an answer. `own`: false when the number was another page's, so the copy may be that page's too. */
+export function leftUnanswered(localId: string, asked: UnansweredImport, own: boolean): void {
+  const { sentAt: _, ...note } = asked
+  if (own) unansweredHere.set(localId, note)
+  else unansweredHere.delete(localId)
+  const shared = sharedNote(localId)
+  if (!shared || sameTry(shared, asked)) keep(UNANSWERED, localId, note, 20)
+}
+/** Longer than the server and its door give an import. */
+const ON_ITS_WAY_MS = 3 * 60_000
+/** Another tab sent it a moment ago and it may still arrive: its number is not used here. */
+export function anotherTabsTry(localId: string, asked: UnansweredImport, now = Date.now()): boolean {
+  return asked.sentAt !== undefined && now - asked.sentAt < ON_ITS_WAY_MS && !sentHere(localId, asked)
+}
+interface Listed { id: string; tryId?: string | null; visibility?: string; createdAt?: number; madeAt?: number; updatedAt?: number }
+/** Something was saved in it since it was made, or it is open. An import leaves it private and as it was made. */
+const touchedSince = (w: Listed): boolean => w.visibility !== 'private' || w.updatedAt !== (w.createdAt ?? w.madeAt)
+/** As the import left it: nobody changed it, and no tab has taken its answer. */
+export const asItWasMade = (w: Listed): boolean => !touchedSince(w) && !localSourceOf(w.id)
+
+/** This page load. A reload is another page. */
+export const THIS_PAGE = newTryId()
 /**
- * The worlds that may be the copy of that import: here now, not before, and no known copy. The server gives a copy
- * nothing to recognise it by, and another tab can have made a world meanwhile. So these are only for the owner to choose from.
+ * The copy this page began and has not finished. `known`: when it was last saved, as the last answer to a request of this
+ * page said. Never from a list: that may hold somebody else's saving, and after a lost answer nobody can tell them apart.
  */
-export function possibleCopies<W extends { id: string }>(localId: string, mine: readonly W[]): W[] {
-  const asked = unansweredImportOf(localId)
-  return asked ? mine.filter(w => !asked.before.includes(w.id) && !localSourceOf(w.id)) : []
+export interface BegunHere { id: string; print: string; known: number }
+const begunHere = new Map<string, BegunHere>()
+export const begunHereOf = (localId: string): BegunHere | null => begunHere.get(localId) ?? null
+export function rememberBegunHere(localId: string, begun: BegunHere | null): void {
+  if (begun) begunHere.set(localId, begun)
+  else begunHere.delete(localId)
+}
+/** This page sent it. Any other note is from another tab, or from before this page was loaded. */
+export function sentHere(localId: string, asked: UnansweredImport): boolean {
+  const here = unansweredHere.get(localId)
+  return here !== undefined && sameTry(here, asked)
+}
+const copyBy = <W extends Listed>(asked: UnansweredImport, mine: readonly W[]) => asked.tryId ? mine.find(w => w.tryId === asked.tryId) ?? null : null
+/** Put online reached its end with this copy, in any tab. Nobody goes on with it, asked or unasked. */
+function finished(worldId: string): boolean {
+  const source = localSourceOf(worldId)
+  return source !== null && source.unfinished === undefined
+}
+/** The owner sent another tab on with this copy, and it is not finished. */
+export function takenOver(worldId: string): boolean {
+  const source = localSourceOf(worldId)
+  return source !== null && source.by !== THIS_PAGE
+}
+/** Another tab finished the copy of that try. */
+export function finishedElsewhere(asked: UnansweredImport, mine: readonly Listed[]): boolean {
+  return finished(copyBy(asked, mine)?.id ?? '')
+}
+/**
+ * What came of this one import: its copy by the number; without a number, or on an older server that does not say them,
+ * the worlds that may be it (here now, not before, no known copy, and not the copy of another try: another tab can have
+ * made a world meanwhile).
+ */
+export function copiesAfter<W extends Listed>(asked: UnansweredImport, mine: readonly W[]): { copy: W | null; maybe: W[] } {
+  return {
+    copy: copyBy(asked, mine),
+    maybe: mine.filter(w => !asked.before.includes(w.id) && !localSourceOf(w.id) && (w.tryId === undefined || (w.tryId === null && !asked.tryId))),
+  }
+}
+/** A world as it stood when its owner chose it. The choice counts for that state only, not for the world whatever becomes of it. */
+export interface ChosenCopy { id: string; visibility: string; updatedAt?: number; settingsRev?: number }
+export const asChosen = ({ id, visibility, updatedAt, settingsRev }: ChosenCopy): ChosenCopy => ({ id, visibility, updatedAt, settingsRev })
+export const stillAsChosen = (chosen: ChosenCopy, now: ChosenCopy): boolean => chosen.id === now.id && chosen.visibility === now.visibility &&
+  chosen.updatedAt === now.updatedAt && chosen.settingsRev === now.settingsRev
+
+/**
+ * What the next press does with the copies that are there. One rule: unasked, a page goes on only with a copy it made
+ * itself, that no other tab took over and nobody changed since (`goOn`). Every other copy that is not finished may be
+ * another tab's, with settings of its own, or may have been opened and used since: the owner says so first (`ask`).
+ * Neither: a new copy. Every state is a row in online-import-states.test.ts.
+ * `asked` is handed in, and read once by the caller: the shared note can be another tab's a moment later.
+ */
+export function copiesToGoOnWith<W extends Listed>(localId: string, asked: UnansweredImport | null, mine: readonly W[]): { goOn: W | null; ask: W[] } {
+  const begun = begunHere.get(localId)
+  const own = begun && !finished(begun.id) ? mine.find(w => w.id === begun.id) : undefined
+  if (own) return takenOver(own.id) || own.updatedAt !== begun!.known ? { goOn: null, ask: [own] } : { goOn: own, ask: [] }
+  const open = asked && !finishedElsewhere(asked, mine) ? asked : null
+  const after = open ? copiesAfter(open, mine) : { copy: null, maybe: [] }
+  const found = after.copy ? [after.copy] : after.maybe
+  if (open && sentHere(localId, open)) return after.copy && asItWasMade(after.copy) ? { goOn: after.copy, ask: [] } : { goOn: null, ask: found }
+  const unfinished = mine.filter(w => { const s = localSourceOf(w.id); return s?.from === localId && s.unfinished !== undefined })
+  return { goOn: null, ask: [...unfinished, ...found.filter(w => !unfinished.includes(w))] }
 }
 /** This copy is done, by Put online or by its owner in the settings. Another press may make another copy. */
 export function finishedCopy(worldId: string): void {
+  for (const [local, begun] of begunHere) if (begun.id === worldId) begunHere.delete(local)
   const source = localSourceOf(worldId)
   if (source?.unfinished !== undefined) keep<LocalSource>(SOURCES, worldId, { from: source.from, models: source.models }, 100)
 }
@@ -406,6 +506,7 @@ export function printOf(snapshot: unknown): string {
  */
 export function rememberLocalSource(worldId: string, source: LocalSource | null): boolean {
   const saved = keep(SOURCES, worldId, source, 100)
+  if (!source) for (const [local, begun] of begunHere) if (begun.id === worldId) begunHere.delete(local)
   const sent = sentOf(worldId)
   rememberSent(worldId, source && Object.fromEntries(Object.entries(sent).filter(([path]) => source.models?.includes(path))))
   return saved

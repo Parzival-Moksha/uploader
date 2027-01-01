@@ -55,7 +55,13 @@ export function ScopeSwitch({ worlds = false, online, choose, ui, controls, canP
 }
 
 export function OnlineNotice({ controls }: { controls: OnlineControls }) {
-  return <div role="status" aria-live="polite" className="online-notice">{controls.message}</div>
+  const { lookAgain } = controls
+  return (
+    <>
+      <div role="status" aria-live="polite" className="online-notice">{controls.message}</div>
+      {lookAgain && !controls.busy && <KitButton onClick={() => void lookAgain()}>Look again</KitButton>}
+    </>
+  )
 }
 
 export function OfflineNotice({ missions = false }: { missions?: boolean }) {

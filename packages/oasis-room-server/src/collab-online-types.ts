@@ -1,6 +1,6 @@
 /**
  * Online Oasis v1 (21 Dec): the shapes the collab server's Online Worlds and Online Missions answer with, and the text
- * rule both sides use. Pure (no imports), so the page can take it too. Contract: C:/oasis-scratch/debugger/online-v1-contract.md.
+ * rule both sides use. Pure (no imports), so the page can take it too.
  *
  * ownerHash never appears here: every object says `mine` instead (Hacker's H1).
  */
@@ -66,6 +66,10 @@ export interface OnlineWorldMeta {
   bytes: number
   /** Owner only: password entry is locked for 15 min (someone is guessing). No addresses, ever. */
   guessingLocked: boolean
+  /** Owner only: goes up with every saving of the settings. A saving names the one it is based on (`base`). */
+  settingsRev?: number
+  /** In the owner's own list: the page's number of the import that made it, null without one. An older server does not say. */
+  tryId?: string | null
 }
 
 /** A row of the public list. */

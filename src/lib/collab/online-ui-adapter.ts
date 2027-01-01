@@ -46,9 +46,10 @@ import {
   type OnlineTravelRequest,
 } from './online-travel'
 import { noteLeftHome } from './left-home'
+import { settingsChanged, type SettingsState } from './online-settings-state'
 import { endCollabRoom, onCollabMissionsChanged } from './collab-presence'
 import {
-  finishedCopy, listModels, localSourceOf, possibleCopies, printOf, rememberUnansweredImport, unansweredImportOf, unfinishedCopyOf, forgetSent, modelsToSend, rememberLocalSource, rememberSent, sendResultLine, sendWorldModels, staysHereLine, type ListedModel,
+  anotherTabsTry, asItWasMade, begunHereOf, copiesAfter, copiesToGoOnWith, finishedCopy, finishedElsewhere, leftUnanswered, listModels, localSourceOf, newTryId, printOf, rememberBegunHere, rememberUnansweredImport, sentHere, settleImport, takenOver, THIS_PAGE, unansweredImportOf, type UnansweredImport, unfinishedCopyOf, type ChosenCopy, stillAsChosen, forgetSent, modelsToSend, rememberLocalSource, rememberSent, sendResultLine, sendWorldModels, staysHereLine, type ListedModel,
 } from './online-world-upload'
 import {
   cleanOnlineText,
@@ -89,6 +90,13 @@ export interface AdapterOnlineWorld extends AdapterWorldOptions {
   canSendModels?: boolean
   /** When it was made (ms). */
   madeAt?: number
+  /** The number of the import that made it; undefined when the server does not say. */
+  tryId?: string | null
+  /** Which state of its settings this is. */
+  settingsRev?: number
+  doorCode?: string | null
+  /** When something was last saved in it. */
+  updatedAt?: number
   code?: string | null
   revisions?: readonly OnlineWorldRevision[]
 }
@@ -116,11 +124,11 @@ export type AdapterOnlineAction =
   | { type: 'join'; invite: string; password?: string }
   | { type: 'enter'; id: string; password?: string }
   | { type: 'create'; options: AdapterWorldOptions; password?: string }
-  | { type: 'settings'; id: string; options: AdapterWorldOptions; password?: string | null }
+  | { type: 'settings'; id: string; options: AdapterWorldOptions; password?: string | null; from?: SettingsState }
   | { type: 'list-revisions' | 'rotate-code'; id: string }
   | { type: 'restore-revision'; id: string; rev: number }
   | { type: 'delete-world'; id: string; expectedName?: string; expectedNeedsSuffix?: boolean }
-  | { type: 'import'; localId: string; visibility?: 'private'; options?: AdapterWorldOptions; password?: string; models?: readonly string[]; /** After an import without an answer: the world that is its copy, or 'new' when none is. */ copy?: string }
+  | { type: 'import'; localId: string; visibility?: 'private'; options?: AdapterWorldOptions; password?: string; models?: readonly string[]; /** After an import without an answer: the world that is its copy, as it stood when it was chosen, or 'new' when none is. */ copy?: 'new' | ChosenCopy }
   | { type: 'send-models'; id: string; models: readonly string[]; missing?: readonly string[] }
   | { type: 'add-mission'; title: string; notes: string }
   | { type: 'claim'; id: string }
@@ -160,6 +168,8 @@ export interface AdapterOnlineUI {
   canRunMissionAgent?: boolean
   room: { worldId: string; name: string; code?: string; inviteLink?: string; visitorLink?: string } | null
   run: (action: AdapterOnlineAction) => Promise<boolean>
+  lookAgain?: () => Promise<void>
+  unsure?: boolean
   listModels?: (of: { localId: string } | { worldId: string }) => Promise<ListedModel[] | null>
 }
 
@@ -304,6 +314,19 @@ export interface OnlineUIControllerDeps {
   onChange: () => void
 }
 
+/**
+ * The world the player stands in, by the later of its two cards: the room's, or the one in the owner's list. The room's line
+ * can be down without a word, so neither always wins, and the fields of one state never stand beside the number, the code or
+ * the link of another (Hacker and Sol, 1 Jan 2027). A server from before the numbers says only when.
+ */
+function laterCard(room: OnlineWorldMeta | null, mine: readonly OnlineWorldMeta[]): OnlineWorldMeta | null {
+  const listed = room?.mine ? mine.find(w => w.id === room.id) : undefined
+  if (!room || !listed) return room
+  const numbered = listed.settingsRev !== undefined || room.settingsRev !== undefined
+  const later = numbered ? (listed.settingsRev ?? -1) > (room.settingsRev ?? -1) : listed.updatedAt > room.updatedAt
+  return later ? listed : room
+}
+
 function mergeWorlds(
   mine: readonly OnlineWorldMeta[],
   pub: readonly OnlineWorldPublicCard[],
@@ -329,6 +352,10 @@ function mergeWorlds(
       revisions: revisionsByWorld.get(w.id),
       canSendModels: localSourceOf(w.id) !== null,
       madeAt: w.createdAt,
+      tryId: w.tryId,
+      updatedAt: w.updatedAt,
+      settingsRev: w.settingsRev,
+      doorCode: w.code,
     })
   }
   for (const w of pub) {
@@ -363,6 +390,8 @@ function mergeWorlds(
         hasPassword: liveWorld.hasPassword,
         guessingLocked: liveWorld.guessingLocked,
         code: liveWorld.visibility === 'private' ? null : liveWorld.code,
+        settingsRev: liveWorld.settingsRev,
+        doorCode: liveWorld.code,
         revisions: revisionsByWorld.get(liveWorld.id) ?? existing?.revisions,
       })
     } else if (liveWorld.visibility === 'public') {
@@ -432,14 +461,10 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
   let visitorLinks = false
   /** It has a voice rule apart from text chat (said there too). */
   let voiceRule = false
-  /** Copies Put online has not finished, by local world: for a browser that cannot keep the note. */
-  const unfinished = new Map<string, { id: string; print: string }>()
-  function done(worldId: string) {
-    finishedCopy(worldId)
-    for (const [local, copy] of unfinished) if (copy.id === worldId) unfinished.delete(local)
-  }
   /** Never decided here: a world with the same name may be somebody's other world. Nothing is sent to it before the owner says so. */
   const askWhichCopy = 'The server did not answer, so it is not sure that your world is online. Something new is there: say below which one is the copy, or that none is.'
+  const askChanged = 'That copy changed since you chose it, so nothing was done with it. Say below once more which one is the copy, or that none is.'
+  const askGoOn = 'An earlier try is not finished, or another tab is still at it: say below which one is the copy, or that none is.'
   // In-memory only (Hacker note 2 / Goat note 1): if an older Oasis or restored backup drops onlineMissionXp,
   // reloading the page asks once and heals automatically; the local book replies 'duplicate' otherwise.
   const bookedByOrigin = new Map<string, Set<string>>()
@@ -586,10 +611,53 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     if (isStale?.()) return
     // Refresh Mine by creation time (newest created first; server still returns updated_at DESC).
     myWorlds = sortMineByCreatedAt(mine)
+    unsure = false
     publicWorlds = pub.worlds
     missions = miss.missions
     listed = true
     scheduleXpBooking(missions)
+  }
+
+  /** Goes up with every press and every look: a list that was asked for before is older than what stands here. */
+  let asOf = 0
+  /** How each world was last shown; in a room that can be newer than the list. */
+  let shownWorlds = new Map<string, AdapterOnlineWorld>()
+  /** What a saving is based on. A server from before the rule does not say one and is told none. */
+  const basedOn = (id: string, rev = Math.max(shownWorlds.get(id)?.settingsRev ?? -1, myWorlds.find(w => w.id === id)?.settingsRev ?? -1)) => rev >= 0 ? { base: rev } : {}
+  /**
+   * A server from before the numbers takes every saving, whatever it is based on. So the page looks first and does not send
+   * one that was made from another state (`from`, or what was shown last) than what stands. True: changed since.
+   */
+  async function changedUnnumbered(id: string, from: SettingsState | undefined = shownWorlds.get(id)): Promise<boolean> {
+    if (!from || from.settingsRev !== undefined) return false
+    const mine = await deps.api.listMyWorlds()
+    myWorlds = sortMineByCreatedAt(mine)
+    const now = mergeWorlds(mine, [], revisionsByWorld, null).find(w => w.id === id)
+    return now !== undefined && settingsChanged(from, now)
+  }
+  const changedSinceLine = 'Not saved: this world was changed in another window since. What you see now is how it stands. Change it again if you still want to.'
+  const savedSince = (err: unknown) => err instanceof OnlineApiError && err.code === 'changed'
+  let lookLater = false
+  /** A look is on its way. A press takes its place, and then reads the list itself at its end. */
+  let looking = false
+  /** The last reading of the owner's list failed: what stands here may be older than what the server holds. */
+  let unsure = false
+  const notChecked = 'Could not check your online worlds just now: what stands here may be old.'
+  /**
+   * The page is looked at again. Another browser may have saved since, so the owner's list is read anew: nobody reads
+   * "Private" here about a world the server holds open. During a press it waits for the end of it.
+   */
+  async function lookAgain(): Promise<void> {
+    if (!connected || !listed) return
+    if (busy) { lookLater = true; return }
+    const at = ++asOf
+    looking = true
+    const mine = await deps.api.listMyWorlds().catch(() => null)
+    if (at !== asOf) return
+    looking = false
+    if (mine) myWorlds = sortMineByCreatedAt(mine)
+    unsure = !mine
+    emit()
   }
 
   async function refreshMissionsOnly(): Promise<void> {
@@ -736,6 +804,12 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
 
   async function run(action: AdapterOnlineAction): Promise<boolean> {
     const pendingAgentGoing = activeTravel?.entered && !activeTravel.arrived ? going : undefined
+    const press = ++asOf
+    if (looking) { looking = false; lookLater = true }
+    /** What the server last answered about the world this press saved. */
+    let saved: Pick<OnlineWorldMeta, 'id' | 'visibility'> | undefined
+    /** The server did not take a saving, because somebody saved since. */
+    let refused = false
     notice = undefined
     asks = undefined
     if (!pendingAgentGoing) going = undefined
@@ -772,6 +846,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
           creator = false
           fresh = undefined
           listed = false
+          lookLater = unsure = false
           myWorlds = []
           publicWorlds = []
           missions = []
@@ -783,7 +858,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
         case 'enter': {
           const went = await goIn({ world: action.id, ...(action.password ? { password: action.password } : {}) }, nameOf(action.id))
           // Open to others already: only the answer to that had been lost, so nothing was left to do.
-          if (went && myWorlds.some(w => w.id === action.id && w.visibility !== 'private')) done(action.id)
+          if (went && myWorlds.some(w => w.id === action.id && w.visibility !== 'private')) finishedCopy(action.id)
           return went
         }
         case 'join': {
@@ -838,46 +913,90 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
           // 1. Always create strictly private first so the world is never reachable before its rules and password land.
           // A try that stopped half way goes on with the copy it made. Without the server's own list nothing new is made.
           const print = printOf(prepareImportSnapshot(loaded.state))
-          const begun = unfinishedCopyOf(action.localId) ?? unfinished.get(action.localId)
-          const asked = unansweredImportOf(action.localId)
-          if (begun || asked || !listed) myWorlds = [...await deps.api.listMyWorlds()]
-          let again = begun && myWorlds.find(w => w.id === begun.id)
-          if (!again && asked) {
-            const maybe = possibleCopies(action.localId, myWorlds)
-            again = maybe.find(w => w.id === action.copy)
-            if (!again && maybe.length && action.copy !== 'new') { notice = askWhichCopy; return false }
+          let asked = unansweredImportOf(action.localId)
+          if (begunHereOf(action.localId) || unfinishedCopyOf(action.localId) || asked || !listed) myWorlds = [...await deps.api.listMyWorlds()]
+          // Another tab went on with it and is done: this press is a second copy on purpose.
+          if (asked && finishedElsewhere(asked, myWorlds)) { settleImport(action.localId, asked); asked = null }
+          let again: OnlineWorldMeta | undefined
+          if (action.copy === 'new') {
+            // None of these: a try of its own, with a number of its own.
+            rememberBegunHere(action.localId, null)
+            asked = null
+          } else {
+            const { goOn, ask } = copiesToGoOnWith(action.localId, asked, myWorlds)
+            const chosen = action.copy
+            again = (chosen ? [...goOn ? [goOn] : [], ...ask].find(w => w.id === chosen.id) : goOn) ?? undefined
+            if (!again && chosen && !ask.length) {
+              notice = 'That copy was finished or deleted meanwhile, so nothing was changed. Press again to make a new one.'
+              return false
+            }
+            if (again && chosen && !stillAsChosen(chosen, again)) { notice = askChanged; return false }
+            if (!again && ask.length) { notice = asked && sentHere(action.localId, asked) ? askWhichCopy : askGoOn; return false }
           }
-          const sentPrint = again ? (begun && begun.id === again.id ? begun.print : asked?.print) ?? print : print
-          const changedSince = sentPrint !== print
-          let world: OnlineWorldMeta
-          if (again) world = again
-          else {
-            rememberUnansweredImport(action.localId, { name: targetName, print, before: myWorlds.map(w => w.id) })
+          const begunPrint = again && (localSourceOf(again.id)?.unfinished ?? (begunHereOf(action.localId)?.id === again.id ? begunHereOf(action.localId)?.print : undefined))
+          let copy = again
+          // This action looks for and clears away only what it sent itself: the shared note may be another tab's by then.
+          let sent: UnansweredImport | null = null
+          while (!copy) {
+            // The same try sends the same number, so the server makes one world of it however often it arrives.
+            const numbered = (await deps.api.ensureSession()).importTries === true
+            const resent = numbered && asked?.tryId && !anotherTabsTry(action.localId, asked) ? asked : null
+            // A number from another page may stand for a copy that page made: then it is not this page's to go on with.
+            const own: boolean = !resent || sentHere(action.localId, resent)
+            const tryId = resent?.tryId ?? (numbered ? newTryId() : undefined)
+            sent = { ...(resent ?? { name: targetName, print, before: myWorlds.map(w => w.id) }), ...(tryId ? { tryId, sentAt: Date.now() } : {}) }
+            rememberUnansweredImport(action.localId, sent)
             try {
-              world = await deps.api.importLocalWorld({ name: targetName, icon: loaded.meta?.icon, snapshot: loaded.state })
+              const { again: madeBefore, ...made } = await deps.api.importLocalWorld({ name: targetName, icon: loaded.meta?.icon, snapshot: loaded.state, ...(tryId ? { tryId } : {}) })
               // "Made" without saying which world: as good as no answer.
-              if (typeof world?.id !== 'string' || !world.id.trim()) throw new OnlineApiError(0, 'malformed', 'The server did not say which world it made.')
+              if (typeof made.id !== 'string' || !made.id.trim()) throw new OnlineApiError(0, 'malformed', 'The server did not say which world it made.')
+              copy = made
+              if (madeBefore) again = made
+              if (madeBefore && !(own && asItWasMade(made))) {
+                leftUnanswered(action.localId, sent, own)
+                myWorlds = [made, ...myWorlds.filter(w => w.id !== made.id)]
+                notice = askWhichCopy
+                return false
+              }
             } catch (err) {
+              // That try made a copy and its owner deleted it since. This press is a new try.
+              if (resent && err instanceof OnlineApiError && err.status === 410) { asked = null; continue }
               // No answer does not mean no copy: the note stays, and the next press looks before anybody makes a second one.
               const noAnswer = !(err instanceof OnlineApiError) || err.status === 0 || err.status >= 500 || err.code === 'malformed'
-              if (!noAnswer) { rememberUnansweredImport(action.localId, null); throw err }
+              // A no to the second sending says nothing about the first.
+              if (!noAnswer && !resent) { settleImport(action.localId, sent); throw err }
+              leftUnanswered(action.localId, sent, own)
+              if (!noAnswer) throw err
               const mine = await deps.api.listMyWorlds().catch(() => null)
               if (mine) myWorlds = [...mine]
-              if (!possibleCopies(action.localId, myWorlds).length) throw err
+              const found = copiesAfter(sent, myWorlds)
+              copy = again = found.copy && own && asItWasMade(found.copy) ? found.copy : undefined
+              if (copy) break
+              if (!found.copy && !found.maybe.length) throw err
               notice = askWhichCopy
               return false
             }
           }
-          rememberUnansweredImport(action.localId, null)
+          const sentPrint = again ? begunPrint ?? (sent ?? asked)?.print ?? print : print
+          const changedSince = sentPrint !== print
+          let world: OnlineWorldMeta = copy
+          // Going on with a begun copy settles no other try.
+          const answered = sent ?? (asked && (asked.tryId && world.tryId ? asked.tryId === world.tryId : begunPrint === undefined) ? asked : null)
+          if (answered) settleImport(action.localId, answered)
           const note = { id: world.id, print: sentPrint }
-          unfinished.set(action.localId, note)
+          /** Only from an answer to this page's own request, or from what the owner chose. A saving whose answer got lost makes the next press ask. */
+          const know = (w: OnlineWorldMeta) => { saved = w; rememberBegunHere(action.localId, { ...note, known: w.updatedAt }) }
+          know(world)
           // Seed the new online world's local preview cache immediately from the source local world's capture (if any).
           seedOnlineWorldPreview(getViewerUserIdClient(), action.localId, world.id)
           myWorlds = [world, ...myWorlds.filter(w => w.id !== world.id)]
           fresh = world.id
           const chosen = [...action.models ?? []]
           const own = modelsToSend(loaded.state).length > 0
-          const noted = rememberLocalSource(world.id, { from: action.localId, models: chosen, unfinished: note.print }) || !own
+          const written = rememberLocalSource(world.id, { from: action.localId, models: chosen, unfinished: note.print, by: THIS_PAGE })
+          const noted = written || !own
+          /** The owner sent another tab on with this copy while this one was at it: the last press counts. */
+          const nowAnotherTabs = () => written && takenOver(world.id)
 
           // 2. Apply permissions, text chat, voice, PvP, and password WHILE STILL PRIVATE. Never set visibility here.
           const currentVoice = world.voice ?? legacyVoiceRule(world.speak ?? 'everyone', world.visitorVoice === true)
@@ -897,13 +1016,21 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
           // Only when an earlier try got as far as opening it and the answer was lost: closed again while its rules change.
           if (world.visibility !== 'private' && (world.visibility !== targetVisibility || Object.keys(privatePatch).length > 0)) privatePatch.visibility = 'private'
 
+          // Going on with a copy always saves once, also when nothing is different: a request of an earlier press that is
+          // still on its way is based on the state before, and the server refuses it from here on. The same name again closes
+          // no door and needs no signature.
+          if (again && world.settingsRev !== undefined && !Object.keys(privatePatch).length) privatePatch.name = targetName
+          const stopped = (name: string) => `"${name}" was changed in another window since, so this press stopped and left it as it is. Look at it, then choose again.`
+
           if (Object.keys(privatePatch).length > 0) {
             busy = 'Saving Online World settings…'
             emit()
             try {
-              world = await deps.api.updateWorldSettings(world.id, privatePatch)
+              world = await deps.api.updateWorldSettings(world.id, { ...privatePatch, ...basedOn(world.id, world.settingsRev) })
+              know(world)
               myWorlds = [world, ...myWorlds.filter(w => w.id !== world.id)]
             } catch (err) {
+              if (savedSince(err)) { refused = true; notice = stopped(world.name); return false }
               const why = err instanceof OnlineApiError ? err.userMessage : 'Could not save its settings.'
               notice = world.visibility === 'private'
                 ? `Created "${world.name}" as Private, but could not apply its settings (${why}) It stayed private — open Settings to finish.`
@@ -941,15 +1068,22 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
             return false
           }
 
+          if (nowAnotherTabs()) {
+            notice = `Another tab went on with "${world.name}", so this one left it as it is.`
+            return false
+          }
+
           // 4. Open visibility LAST, only after rules, password, and selected models are in place.
           if (targetVisibility !== world.visibility) {
             const visLabel = targetVisibility === 'public' ? 'Public' : 'With link'
             busy = targetVisibility === 'public' ? 'Opening world to Public…' : 'Opening world with link…'
             emit()
             try {
-              world = await deps.api.updateWorldSettings(world.id, { visibility: targetVisibility })
+              world = await deps.api.updateWorldSettings(world.id, { visibility: targetVisibility, ...basedOn(world.id, world.settingsRev) })
+              know(world)
               myWorlds = [world, ...myWorlds.filter(w => w.id !== world.id)]
             } catch (err) {
+              if (savedSince(err)) { refused = true; notice = stopped(world.name); return false }
               const why = err instanceof OnlineApiError ? err.userMessage : 'Could not change its visibility.'
               // Re-read authoritative settings before claiming whether it stayed private or actually opened.
               let confirmed: OnlineWorldMeta | null = null
@@ -963,7 +1097,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
                 confirmed = null
               }
               if (confirmed) {
-                world = confirmed
+                world = saved = confirmed
                 myWorlds = [world, ...myWorlds.filter(w => w.id !== world.id)]
                 if (confirmed.visibility === targetVisibility) {
                   notice = `The reply was lost, so we checked the server: "${world.name}" is now ${visLabel}. Press Enter to go there.`
@@ -994,7 +1128,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
             : world.visibility === 'public'
               ? `Put "${world.name}" online (Public).`
               : `Put "${world.name}" online (With link).`
-          done(world.id)
+          finishedCopy(world.id)
           const old = changedSince ? 'It is the copy from your first try: what you changed here since then is not in it.' : ''
           return await goInNew(world, [head, old, models, later, staysHereLine(loaded.state)].filter(Boolean).join(' '))
         }
@@ -1021,7 +1155,15 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
         case 'settings': {
           busy = 'Saving Online World settings…'
           emit()
-          const world = await deps.api.updateWorldSettings(action.id, {
+          lookLater = true
+          if (await changedUnnumbered(action.id, action.from)) {
+            saved = myWorlds.find(w => w.id === action.id)
+            refused = true
+            notice = changedSinceLine
+            return false
+          }
+          saved = myWorlds.find(w => w.id === action.id)
+          const world = saved = await deps.api.updateWorldSettings(action.id, {
             name: action.options.name,
             visibility: action.options.visibility,
             anyoneCanEdit: action.options.anyoneCanEdit,
@@ -1030,6 +1172,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
             ...(!action.options.voice && typeof action.options.visitorVoice === 'boolean' ? { visitorVoice: action.options.visitorVoice } : {}),
             ...(action.options.speak ? { speak: action.options.speak } : {}),
             ...(action.password !== undefined ? { password: action.password } : {}),
+            ...basedOn(action.id, action.from?.settingsRev),
           })
           myWorlds = myWorlds.map(w => (w.id === world.id ? world : w))
           // A server that does not know a rule answers yes and leaves it out: say so, never "saved".
@@ -1038,14 +1181,15 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
             notice = 'The server did not take the rule for who can talk. The rest is saved. Reopen Settings to see what counts.'
             return false
           }
-          done(action.id) // finished by hand
+          finishedCopy(action.id) // finished by hand
           notice = 'World settings saved.'
           return true
         }
         case 'rotate-code': {
           busy = 'Rotating room code…'
           emit()
-          const world = await deps.api.updateWorldSettings(action.id, { rotateCode: true })
+          lookLater = true
+          const world = await deps.api.updateWorldSettings(action.id, { rotateCode: true, ...basedOn(action.id) })
           myWorlds = myWorlds.map(w => (w.id === world.id ? world : w))
           notice = 'New room code created. The old code no longer works.'
           return true
@@ -1090,6 +1234,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
             return false
           }
           myWorlds = freshMine
+          unsure = false
           publicWorlds = freshPub.worlds
           listed = true
           const target = myWorlds.find(w => w.id === action.id)
@@ -1136,6 +1281,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
                 const afterPub = await deps.api.listPublicWorlds(0).catch(() => null)
                 if (generation !== asked) return false
                 myWorlds = afterMine
+                unsure = false
                 if (afterPub) publicWorlds = afterPub.worlds
                 listed = true
                 if (!myWorlds.some(w => w.id === action.id)) {
@@ -1243,10 +1389,27 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
         }
       }
     } catch (err) {
+      if (savedSince(err)) {
+        refused = true
+        notice = changedSinceLine
+        return false
+      }
       return safeFailure(err, 'Could not complete that Online Oasis action.')
     } finally {
       if (pendingAgentGoing && activeTravel?.entered && !activeTravel.arrived) {
         going = pendingAgentGoing
+      }
+      // The last thing a saving press does: what the server holds now, whoever saved last.
+      if ((saved || lookLater) && connected && press === asOf) {
+        lookLater = false
+        const mine = await deps.api.listMyWorlds().catch(() => null)
+        unsure = !mine
+        if (mine) {
+          myWorlds = sortMineByCreatedAt(mine)
+          const now = mine.find(w => w.id === saved?.id)?.visibility
+          const as = now === 'public' ? 'Public' : now === 'private' ? 'Private' : 'With link'
+          if (now && (refused || now !== saved?.visibility)) notice = [notice, refused ? `It is ${as} now.` : `Changed in another window since then: it is ${as} now.`].filter(Boolean).join(' ')
+        }
       }
       busy = undefined
       emit()
@@ -1264,8 +1427,9 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     onlineWorldIn?: boolean
   }): AdapterOnlineUI {
     let room: AdapterOnlineUI['room'] = null
-    if (sessionState.role === 'online' && sessionState.onlineWorld) {
-      const w = sessionState.onlineWorld
+    const standsIn = sessionState.role === 'online' ? laterCard(sessionState.onlineWorld, myWorlds) : null
+    if (standsIn) {
+      const w = standsIn
       const canShare = sessionState.onlineIsHost && w.mine
       const visitorLink = canShare && visitorLinks ? collabVisitorLink(w, sessionState.room) : null
       room = {
@@ -1288,7 +1452,8 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     const last = deps.lastVisited?.() ?? null
     const goes = listed ? destination() : null
     const to = goes ? nameOf(goes.id) : listed ? null : deps.lastVisitedName?.()
-    const worlds = mergeWorlds(myWorlds, publicWorlds, revisionsByWorld, inRoom ? sessionState.onlineWorld : null)
+    const worlds = mergeWorlds(myWorlds, publicWorlds, revisionsByWorld, standsIn)
+    shownWorlds = new Map(worlds.map(w => [w.id, w]))
     return {
       generation,
       connected,
@@ -1298,8 +1463,11 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
       setMissionsVisible: deps.setMissionsFence,
       busy,
       // Back in the local world the reason of a failed trip stays on the list until the next action, behind what was made before it.
-      notice: tripped ? [notice, sessionState.message].filter(Boolean).join(' ') || undefined
-        : notice || (sessionState.role === 'online' ? sessionState.message || undefined : undefined),
+      notice: [
+        ...(tripped ? [notice, sessionState.message] : [notice || (sessionState.role === 'online' ? sessionState.message : undefined)]),
+        connected && unsure ? notChecked : undefined,
+      ].filter(Boolean).join(' ') || undefined,
+      ...(connected && unsure ? { unsure: true } : {}),
       ...(onTheWay ? { going: (busy && going) ? going : (sessionState.onlineWorld?.name || going || 'the online world') } : {}),
       ...(fresh ? { fresh } : {}),
       ...(to ? { to } : {}),
@@ -1309,6 +1477,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
       ...(deps.runOnlineMission ? { canRunMissionAgent: true } : {}),
       room,
       run,
+      lookAgain,
       listModels: modelsOf,
     }
   }
@@ -1400,6 +1569,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
       } finally {
         clearIfCurrent(false)
         finishTravel()
+        if (lookLater) { lookLater = false; void lookAgain() }
       }
     }
 
@@ -1555,6 +1725,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
       return { ok: false, outcome: abort.signal.aborted ? abortedOutcome() : 'failed' }
     } finally {
       finishTravel()
+      if (lookLater) { lookLater = false; void lookAgain() }
     }
   }
 
@@ -1564,7 +1735,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     abortActiveTravel(activeTravel, false)
   }
 
-  return { run, travel, cancelTravel, snapshot, refreshMissionsOnly }
+  return { run, travel, cancelTravel, snapshot, refreshMissionsOnly, lookAgain }
 }
 
 const TRAVEL_ARRIVAL_TIMEOUT_MS = 25_000
@@ -1628,6 +1799,14 @@ export function waitForCollabOnlineArrival(
 }
 
 /** React hook producing the `OnlineUI` value for `<OnlineUIProvider value={...}>` on local Oasis pages. */
+/** The window or the tab comes back to its owner. */
+export function whenLookedAt(look: () => void): () => void {
+  const shown = () => { if (document.visibilityState === 'visible') look() }
+  window.addEventListener('focus', look)
+  document.addEventListener('visibilitychange', shown)
+  return () => { window.removeEventListener('focus', look); document.removeEventListener('visibilitychange', shown) }
+}
+
 export function useOnlineUIAdapter(localDisplayName: () => string): AdapterOnlineUI {
   const [, setTick] = useState(0)
   const role = useCollabSession(s => s.role)
@@ -1711,6 +1890,7 @@ export function useOnlineUIAdapter(localDisplayName: () => string): AdapterOnlin
   )
 
   useEffect(() => onCollabMissionsChanged(() => { void controller.refreshMissionsOnly() }), [controller])
+  useEffect(() => whenLookedAt(() => { void controller.lookAgain() }), [controller])
 
   useEffect(() => {
     if (isCollabSite()) return

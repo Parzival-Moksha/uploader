@@ -362,14 +362,19 @@ function WorldScopes({ ui, choices, online, choose, putOnlineInHeader = false, c
   }, [online, active])
   // The list loads by itself, once each time it comes on screen, also after it failed while the sign-in stood.
   // Signed in is not "online"; the button above goes there.
+  // It is read again each time it is opened: another browser may have saved since.
   const asked = useRef(false)
+  const looked = useRef(false)
   const opening = active && (!ui.room || (Boolean(ui.going) && !onlineWorldIn))
   const showsList = active ? !opening && !restoring : online
   useEffect(() => {
-    if (!showsList) asked.current = false
+    if (!showsList) asked.current = looked.current = false
     else if (!asked.current && (!ui.connected || ui.listed === false) && !controls.busy) {
-      asked.current = true
+      asked.current = looked.current = true
       void controls.send({ type: 'go-online' })
+    } else if (!looked.current && ui.connected && ui.listed !== false) {
+      looked.current = true
+      void ui.lookAgain?.()
     }
   })
   const canPutOnline = !active && !viewingOtherWorld && (!ui.connected || ui.creator) && choices.some(w => w.id === here)

@@ -189,7 +189,8 @@ const CLIENT_BURST = 60
 /** The room server takes one switches change every 250 ms; the page sends the last state at most this often. */
 const SWITCHES_EVERY_MS = 300
 const TOKEN = /^[A-Za-z0-9_-]{22}$/
-function sanitizeOnlineWorldMeta(raw: unknown): OnlineWorldMeta | null {
+/** The world's card as the room sends it. What is left out here is unknown to the page: a field goes in with its server. */
+export function sanitizeOnlineWorldMeta(raw: unknown): OnlineWorldMeta | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const r = raw as Record<string, unknown>
   if (typeof r.id !== 'string' || !r.id) return null
@@ -212,6 +213,7 @@ function sanitizeOnlineWorldMeta(raw: unknown): OnlineWorldMeta | null {
     updatedAt: typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : 0,
     bytes: typeof r.bytes === 'number' && Number.isFinite(r.bytes) ? Math.max(0, Math.floor(r.bytes)) : 0,
     guessingLocked: r.guessingLocked === true,
+    ...(Number.isSafeInteger(r.settingsRev) ? { settingsRev: r.settingsRev as number } : {}),
   }
 }
 

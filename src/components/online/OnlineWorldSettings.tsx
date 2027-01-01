@@ -13,6 +13,7 @@ import {
   worldCommand,
   type DeleteConfirmationSpec,
 } from './online-forms'
+import { settingsChanged } from '@/lib/collab/online-settings-state'
 import { ModelChoice, useModelChoice } from './ModelChoice'
 import { useCollabSession } from '@/lib/collab/collab-session'
 import { withoutModel } from '@/lib/collab/online-world-upload'
@@ -220,10 +221,7 @@ export function OnlineWorldSettings({ world, worlds = [], controls, close, focus
   const [hint, setHint] = useState(passwordHint(''))
   const [original] = useState(world)
   if (world && !world.owned) return null
-  if (world && original && (original.name !== world.name || original.visibility !== world.visibility ||
-    original.hasPassword !== world.hasPassword || original.pvpEnabled !== world.pvpEnabled ||
-    original.anyoneCanEdit !== world.anyoneCanEdit || original.speak !== world.speak ||
-    original.voice !== world.voice || !!original.visitorVoice !== !!world.visitorVoice)) {
+  if (world && original && settingsChanged(original, world)) {
     return (
       <KitCard role="status" className="space-y-2">
         <p>These settings changed while the panel was open. Reopen Settings to see the latest values.</p>
@@ -247,7 +245,7 @@ export function OnlineWorldSettings({ world, worlds = [], controls, close, focus
         }
         const field = event.currentTarget.querySelector<HTMLInputElement>('input[type=password]')
         if (field && roomPassword(field.value) === null) { mark(true); field.focus(); return }
-        const action = worldCommand(options, world, field?.value ?? '', remove)
+        const action = worldCommand(options, original, field?.value ?? '', remove)
         // A failed save must not make the next click create an unprotected world.
         // Keep the secret in this input only. Closing the drawer unmounts it.
         if (action && await controls.send(action)) {

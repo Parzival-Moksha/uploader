@@ -19,6 +19,8 @@ export interface OnlineWorldImportInput {
   name: string
   icon?: string
   snapshot: Record<string, unknown>
+  /** The number of this try (22 characters), for a server that knows them. */
+  tryId?: string
 }
 
 export interface OnlineWorldSettingsPatch {
@@ -32,6 +34,8 @@ export interface OnlineWorldSettingsPatch {
   visitorVoice?: boolean
   password?: string | null
   rotateCode?: true
+  /** The `settingsRev` this saving is based on. The server refuses it when somebody saved since. */
+  base?: number
 }
 
 /** Where this PC keeps the models no other Oasis has: conjured ones, and models an agent's script made. */
@@ -61,5 +65,7 @@ export interface OnlineSessionInfo {
   visitorLink?: boolean
   /** The room server has a voice rule of its own, apart from text chat. An older one has one rule for both. */
   voiceRule?: boolean
+  /** The room server knows an import by its number (`tryId`) and never makes a second world of it. */
+  importTries?: boolean
   origin: string
 }

@@ -131,6 +131,15 @@ const MIGRATIONS: readonly string[] = [
      WHEN visitor_voice = 1 THEN 'everyone'
      ELSE 'installed'
    END;`,
+  // A table of its own and no column: the number of a deleted copy has to stay known.
+  `CREATE TABLE import_tries (
+     owner TEXT NOT NULL,
+     try_id TEXT NOT NULL,
+     world TEXT NOT NULL,
+     at INTEGER NOT NULL,
+     PRIMARY KEY (owner, try_id)
+   );
+   ALTER TABLE worlds ADD COLUMN settings_rev INTEGER NOT NULL DEFAULT 0;`,
 ]
 export const SCHEMA_VERSION = MIGRATIONS.length
 const BACKUPS_KEPT = 3
@@ -143,6 +152,8 @@ export const STORE_LIMITS = {
   revisionsKept: 5,
   revisionEveryMs: 10 * 60_000,
   guessLockMs: 15 * 60_000,
+  /** Numbers of imports whose world is deleted, per owner. The ones of worlds that stand are always kept. */
+  deadTriesKept: 200,
 } as const
 
 export type StoreFull = 'owner-worlds' | 'server' | 'storage' | 'missions'
@@ -166,12 +177,14 @@ export interface WorldRow {
   lockedUntil: number
   /** Goes up with every change of visibility, code or password: whoever was let in under an older one asks again. */
   accessRev: number
+  /** Goes up with every saving of the settings, also one that changes nothing. A saving says which one it is based on. */
+  settingsRev: number
   speak: OnlineSpeak
   voice: OnlineVoice
   visitorVoice: boolean
 }
 
-const WORLD_COLUMNS = 'id, owner, name, icon, visibility, any_edit, pvp, password, code, bytes, created_at, updated_at, locked_until, access_rev, speak, voice, visitor_voice'
+const WORLD_COLUMNS = 'id, owner, name, icon, visibility, any_edit, pvp, password, code, bytes, created_at, updated_at, locked_until, access_rev, settings_rev, speak, voice, visitor_voice'
 
 function toWorld(r: Record<string, unknown> | undefined): WorldRow | null {
   if (!r) return null
@@ -185,7 +198,7 @@ function toWorld(r: Record<string, unknown> | undefined): WorldRow | null {
     visibility: String(r.visibility) as OnlineVisibility, anyoneCanEdit: Number(r.any_edit) === 1, pvp: Number(r.pvp) === 1,
     password: typeof r.password === 'string' ? r.password : null, code: String(r.code), bytes: Number(r.bytes),
     createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), lockedUntil: Number(r.locked_until),
-    accessRev: Number(r.access_rev), speak, voice: rawVoice, visitorVoice,
+    accessRev: Number(r.access_rev), settingsRev: Number(r.settings_rev), speak, voice: rawVoice, visitorVoice,
   }
 }
 
@@ -199,6 +212,23 @@ export function newOnlineCode(): string {
   return out
 }
 
+const openness = (v: OnlineVisibility) => ['private', 'unlisted', 'public'].indexOf(v)
+
+/** This saving takes an open world back to Private. */
+const takesBack = (w: Pick<WorldRow, 'visibility'>, patch: WorldSettingsPatch) => patch.visibility === 'private' && w.visibility !== 'private'
+
+/**
+ * The rule for a page from before savings said what they are based on (Anorakdev, orders 1964 and 1965): it can always take
+ * a world back, to Private or by deleting it; everything else about who gets in it cannot change until it is updated. So it
+ * makes no world more visible and sets, replaces or removes no password: held up on the way, that would let in again whoever
+ * its owner just shut out (Sol). A password that comes along with a switch to Private is left out, see `updateSettings`.
+ * A new code and a step from Public to With link let nobody in and stay. What people may do once they are in (anyoneCanEdit,
+ * pvp, speak, voice, visitorVoice) is not asked here.
+ */
+export function oldPageMayNot(w: Pick<WorldRow, 'visibility'>, patch: WorldSettingsPatch): boolean {
+  return !takesBack(w, patch) && (openness(patch.visibility ?? w.visibility) > openness(w.visibility) || patch.password !== undefined)
+}
+
 /** What a page may see of a world. The code, size and guessing lock are the owner's alone; ownerHash never. */
 export function worldMeta(w: WorldRow, o: { mine: boolean; live: number; now?: number }): OnlineWorldMeta {
   const now = o.now ?? Date.now()
@@ -207,6 +237,7 @@ export function worldMeta(w: WorldRow, o: { mine: boolean; live: number; now?: n
     hasPassword: Boolean(w.password), mine: o.mine, code: o.mine ? w.code : null, live: o.live,
     createdAt: w.createdAt, updatedAt: w.updatedAt, bytes: o.mine ? w.bytes : 0,
     guessingLocked: o.mine ? w.lockedUntil > now : false,
+    ...(o.mine ? { settingsRev: w.settingsRev } : {}),
   }
 }
 
@@ -225,6 +256,8 @@ export interface NewWorld {
   password: string | null
   /** Cleaned and measured JSON of the world. */
   snapshot: string
+  /** The page's number for this try of an import: the same owner and number never make a second world. */
+  tryId?: string
 }
 
 export interface WorldSettingsPatch {
@@ -335,7 +368,7 @@ export class CollabStore {
       mine: p(`SELECT ${WORLD_COLUMNS} FROM worlds WHERE owner = ? ORDER BY updated_at DESC`),
       publicPage: p(`SELECT ${WORLD_COLUMNS} FROM worlds WHERE visibility = 'public' ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`),
       snapshot: p('SELECT snapshot FROM worlds WHERE id = ?'),
-      settings: p(`UPDATE worlds SET name = ?, icon = ?, visibility = ?, any_edit = ?, pvp = ?, password = ?, code = ?, speak = ?, voice = ?, visitor_voice = ?, access_rev = ?, updated_at = ? WHERE id = ?`),
+      settings: p(`UPDATE worlds SET name = ?, icon = ?, visibility = ?, any_edit = ?, pvp = ?, password = ?, code = ?, speak = ?, voice = ?, visitor_voice = ?, access_rev = ?, updated_at = ?, settings_rev = settings_rev + 1 WHERE id = ?`),
       save: p('UPDATE worlds SET snapshot = ?, bytes = ?, updated_at = ? WHERE id = ?'),
       lock: p('UPDATE worlds SET locked_until = ? WHERE id = ?'),
       deleteWorld: p('DELETE FROM worlds WHERE id = ?'),
@@ -346,6 +379,11 @@ export class CollabStore {
       lastRevision: p('SELECT rev, at FROM revisions WHERE world = ? ORDER BY rev DESC LIMIT 1'),
       addRevision: p('INSERT INTO revisions (world, rev, at, bytes, snapshot) VALUES (?, ?, ?, ?, ?)'),
       trimRevisions: p('DELETE FROM revisions WHERE world = ? AND rev <= ?'),
+      tryOf: p('SELECT world FROM import_tries WHERE owner = ? AND try_id = ?'),
+      triesOf: p('SELECT t.world, t.try_id FROM import_tries t JOIN worlds w ON w.id = t.world WHERE t.owner = ?'),
+      addTry: p('INSERT INTO import_tries (owner, try_id, world, at) VALUES (?, ?, ?, ?)'),
+      trimTries: p(`DELETE FROM import_tries WHERE rowid IN (
+                      SELECT rowid FROM import_tries WHERE owner = ? AND world NOT IN (SELECT id FROM worlds) ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET ?)`),
     }
   }
 
@@ -410,8 +448,23 @@ export class CollabStore {
       const id = newOnlineId()
       const now = this.now()
       this.q.insert.run(id, w.owner, w.name, w.icon, w.visibility, w.anyoneCanEdit ? 1 : 0, w.pvp ? 1 : 0, w.password, this.freeCode(), w.snapshot, Buffer.byteLength(w.snapshot), now, now)
+      if (w.tryId) {
+        this.q.addTry.run(w.owner, w.tryId, id, now)
+        this.q.trimTries.run(w.owner, STORE_LIMITS.deadTriesKept)
+      }
       return toWorld(this.q.byId.get(id))!
     })
+  }
+
+  /** The world this try made, null when it made none. The world itself may be deleted since. */
+  worldIdOfTry(owner: string, tryId: string): string | null {
+    const r = this.q.tryOf.get(owner, tryId)
+    return typeof r?.world === 'string' ? r.world : null
+  }
+
+  /** World id -> the number of the try that made it, for the worlds of this owner that stand. */
+  triesOf(owner: string): Map<string, string> {
+    return new Map(this.q.triesOf.all(owner).map(r => [String(r.world), String(r.try_id)]))
   }
 
   world(id: unknown): WorldRow | null {
@@ -440,11 +493,21 @@ export class CollabStore {
   }
 
   /** Owner checks are the caller's. A new password (or none) and rotateCode change the code too. */
-  updateSettings(id: string, patch: WorldSettingsPatch): WorldRow | null {
+  /**
+   * `base`: the `settingsRev` this saving is based on. 'changed': somebody saved since, and nothing is written.
+   * Null, from a page before the rule: 'old page' when it may not (`oldPageMayNot`), and nothing is written. Taking the world
+   * back it always may; a password that comes along is not taken, or the next Public would open to an older one.
+   */
+  updateSettings(id: string, patch: WorldSettingsPatch): WorldRow | null
+  updateSettings(id: string, patch: WorldSettingsPatch, base: number | null): WorldRow | null | 'changed' | 'old page'
+  updateSettings(id: string, patch: WorldSettingsPatch, base?: number | null): WorldRow | null | 'changed' | 'old page' {
     this.assertRoom()
     return this.tx(() => {
       const w = toWorld(this.q.byId.get(id))
       if (!w) return null
+      if (base === null && oldPageMayNot(w, patch)) return 'old page'
+      if (base === null && takesBack(w, patch)) patch = { ...patch, password: undefined }
+      if (typeof base === 'number' && base !== w.settingsRev) return 'changed'
       const code = patch.rotateCode || patch.password !== undefined ? this.freeCode() : w.code
       const visibility = patch.visibility ?? w.visibility
       const accessRev = w.accessRev + (code !== w.code || visibility !== w.visibility ? 1 : 0)

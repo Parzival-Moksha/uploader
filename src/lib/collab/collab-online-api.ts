@@ -95,6 +95,8 @@ function defaultDeps(): OnlineApiDeps {
 
 function safeErrorMessage(status: number, error?: string, what?: string): string {
   if (status === 401 || error === 'session') return 'Your online session expired. Try again.'
+  if (error === 'changed') return 'This world was changed in another window since, so nothing was saved.'
+  if (error === 'old page') return 'This Oasis is too old to change who gets in: it can only make a world Private or delete it. Update it, then try again.'
   if (error === 'not a creator') return 'This install is not enabled to create Online Worlds yet. You can still join any room.'
   if (status === 403) return 'That action is not allowed for this world.'
   if (status === 409 && error === 'full') {
@@ -102,6 +104,7 @@ function safeErrorMessage(status: number, error?: string, what?: string): string
     if (what === 'missions') return 'The Online Missions board is full right now.'
     return 'The Online Oasis server is full right now.'
   }
+  if (status === 410) return 'That online copy was deleted.'
   if (status === 413 || error === 'too big') return 'That world is too large for Online Worlds (1.5 MB limit).'
   if (status === 429 || error === 'slow down') return 'Too many requests — wait a moment and try again.'
   if (status === 503 || error === 'busy') return 'The Online Oasis server is busy. Try again in a few seconds.'
@@ -125,7 +128,8 @@ export interface OnlineApiClient {
   listMyWorlds(): Promise<OnlineWorldMeta[]>
   listPublicWorlds(page?: number): Promise<{ worlds: OnlineWorldPublicCard[]; next: number | null }>
   createWorld(input: OnlineWorldCreateInput): Promise<OnlineWorldMeta>
-  importLocalWorld(input: OnlineWorldImportInput): Promise<OnlineWorldMeta>
+  /** `again`: an earlier send of the same `tryId` made this world; nothing new was made. */
+  importLocalWorld(input: OnlineWorldImportInput): Promise<OnlineWorldMeta & { again?: true }>
   updateWorldSettings(id: string, patch: OnlineWorldSettingsPatch): Promise<OnlineWorldMeta>
   deleteWorld(id: string): Promise<void>
   listRevisions(id: string): Promise<OnlineWorldRevision[]>
@@ -258,7 +262,7 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
     } catch {
       throw new OnlineApiError(0, 'network', 'Could not finish connecting to Online Oasis.')
     }
-    const sessJson = await sessRes.json().catch(() => null) as { session?: string; exp?: number; creator?: boolean; visitorLink?: boolean; voiceRule?: boolean; error?: string } | null
+    const sessJson = await sessRes.json().catch(() => null) as { session?: string; exp?: number; creator?: boolean; visitorLink?: boolean; voiceRule?: boolean; importTries?: boolean; error?: string } | null
     if (!sessRes.ok || !sessJson?.session || typeof sessJson.exp !== 'number') {
       throw new OnlineApiError(sessRes.status, sessJson?.error || 'denied', safeErrorMessage(sessRes.status, sessJson?.error))
     }
@@ -269,6 +273,7 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
       creator: sessJson.creator === true,
       ...(sessJson.visitorLink === true ? { visitorLink: true } : {}),
       ...(sessJson.voiceRule === true ? { voiceRule: true } : {}),
+      ...(sessJson.importTries === true ? { importTries: true } : {}),
       origin,
     }
     cached = info
@@ -375,12 +380,13 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
       if (!clean) {
         throw new OnlineApiError(413, 'too big', 'That world is too large or contains unsupported data for Online Worlds (1.5 MB limit).')
       }
-      const res = await request<{ world: OnlineWorldMeta }>('POST', '/worlds/import', {
+      const res = await request<{ world: OnlineWorldMeta; again?: boolean }>('POST', '/worlds/import', {
         name: input.name.slice(0, ONLINE_LIMITS.name),
         ...(input.icon ? { icon: input.icon.slice(0, ONLINE_LIMITS.icon) } : {}),
         snapshot: clean,
+        ...(input.tryId ? { tryId: input.tryId } : {}),
       })
-      return res.world
+      return res.again === true ? { ...res.world, again: true } : res.world
     },
     async updateWorldSettings(id, patch) {
       // Hacker MUST: fresh assertion required on password change, visibility change, or code rotation.

@@ -5,7 +5,7 @@ import { KitButton, KitCard, KitChip, KitTextField, useKitStyle } from '@/compon
 import { WorldThumbnail } from '@/components/forge/WorldCard'
 import type { WorldMeta } from '@/lib/forge/world-persistence'
 import type { OnlineSpeak, OnlineVoice } from '@/lib/collab/collab-online-types'
-import { onlineWorldIdsForLocal, possibleCopies, unfinishedCopyOf } from '@/lib/collab/online-world-upload'
+import { asChosen, type ChosenCopy, copiesToGoOnWith, onlineWorldIdsForLocal, stillAsChosen, unansweredImportOf } from '@/lib/collab/online-world-upload'
 import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { VIEWER_IDENTITY_EVENT } from '@/lib/viewer-identity-bootstrap'
 import { ModelChoice, useModelChoice } from './ModelChoice'
@@ -89,12 +89,12 @@ export function ImportLocalWorldMenu({
     const byId = new Map(worlds.filter(w => w.owned).map(w => [w.id, w]))
     return ids.map(id => byId.get(id)).filter((w): w is OnlineWorld => Boolean(w))
   }, [valid, selected, worlds])
-  const begunId = valid ? unfinishedCopyOf(selected)?.id : undefined
-  const begun = existingCopies.find(w => w.id === begunId) ?? null
-  // An import that got no answer: what is new online since may be its copy. Only the owner can say.
-  const maybe = valid && !begun ? possibleCopies(selected, worlds.filter(w => w.owned)) : []
-  const [said, say] = useState('')
-  const copy = said === 'new' || maybe.some(w => w.id === said) ? said : ''
+  // Its own copy this page goes on with by itself. One of another tab, or that was changed since, only when the owner says so.
+  const { goOn: begun, ask: maybe } = valid ? copiesToGoOnWith(selected, unansweredImportOf(selected), worlds.filter(w => w.owned)) : { goOn: null, ask: [] as OnlineWorld[] }
+  const [said, say] = useState<'' | 'new' | ChosenCopy>('')
+  const chosenCopy = said && said !== 'new' ? maybe.find(w => w.id === said.id) : undefined
+  // Another browser saved since: the choice was about another state. It is sent all the same, and the press says so and does nothing.
+  const moved = said && said !== 'new' && chosenCopy && !stillAsChosen(said, chosenCopy) ? chosenCopy : undefined
   const existingOnline = begun || maybe.length ? null : existingCopies[0] ?? null
 
   function handleSelectLocal(nextId: string) {
@@ -141,7 +141,7 @@ export function ImportLocalWorldMenu({
             options,
             ...(normalizedPassword ? { password: normalizedPassword } : {}),
             models: chosen,
-            ...(maybe.length && copy ? { copy } : {}),
+            ...(said && (said !== 'new' || maybe.length) ? { copy: said } : {}),
           })
           if (ok) {
             if (field) field.value = ''
@@ -175,18 +175,23 @@ export function ImportLocalWorldMenu({
             <KitCard className="space-y-2" data-online-which-copy="">
               <div className="kit-label !mb-0.5">Which one is the copy?</div>
               <p className="online-description">
-                The server did not answer the last try. {maybe.length === 1 ? 'This world is' : 'These worlds are'} new online since then. Only the one you choose is changed.
+                An earlier try is not finished, or another tab is still at it. {maybe.length === 1 ? 'This world may be its copy' : 'One of these worlds may be its copy'}: it holds the world as it was then. Only the one you choose is changed.
               </p>
               <div className="flex flex-wrap gap-2" role="group" aria-label="Which one is the copy?">
                 {maybe.map(w => (
-                  <KitChip key={w.id} type="button" pressed={copy === w.id} disabled={controls.busy || activeClone} data-online-copy-choice={w.id} onClick={() => say(w.id)}>
+                  <KitChip key={w.id} type="button" pressed={chosenCopy === w && !moved} disabled={controls.busy || activeClone} data-online-copy-choice={w.id} onClick={() => say(asChosen(w))}>
                     “{cleanText(w.name, 64)}”{w.madeAt ? `, made ${new Date(w.madeAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}
                   </KitChip>
                 ))}
-                <KitChip type="button" pressed={copy === 'new'} disabled={controls.busy || activeClone} data-online-copy-choice="new" onClick={() => say('new')}>
+                <KitChip type="button" pressed={said === 'new'} disabled={controls.busy || activeClone} data-online-copy-choice="new" onClick={() => say('new')}>
                   {maybe.length === 1 ? 'Not this one' : 'None of these'}: make a new copy
                 </KitChip>
               </div>
+              {moved && (
+                <p role="status" className="online-description" data-online-copy-moved="">
+                  “{cleanText(moved.name, 64)}” was changed in another window after you chose it: it is {moved.visibility === 'public' ? 'Public' : moved.visibility === 'private' ? 'Private' : 'With link'} now. Choose again.
+                </p>
+              )}
             </KitCard>
           )}
 

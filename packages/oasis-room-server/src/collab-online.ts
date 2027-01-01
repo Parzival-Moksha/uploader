@@ -119,7 +119,11 @@ const ok = (body: Json): Reply => ({ status: 200, body })
 const BAD = (field?: string): Reply => ({ status: 400, body: field ? { error: 'bad request', field } : { error: 'bad request' } })
 const SESSION: Reply = { status: 401, body: { error: 'session' } }
 const DENIED: Reply = { status: 403, body: { error: 'denied' } }
+const CHANGED: Reply = { status: 409, body: { error: 'changed' } }
+const OLD_PAGE: Reply = { status: 403, body: { error: 'old page' } }
 const NOT_CREATOR: Reply = { status: 403, body: { error: 'not a creator' } }
+/** This try made a world and its owner deleted it since. Not made again unasked. */
+const COPY_DELETED: Reply = { status: 410, body: { error: 'copy deleted' } }
 const TOO_BIG: Reply = { status: 413, body: { error: 'too big' } }
 const NOT_FOUND: Reply = { status: 404, body: { error: 'not found' } }
 const SLOW: Reply = { status: 429, body: { error: 'slow down' } }
@@ -591,7 +595,8 @@ export class CollabOnline {
     if (visit) return action === 'renew' ? this.renewVisit(visit, body, ip) : DENIED
 
     if (method === 'GET' && route === '/worlds/mine') {
-      return ok({ worlds: this.store.worldsOf(owner).map(w => worldMeta(w, { mine: true, live: this.hooks.live(w.id), now: this.now() })) })
+      const tries = this.store.triesOf(owner)
+      return ok({ worlds: this.store.worldsOf(owner).map(w => ({ ...worldMeta(w, { mine: true, live: this.hooks.live(w.id), now: this.now() }), tryId: tries.get(w.id) ?? null })) })
     }
     if (method === 'GET' && route === '/worlds/public') {
       const page = Number(new URLSearchParams(query).get('page') || 0)
@@ -846,11 +851,22 @@ export class CollabOnline {
     const proved = this.prove(body, ip)
     if ('reply' in proved) return proved.reply
     const s = this.sessions.issue(proved.ownerHash, ip)
-    return ok({ session: s.session, exp: s.exp, creator: this.creators.isCreator(proved.ownerHash), voiceRule: true, ...(this.visitorLink ? { visitorLink: true } : {}) })
+    return ok({ session: s.session, exp: s.exp, creator: this.creators.isCreator(proved.ownerHash), voiceRule: true, importTries: true, ...(this.visitorLink ? { visitorLink: true } : {}) })
   }
 
   private async create(owner: string, ip: string, body: Json, imported: boolean): Promise<Reply> {
     if (!this.creators.isCreator(owner)) return NOT_CREATOR
+    const tryId = imported ? body.tryId : undefined
+    if (tryId !== undefined) {
+      if (typeof tryId !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(tryId)) return BAD('tryId')
+      // Before the limits: this try made its world already, only the answer got lost.
+      const made = this.store.worldIdOfTry(owner, tryId)
+      if (made) {
+        if (this.assets.isWorldDeleting(made)) return BUSY
+        const world = this.store.world(made)
+        return world ? ok({ world: { ...worldMeta(world, { mine: true, live: this.hooks.live(made), now: this.now() }), tryId }, again: true }) : COPY_DELETED
+      }
+    }
     const bucket = ipBucket(ip)
     if (this.createsOwner.full(owner) || this.createsIp.full(bucket)) return SLOW
     const name = cleanOnlineText(body.name, ONLINE_LIMITS.name)
@@ -884,13 +900,21 @@ export class CollabOnline {
     const initialJson = JSON.stringify(parsedSnap)
     this.store.assertRoom(true)
     if (!imported && typeof body.password === 'string') password = await this.pool.hash(body.password)
-    const world = this.store.createWorld({ owner, name, icon, visibility, anyoneCanEdit, pvp, password, snapshot: initialJson })
+    const world = this.store.createWorld({ owner, name, icon, visibility, anyoneCanEdit, pvp, password, snapshot: initialJson, ...(tryId ? { tryId } : {}) })
     this.createsOwner.note(owner)
     this.createsIp.note(bucket)
-    return ok({ world: worldMeta(world, { mine: true, live: 0, now: this.now() }) })
+    return ok({ world: { ...worldMeta(world, { mine: true, live: 0, now: this.now() }), ...(tryId ? { tryId } : {}) } })
   }
 
+  /**
+   * Every saving says which state of the settings it is based on (`base`, the world's `settingsRev`). Was it saved since,
+   * nothing is written: a request that was held up on the way can never undo what its owner said later (Sol, 1 Jan 2027).
+   */
   private async settings(owner: string, world: WorldRow, body: Json): Promise<Reply> {
+    // A page from before this rule says nothing. It can always take a world back, however old it is; everything else about
+    // who gets in it cannot change, as nobody knows what it was looking at (`oldPageMayNot`).
+    if (body.base !== undefined && !Number.isSafeInteger(body.base)) return BAD('base')
+    const base = body.base === undefined ? null : body.base as number
     const patch: WorldSettingsPatch = {}
     if (body.name !== undefined) {
       const name = cleanOnlineText(body.name, ONLINE_LIMITS.name)
@@ -926,9 +950,12 @@ export class CollabOnline {
     if (body.password !== undefined && body.password !== null && normalizeOnlinePassword(body.password) === null) return BAD('password')
     const sensitive = body.password !== undefined || patch.visibility !== undefined || patch.rotateCode
     if (sensitive && !this.stepUp(owner, body.assertion)) return DENIED
+    if (base !== null && world.settingsRev !== base) return CHANGED
     if (body.password !== undefined) patch.password = body.password === null ? null : await this.pool.hash(body.password)
     if (this.assets.isWorldDeleting(world.id)) return DENIED
-    const after = this.store.updateSettings(world.id, patch)
+    const after = this.store.updateSettings(world.id, patch, base)
+    if (after === 'changed') return CHANGED
+    if (after === 'old page') return OLD_PAGE
     if (!after) return DENIED
     const rotated = body.password !== undefined || patch.rotateCode === true
     // Passes made under the doors before are over, before anybody is told anything.

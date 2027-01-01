@@ -1,3 +1,4 @@
+import { settingsState } from '@/lib/collab/online-settings-state'
 import type { OnlineAction, OnlineWorld, WorldOptions } from './online-ui'
 
 /** Screen the format here. The adapter resolves the invitation, never a browser navigation. */
@@ -72,7 +73,8 @@ export function deleteConfirmInputLabel(needsSuffix: boolean): string {
     : "Type the world's name to delete it"
 }
 
-export function worldCommand(draft: WorldOptions, editing: OnlineWorld | undefined, password: string, remove: boolean): OnlineAction | null {
+/** `editing` is the world as the form was opened on it; a draft that carries a number of its own was made from that one. */
+export function worldCommand(draft: WorldOptions & Pick<OnlineWorld, 'settingsRev'>, editing: OnlineWorld | undefined, password: string, remove: boolean): OnlineAction | null {
   const { visibility, anyoneCanEdit, pvpEnabled, speak, voice } = draft
   const name = cleanText(draft.name, 64).trim()
   const normalized = roomPassword(password)
@@ -88,5 +90,6 @@ export function worldCommand(draft: WorldOptions, editing: OnlineWorld | undefin
   }
   const change = normalized ? { password: normalized } : {}
   if (!editing) return { type: 'create', options, ...change }
-  return { type: 'settings', id: editing.id, options, ...(remove && editing.hasPassword ? { password: null } : change) }
+  const from = { ...settingsState(editing), settingsRev: draft.settingsRev ?? editing.settingsRev }
+  return { type: 'settings', id: editing.id, options, from, ...(remove && editing.hasPassword ? { password: null } : change) }
 }
