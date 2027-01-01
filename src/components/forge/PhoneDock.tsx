@@ -12,6 +12,7 @@
 // It takes no taps except its spell slot; it is the desktop dock's little sibling (SpellDock.tsx), drawn from the same numbers by PlayerVitalsHud.
 
 import { useEffect } from 'react'
+import { useKitStyle } from '@/components/ui-kit'
 import { dockPercent, phoneDockXpLine, vitalLevel } from '@/lib/spell-dock'
 import { SPELL_DEFS, spellTileSrc, type SpellId } from '@/lib/spellbook'
 
@@ -38,6 +39,19 @@ const CSS = `
 [data-phone-dock-box] { position: fixed; z-index: calc(var(--z-hud) + 12); pointer-events: none; user-select: none; bottom: max(6px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); width: min(220px, max(150px, calc(100vw - 392px))); }
 @media (max-width: 559px) and (orientation: portrait) { [data-phone-dock-box] { width: calc(100vw - 16px); max-width: 360px; } }
 [data-phone-dock-plate] { display: flex; align-items: stretch; gap: 6px; box-sizing: border-box; padding: 4px 6px 4px 4px; border-radius: 8px; border: 1px solid rgba(224,183,101,0.7); background: linear-gradient(180deg, rgba(34,30,26,0.9), rgba(12,11,14,0.92)); box-shadow: 0 2px 8px rgba(0,0,0,0.55), inset 0 0 0 1px rgba(0,0,0,0.6); }
+[data-phone-dock-box][data-kit-style="terminal"] [data-phone-dock-plate] { border-radius: 0; border: 1px solid #22c55e; background: rgba(5,11,7,0.96); box-shadow: inset 0 0 0 1px rgba(34,197,94,0.22), 0 4px 14px rgba(0,0,0,0.72); font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; }
+[data-phone-dock-box][data-kit-style="terminal"] [data-phone-dock-slot] { border-radius: 0; border-color: #22c55e; box-shadow: inset 0 0 0 1px rgba(34,197,94,0.3); background: #040a06; color: #4ade80; }
+[data-phone-dock-box][data-kit-style="terminal"] [data-phone-dock-line] { color: #b8f8c8; }
+[data-phone-dock-box][data-kit-style="terminal"] [data-phone-dock-line] > b { color: #fbbf24; }
+[data-phone-dock-box][data-kit-style="parchment"] [data-phone-dock-plate] { border-radius: 4px; border: 1px solid #6e4a22; background: linear-gradient(180deg, rgba(243,228,194,0.96), rgba(216,188,134,0.97)); box-shadow: inset 0 1px 0 rgba(255,248,224,0.85), 0 4px 14px rgba(60,35,10,0.4); }
+[data-phone-dock-box][data-kit-style="parchment"] [data-phone-dock-slot] { border-color: #6e4a22; box-shadow: 0 0 0 1px rgba(255,248,224,0.6); background: #ead6aa; color: #3f270c; }
+[data-phone-dock-box][data-kit-style="parchment"] [data-phone-dock-line] { color: #241608; }
+[data-phone-dock-box][data-kit-style="parchment"] [data-phone-dock-line] > b { color: #3f270c; }
+[data-phone-dock-box][data-kit-style="parchment"] [data-phone-dock-bar] { background: rgba(63,39,12,0.22); }
+[data-phone-dock-box][data-kit-style="glass"] [data-phone-dock-plate] { border-radius: 12px; border: 1px solid rgba(143,211,255,0.48); background: rgba(18,28,40,0.56); box-shadow: 0 8px 24px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.24); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+[data-phone-dock-box][data-kit-style="glass"] [data-phone-dock-slot] { border-color: rgba(143,211,255,0.55); box-shadow: 0 0 0 1px rgba(255,255,255,0.16); background: rgba(14,22,34,0.72); color: #d7f3ff; }
+[data-phone-dock-box][data-kit-style="glass"] [data-phone-dock-line] { color: #f4fbff; }
+[data-phone-dock-box][data-kit-style="glass"] [data-phone-dock-line] > b { color: #bae6fd; }
 [data-phone-dock-slot] { pointer-events: auto; flex: none; position: relative; width: 42px; height: 42px; padding: 0; overflow: hidden; border-radius: 6px; border: 2px solid #5a3d16; box-shadow: 0 0 0 1px #e0b765; background: #17141a; color: #f5d68a; touch-action: manipulation; }
 [data-phone-dock-slot] img { width: 100%; height: 100%; object-fit: cover; transform: scale(1.35); }
 [data-phone-dock-lines] { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 2px; }
@@ -69,6 +83,7 @@ function Line({ tone, label, value, max, text, level }: { tone: 'hp' | 'mana' | 
 }
 
 export function PhoneDock({ hp, maxHp, mana, maxMana, manaHint = false, level, levelProgress, xpToNext, selectedSpellId, fontFamily }: PhoneDockProps) {
+  const kit = useKitStyle()
   // Tell the controls (the joystick, the button column) how much room the dock takes: the page root carries it for as long as the dock stands.
   useEffect(() => {
     document.documentElement.setAttribute('data-phone-dock', '')
@@ -79,7 +94,7 @@ export function PhoneDock({ hp, maxHp, mana, maxMana, manaHint = false, level, l
   return (
     <>
       <style>{CSS}</style>
-      <div data-phone-dock-box="" style={{ fontFamily }}>
+      <div data-phone-dock-box="" data-kit-style={kit} style={{ fontFamily }}>
         <div data-phone-dock-plate="">
           <button
             type="button"

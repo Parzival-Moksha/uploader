@@ -9,6 +9,7 @@ import React, { useMemo } from 'react'
 import { useLoader } from '@react-three/fiber'
 import * as THREE from 'three'
 import { Text } from '@react-three/drei'
+import { TextLoadGuard } from './TextLoadGuard'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // MATURITY ACCENT COLORS — one per band (0-8 maturity + 9 done zone)
@@ -159,15 +160,17 @@ function MissionPriorityBar({ w, y, urgency, easiness, impact, priority }: {
         <planeGeometry args={[barW * (impact / 10), barH]} />
         <meshStandardMaterial color="#3b82f6" emissive="#3b82f6" emissiveIntensity={0.8} />
       </mesh>
-      <Text
-        position={[w / 2 + 0.3, 0, 0]}
-        fontSize={0.15}
-        color="#999"
-        anchorX="left"
-        anchorY="middle"
-      >
-        {priority.toFixed(1)}
-      </Text>
+      <TextLoadGuard>
+        <Text
+          position={[w / 2 + 0.3, 0, 0]}
+          fontSize={0.15}
+          color="#999"
+          anchorX="left"
+          anchorY="middle"
+        >
+          {priority.toFixed(1)}
+        </Text>
+      </TextLoadGuard>
     </group>
   )
 }

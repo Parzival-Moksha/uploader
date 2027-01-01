@@ -7,6 +7,7 @@ import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import type { EngineHermesProfileState, EngineRuntimeReport, EngineRuntimeState } from '../../lib/agent-engine-types'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 import { agyLogin, grokLogin, installGuide, openCodeLogin, LINE_COMING, SET_UP_THERE, signInGuide, type Guide, type KnownSystem, type System } from '../../lib/village/install-guides'
+import { desktopDetectedLine, type DesktopAppReport, type InstallableCliId } from '../../lib/village/cli-install-spec'
 
 export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok' | 'gemini' | 'pi' | 'opencode' | 'mazed'
 
@@ -32,6 +33,8 @@ export interface KindState {
   profiles: EngineHermesProfileState[]
   /** The one line to paste, shown with a Copy button (never run by itself; Anorak 4 Dec). */
   copy?: string
+  /** Detected desktop app label (e.g. 'Claude desktop app') when its standalone CLI is not installed yet. */
+  desktopApp?: string
 }
 
 const LINES: Record<SummonRuntime, string> = {
@@ -75,9 +78,9 @@ const notSignedIn = (guide: Guide) => ({ ready: false, line: 'Sign in first', mi
  * so ready stays false and the summon form stays shut (Merge Kid, 26 Dec). 'unknown': nobody can say, so it says where to
  * go instead. `away`: read on a phone or a headset.
  */
-export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused: boolean, system: KnownSystem | null, away = false): Record<SummonRuntime, KindState> {
-  if (system && system !== 'unknown') return statesFor(engine, page, engineRefused, system, away)
-  const states = statesFor(engine, page, engineRefused, 'linux', away)
+export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused: boolean, system: KnownSystem | null, away = false, desktopApps?: DesktopAppReport | null): Record<SummonRuntime, KindState> {
+  if (system && system !== 'unknown') return statesFor(engine, page, engineRefused, system, away, desktopApps)
+  const states = statesFor(engine, page, engineRefused, 'linux', away, desktopApps)
   for (const kind of Object.keys(states) as SummonRuntime[]) {
     if (states[kind].copy) states[kind] = { ...states[kind], missing: system ? SET_UP_THERE : LINE_COMING, copy: undefined }
   }
@@ -87,14 +90,24 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
   return states
 }
 
-function statesFor(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused: boolean, system: System, away: boolean): Record<SummonRuntime, KindState> {
+function withDesktopNote(
+  id: InstallableCliId,
+  base: KindState,
+  desktopApps: DesktopAppReport | null | undefined,
+): KindState {
+  const desktop = desktopApps?.[id]
+  if (!desktop?.found) return base
+  return { ...base, desktopApp: desktop.label, missing: `${desktopDetectedLine(id)} ${base.missing}` }
+}
+
+function statesFor(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused: boolean, system: System, away: boolean, desktopApps?: DesktopAppReport | null): Record<SummonRuntime, KindState> {
   const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok'), gemini: checking('gemini'), pi: checking('pi'), opencode: checking('opencode'), mazed: checking('mazed') }
   if (engine && (engine.claude || engine.codex || engine.hermes || engine.grok || engine.gemini || engine.pi || engine.opencode)) {
     const c = engine.claude
     // A missing sign-in is said before the press (signIn). Ready: who pays, in one line, when the engine says it
     // (pays.line, Anorak's yes via Citizens: 'Claude agents run on your API key.' or '... subscription.').
     if (c) {
-      out.claude = !c.found ? { ...out.claude, ...notInstalled(installGuide('claude', system, away)) }
+      out.claude = !c.found ? withDesktopNote('claude', { ...out.claude, ...notInstalled(installGuide('claude', system, away)) }, desktopApps)
         : c.signIn ? { ...out.claude, ...notSignedIn(signInGuide('claude', system, away)) }
           : { ...out.claude, ready: true, ...(c.pays?.line ? { line: c.pays.line } : {}) }
     }
@@ -111,7 +124,9 @@ function statesFor(engine: EngineRuntimeReport | null, page: RuntimeReport | nul
           defaultMode: x.modes?.find(mode => mode.default)?.id || '',
         }
       }
-      else out.codex = { ...out.codex, ...(x.found ? notSignedIn(signInGuide('codex', system, away)) : notInstalled(installGuide('codex', system, away))) }
+      else out.codex = x.found
+        ? { ...out.codex, ...notSignedIn(signInGuide('codex', system, away)) }
+        : withDesktopNote('codex', { ...out.codex, ...notInstalled(installGuide('codex', system, away)) }, desktopApps)
     }
     // Grok Build (xAI's CLI, ACP 'grok agent stdio'): live once found and signed in; an engine that does not say whether it
     // is signed in yet: live, with the sign-in line as a hint (the summon would answer with Grok's own sign-in error).
@@ -126,7 +141,9 @@ function statesFor(engine: EngineRuntimeReport | null, page: RuntimeReport | nul
     // signed in (agy keeps it in its keyring), so once installed it is live, with the sign-in steps as a hint; a summon
     // before signing in answers with those same steps (hermes.js GEMINI_SIGN_IN), never a browser opened for him.
     const gm = engine.gemini
-    if (gm) out.gemini = gm.found ? { ...out.gemini, ready: true, hint: gm.login ? `Signed in to Antigravity yet? If not: run \`${agyLogin(system)}\` once in a terminal, choose 'Google OAuth' and sign in on the page it opens.` : '', models: modelOptions(gm.models) } : { ...out.gemini, ...notInstalled(installGuide('gemini', system, away)) }
+    if (gm) out.gemini = gm.found
+      ? { ...out.gemini, ready: true, hint: gm.login ? `Signed in to Antigravity yet? If not: run \`${agyLogin(system)}\` once in a terminal, choose 'Google OAuth' and sign in on the page it opens.` : '', models: modelOptions(gm.models) }
+      : withDesktopNote('gemini', { ...out.gemini, ...notInstalled(installGuide('gemini', system, away)) }, desktopApps)
     // OpenCode (sst/opencode) over ACP, `opencode acp`: live once found (it has free models with no sign-in); its own
     // providers are signed in with `opencode auth login`, said as a hint. Older engines do not report it: not offered.
     const oc = engine.opencode
@@ -145,14 +162,16 @@ function statesFor(engine: EngineRuntimeReport | null, page: RuntimeReport | nul
     return out
   }
   if (page) {
-    out.claude = page.claude.ready ? { ...out.claude, ready: true } : { ...out.claude, ...notInstalled(installGuide('claude', system, away)) }
+    out.claude = page.claude.ready ? { ...out.claude, ready: true } : withDesktopNote('claude', { ...out.claude, ...notInstalled(installGuide('claude', system, away)) }, desktopApps)
     // The engine did not answer `runtimes`: never Codex (see OLD_ENGINE_CODEX). What is missing on this computer
     // still comes first, so a newcomer learns the install line before the restart one.
     const x = page.codex
     if (!engineRefused) out.codex = out.codex
     else out.codex = x.ready || x.setup
       ? { ...out.codex, ready: false, ...OLD_ENGINE_CODEX }
-      : { ...out.codex, ...(/^sign in/i.test(x.missing) ? notSignedIn(signInGuide('codex', system, away)) : notInstalled(installGuide('codex', system, away))) }
+      : /^sign in/i.test(x.missing)
+        ? { ...out.codex, ...notSignedIn(signInGuide('codex', system, away)) }
+        : withDesktopNote('codex', { ...out.codex, ...notInstalled(installGuide('codex', system, away)) }, desktopApps)
     out.hermes = page.hermes.ready ? { ...out.hermes, ready: true } : { ...out.hermes, ...notInstalled(installGuide('hermes', system, away)) }
     if (engineRefused) out.grok = { ...out.grok, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Grok').replace('Codex support', 'Grok support') }
     if (engineRefused) out.pi = { ...out.pi, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Any model').replace('Codex support', 'Any model') }

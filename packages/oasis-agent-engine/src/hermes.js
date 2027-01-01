@@ -59,11 +59,12 @@ import { QUESTIONS_DIR } from './character.js';
 import { modelFitsHarness } from './models.js';
 import { cleanBooking } from './booked-move.js';
 import { cleanPlanHome, homeView, worthMoving } from './plan-move.js';
-import { AGY_CONTINUE, MOVE_MS, SHORT_MS, agyPools, clockOf, outUntil, poolOf, quotaRefusal, standInFor } from './agy-quota.js';
+import { AGY_CONTINUE, MOVE_MS, agyPools, clockOf, outUntil, poolOf, quotaRefusal, standInFor } from './agy-quota.js';
 import { wontAsk, wontAskWords } from './move-mode.js';
 import { PLAN_CONTINUE, closedWords, failureWords, hermesFailureLine, hermesFailureReply, hermesFailureStart, planNotice, planRefusal, planUntil, providerFailure, signInRefusal } from './plan-limit.js';
 import { isLocalEndpoint, parseContextInt, probeLlamaServerContext, resolvePiContextConfig } from './pi-context.js';
-import { POOL_WAIT_TIMEOUT_MS, evaluatePoolAfterTurn, evaluatePoolBeforeTurn, poolCompactNotice, poolKeyFor } from './pi-pool.js';
+import { cleanKeptContextWindows, formatContextTokens, mergeCodexConfigEnv, modelContextWindows, normalizeContextWindow, validateContextWindow } from './context-window.js';
+import { COMPACT_RECOVERY_MS, COMPACT_WAIT_GRACE_MS, POOL_WAIT_TIMEOUT_MS, evaluatePoolAfterTurn, evaluatePoolBeforeTurn, poolCompactNotice, poolKeyFor } from './pi-pool.js';
 // Our own scripts, as Claude's rules name them (start-rules.js scriptRules, memory.js meAllowRules): answered without a card (acp-allow.js).
 const OWN_SCRIPTS = ['me.mjs', 'say.mjs'].map((f) => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', f).split(path.sep).join('/'));
 // The free world tools' argument names, for acpAutoAllow (read from the Oasis when first needed, kept 10 minutes).
@@ -84,13 +85,15 @@ const VOICE_SCRIPT = path.resolve(HERE, '..', 'scripts', 'voice.mjs').replace(/\
 const PROXY_SCRIPT = path.resolve(HERE, 'worldproxy.js');
 /** ACP permission modes Hermes offers, and the Claude Code names the page may send for them. */
 const MODES = { default: 'default', manual: 'default', accept_edits: 'accept_edits', acceptEdits: 'accept_edits', dont_ask: 'dont_ask', dontAsk: 'dont_ask' };
-/** How long Hermes waits for an answer to a permission request before it denies by itself (approvals.timeout, 60). */
+/** How long the Oasis offers a Hermes approval. The gateway's own timeout can be much longer. */
 const PERMISSION_MS = 60_000;
 /** An app the Oasis moved an agent to opens within this, or the agent moves on (index.js planClosed). */
 const STOPPED_OPENING = 'it was stopped while it opened';
 const MOVE_OPEN_MS = Number(process.env.OASIS_MOVE_OPEN_MS) || 90_000;
 /** How long the engine's gate waits for the owner's answer to a world tool that is not free. */
 const ASK_MS = Number(process.env.OASIS_ASK_TOOL_MS) || 55_000;
+/** Said once to Pi when a mid-tool-loop turn was cut off by a crash during compaction, so it checks before repeating work. */
+export const PI_COMPACT_CONTINUE = '[Oasis: your last turn was cut off when Pi stopped during compaction. Part of it may already be done (check before doing anything twice). Carry on and finish answering what follows.]';
 /** A slash command (/compact, /reset, /model …) is a prompt of its own: Hermes reads what follows it as its arguments. */
 const isCommand = (text) => /^\s*\/[a-z]/i.test(text || '');
 
@@ -131,6 +134,13 @@ export function notesOnly(text) {
     t = t.slice(end + 1).trimStart();
   }
   return true;
+}
+
+// 1.1.2 flattens the original ACP blocks into one line-separated history item. Remove only
+// a trailing run of complete engine notes. Keep the sender, ordinary links and text after notes.
+function hermesReplayText(text) {
+  const at = text.search(/\r?\n\[Oasis (?:memory|voice|eyes|you|village|move):/i);
+  return at > 0 && notesOnly(text.slice(at)) ? text.slice(0, at).trimEnd() : text;
 }
 
 /** Plain words only in what becomes a remote shell line: a host alias, paths, no quotes, spaces or operators. */
@@ -245,7 +255,7 @@ export function harnessModels(available) {
     let row = rows.get(base);
     if (!row) {
       const name = String(m.name || base);
-      row = { value: base, displayName: (effort ? name.replace(/\s*\([^)]*\)\s*$/, '') : name) || base, efforts: [], defaultEffort: null, ids: [] };
+      row = { value: base, displayName: (effort ? name.replace(/\s*\([^)]*\)\s*$/, '') : name) || base, efforts: [], defaultEffort: null, ids: [], contextWindows: [], defaultContextWindow: null };
       rows.set(base, row);
     }
     row.ids.push(m.modelId);
@@ -255,6 +265,9 @@ export function harnessModels(available) {
       row.efforts = listed.map((e) => e?.value || e?.id).filter((e) => typeof e === 'string');
       row.defaultEffort = listed.find((e) => e?.default)?.value || m._meta?.reasoningEffort || null;
     }
+    const cw = modelContextWindows(m._meta);
+    if (cw.contextWindows.length) row.contextWindows = cw.contextWindows;
+    if (cw.defaultContextWindow) row.defaultContextWindow = cw.defaultContextWindow;
   }
   return [...rows.values()];
 }
@@ -263,6 +276,33 @@ export function harnessModels(available) {
 export function configValues(option) {
   const flat = (list) => (Array.isArray(list) ? list : []).flatMap((o) => (Array.isArray(o?.options) ? flat(o.options) : [o]));
   return flat(option?.options).map((o) => o?.value).filter((v) => typeof v === 'string');
+}
+
+// Hermes 1.1.2 returns counters for the agent in the running gateway, even when the editor
+// reconnects. A new gateway resets them, even though the conversation id survives.
+// Keep only the daemon's numeric identity, never its launch arguments or account.
+export function hermesGatewayStamp(home) {
+  try {
+    const file = path.join(home, 'gateway.pid');
+    const {pid, start_time} = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (Number.isSafeInteger(pid) && pid > 0) return pid + ':' + (Number.isFinite(start_time) ? start_time : fs.statSync(file).mtimeMs);
+  } catch { /* Older and remote gateways might not expose a local marker. */ }
+  return null;
+}
+
+// Without a marker, falling counters reveal a reset. A larger first turn after an unobserved
+// reset is indistinguishable from a continuation. Context occupancy is a separate usage_update.
+export function hermesUsageDelta(usage, previous) {
+  const counts = {}, delta = {};
+  const keys = ['totalTokens', 'inputTokens', 'outputTokens', 'cachedReadTokens', 'cachedWriteTokens', 'thoughtTokens'];
+  const reset = keys.some(k => Number.isSafeInteger(usage[k]) && usage[k] >= 0 && usage[k] < previous?.[k]);
+  for (const key of keys) {
+    const value = usage[key], before = previous?.[key];
+    if (!Number.isSafeInteger(value) || value < 0) continue;
+    counts[key] = value;
+    delta[key] = !reset && Number.isSafeInteger(before) && before >= 0 && before <= value ? value - before : value;
+  }
+  return { counts, delta };
 }
 
 /**
@@ -618,6 +658,8 @@ export class HermesAgent {
     this.name = spec.name;
     this.cwd = spec.cwd;
     this.sessionId = spec.sessionId || null;
+    this.hermesTotals = spec.hermesTotals?.sessionId === this.sessionId ? spec.hermesTotals : null;
+    this.hermesGateway = false;
     /** The session its memory index and the Oasis-today page were handed in to (compose; once per session). */
     this.handedIn = typeof spec.handedIn === 'string' ? spec.handedIn : null;
     // Who it is across threads (1 Dec, Anorak: a villager keeps its hours and card when it starts a new thread): the
@@ -633,6 +675,8 @@ export class HermesAgent {
     // Pi only: which endpoint and model it runs on, given at the summon ({ baseUrl, model, api, keyName }); the key itself
     // is never here, only its name in the engine's key store (modelkeys.js).
     this.endpoint = this.runtime === 'pi' ? normalizeEndpoint(spec.endpoint) : null;
+    this.fenced = this.runtime === 'pi' && spec.fenced === true; // it has run fenced: without its entry it does not start (takeFence)
+    this.fence = null; // what its tools may reach (fence.js), taken anew at each start
     this.model = spec.model || null;
     this.permissionMode = spec.permissionMode || null;
     this.command = Array.isArray(spec.command) ? spec.command : null;
@@ -657,6 +701,16 @@ export class HermesAgent {
     // Its effort, apart from its model (Codex: the [effort] of its model id; Grok: its reasoning_effort option). Kept.
     this.effort = typeof spec.effort === 'string' && /^[a-z0-9_-]{1,20}$/i.test(spec.effort) ? spec.effort : null;
     this.resolvedEffort = null;
+    // Per-agent context window (Codex: CODEX_CONFIG model_context_window; Grok: session/set_model _meta.contextWindow).
+    this.contextWindow = normalizeContextWindow(this.runtime, spec.contextWindow);
+    this.keptContextWindows = cleanKeptContextWindows(spec.keptContextWindows);
+    this.resolvedContextWindow = null;
+    this.pendingContextWindow = undefined;
+    this.applyingContextWindow = undefined;
+    this.grokContextApplying = false;
+    this.grokContextSeq = 0;
+    this.grokContextAppliedAtMs = 0;
+    this.grokContextTimer = null;
     // A model saved the old way, 'gpt-6.2-sol[high]' (Codex's combined id): kept as model and effort apart.
     if (this.model) { const saved = splitModelId(this.model); if (saved.effort) { this.model = saved.base; this.effort = this.effort || saved.effort; } }
     this.modelIds = null; // every id the tool listed, for the harness check (models.js)
@@ -742,6 +796,7 @@ export class HermesAgent {
     this.msg = null; // the assistant message being streamed {id, text}
     this.lastText = '';
     this.tools = new Map(); // toolCallId -> name, for tool.end
+    this.finishedHermesTools = new Set();
     this.toolOut = new Map(); // toolCallId -> terminal output so far (Codex streams it beside the tool call)
     this.subagents = new Map(); // a Codex subagent's thread id -> the helper it shows as (acp-tools.js)
     this.agentVersion = null;
@@ -749,11 +804,20 @@ export class HermesAgent {
     this.piContextConfig = null;
     this.piProbed = null; // what its server said of itself (probeLlamaServerContext)
     this.piCompacting = false;
+    this.piAutoCompacting = false;
+    this.piCompactMidTurn = false;
+    this.piContinueNote = null;
+    this.piSessionEnded = false;
     this.piCompactAfterTurn = false;
     this.piPoolWaiting = false;
     this.piPoolWaitTimer = null;
     this.piPoolAttemptedFor = null;
     this.piPoolTimedOutFor = null;
+    this.piCompactGen = 0; // which compaction is open: an answer or a deadline of an older one changes nothing
+    this.piCompactTimer = null;
+    this.piRecovering = null; // { why }: its process is being restarted after a compaction that did not end
+    this.piRecoveredUuids = new Set(); // message uuids that already used their one automatic compaction-crash recovery
+    this.piIdleCompactRecoveries = 0;
     this.settleAsks(); // at rest too: its panel is open before its first message
   }
 
@@ -767,6 +831,10 @@ export class HermesAgent {
       id: this.id, kind: this.kind, runtime: this.runtime, name: this.name, cwd: this.cwd, sessionId: this.sessionId, identity: this.identity || this.sessionId,
       model: this.model, resolvedModel: this.resolvedModel, permissionMode: this.permissionMode,
       effectivePermissionMode: this.effectivePermissionMode, effort: this.effort, resolvedEffort: this.resolvedEffort,
+      contextWindow: this.contextWindow,
+      resolvedContextWindow: this.resolvedContextWindow,
+      contextWindowPending: Boolean(this.pendingContextWindow !== undefined || this.applyingContextWindow !== undefined || (this.runtime === 'codex' && this.restartPending)),
+      pendingContextWindow: this.pendingContextWindowTarget(),
       eyes: this.eyes, chrome: false, speak: this.speak, voiceChoice: this.voiceChoice, status: this.status, statusReason: this.statusReason, turnSince: this.turnRunning ? this.turnSince : null, alive: !!this.proc,
       pid: this.proc?.pid || null, pendingUser: this.pendingUser.size,
       heldWaiting: this.stopHeld && !this.proc ? (this.hub.journal?.queuedFor(this.id)?.length || 0) : 0,
@@ -793,20 +861,23 @@ export class HermesAgent {
     return {
       id: this.id, runtime: this.runtime, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), model: this.model, permissionMode: this.permissionMode,
       ...(this.runtime === 'gemini' && this.mustLoad ? { continueSession: true } : {}),
+      ...(this.runtime === 'hermes' && this.hermesTotals?.sessionId === this.sessionId ? { hermesTotals: this.hermesTotals } : {}),
       ...(this.effort ? { effort: this.effort } : {}),
+      ...(this.contextWindow ? { contextWindow: this.contextWindow } : {}),
+      ...(this.keptContextWindows ? { keptContextWindows: this.keptContextWindows } : {}),
       ...(this.runtime === 'gemini' ? this.agyRosterFields() : {}),
       eyes: this.eyes, speak: this.speak,
       ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}),
-      ...lateForRoster(this), ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}), ...(this.endpoint ? { endpoint: this.endpoint } : {}), ...(this.handedIn ? { handedIn: this.handedIn } : {}), ...(this.keptClaude ? { keptClaude: this.keptClaude } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.planHome ? { planHome: this.planHome } : {}), ...(this.beforeStanding ? { beforeStanding: this.beforeStanding } : {}), ...(this.askingHeld ? { askingHeld: true } : {}), ...(this.stopHeld ? { stopHeld: true } : {}), ...(this.planHome && this.cameFrom ? { cameFrom: this.cameFrom } : {}),
+      ...lateForRoster(this), ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}), ...(this.endpoint ? { endpoint: this.endpoint } : {}), ...(this.fenced ? { fenced: true } : {}), ...(this.handedIn ? { handedIn: this.handedIn } : {}), ...(this.keptClaude ? { keptClaude: this.keptClaude } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.planHome ? { planHome: this.planHome } : {}), ...(this.beforeStanding ? { beforeStanding: this.beforeStanding } : {}), ...(this.askingHeld ? { askingHeld: true } : {}), ...(this.stopHeld ? { stopHeld: true } : {}), ...(this.planHome && this.cameFrom ? { cameFrom: this.cameFrom } : {}),
       ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}),
       ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.stretches?.length ? { stretches: this.stretches } : {}), ...(this.freshSince ? { freshSince: this.freshSince } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}), ...(this.droppedJobs.length ? { droppedJobs: this.droppedJobs } : {}),
       ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}),
     };
   }
 
-  isIdle() {
-    const waits = Boolean(this.agyHeld || this.planHeld || this.netHeld || this.notOpened);
-    return !this.turnRunning && !this.piCompacting && (waits || (!this.pendingUser.size && !this.queue.length)) && !this.permissions.size && !this.inFlight.size && !this.killing && !this.restartPending && !this.geminiModeRestart;
+  isIdle({ takeOver = false } = {}) {
+    const waits = Boolean(takeOver || this.agyHeld || this.planHeld || this.netHeld || this.notOpened);
+    return !this.turnRunning && !this.piCompacting && !this.piSessionEnded && !this.grokContextApplying && (waits || (!this.pendingUser.size && !this.queue.length)) && !this.permissions.size && !this.inFlight.size && !this.killing && !this.restartPending && !this.geminiModeRestart;
   }
 
   // ------------------------------------------------------------------ Antigravity's usage limits (agy-quota.js)
@@ -845,8 +916,7 @@ export class HermesAgent {
     if (this.agyHomeDue(out)) return { hold: out, home: true };
     const may = poolOf(own) === 'third-party' && this.hub.agyFallbackOn?.() !== false && this.agyNoStandIn !== out ? standInFor(own, this.modelIds) : null;
     const gemini = pools.out('gemini');
-    // A limit that is back in a few minutes is waited out; an agent already standing in stays so until it is back.
-    if (may && !gemini && (this.agyStandIn || out - Date.now() >= SHORT_MS)) return { model: may, standIn: true };
+    if (may && !gemini) return { model: may, standIn: true };
     // Waiting ends with whichever of the two is back first.
     return { hold: may && gemini ? Math.min(out, gemini) : out };
   }
@@ -906,7 +976,7 @@ export class HermesAgent {
     clearTimeout(this.agyTimer);
     this.agyTimer = setTimeout(() => { this.agyTimer = null; this.agyHeld = 0; this.pump(); this.recomputeStatus(); }, Math.min(2 ** 31 - 1, Math.max(1000, until - Date.now() + 500))); // Node fires a longer one at once
     this.agyTimer.unref?.();
-    this.emit('notice', { subtype: 'model', text: home ? `Antigravity's Claude quota is used up until ${clockOf(until)}: it goes back to its Claude account with its messages.` : `Antigravity usage limit: its messages are kept and go out at ${clockOf(until)}.` });
+    this.emit('notice', { subtype: 'model', text: home ? `Antigravity's Claude quota is used up until ${clockOf(until)}. If possible it goes back to its Claude account with its messages.` : `Antigravity is out of usage until ${clockOf(until)}. Messages stay queued and can go out sooner on another runtime.` });
     this.persist();
     this.recomputeStatus();
     this.hub.onAgyHold?.(this, until);
@@ -935,7 +1005,7 @@ export class HermesAgent {
     this.keepRefused(PLAN_CONTINUE);
     const until = planUntil(refusal, { misses: this.planMisses });
     this.planKind = refusal.kind;
-    this.planLong = worthMoving(refusal);
+    this.planExhausted = worthMoving(refusal);
     this.planHeld = until;
     this.hub.log(`[${this.name}] ${this.label} refused the turn (plan ${refusal.kind}); next try ${clockOf(until)}`);
     clearTimeout(this.planTimer);
@@ -981,7 +1051,7 @@ export class HermesAgent {
       return;
     }
     // The notes handed in with the refused prompt go again: agy may not have kept it.
-    if (sent) { this.handedIn = sent.handedIn; this.moveNote = this.moveNote || sent.moveNote; this.restartNote = this.restartNote || sent.restartNote; this.lateNote = this.lateNote || sent.lateNote; this.youDue = this.youDue || sent.youDue; }
+    if (sent) { this.handedIn = sent.handedIn; this.moveNote = this.moveNote || sent.moveNote; this.restartNote = this.restartNote || sent.restartNote; this.piContinueNote = this.piContinueNote || sent.piContinueNote; this.lateNote = this.lateNote || sent.lateNote; this.youDue = this.youDue || sent.youDue; }
     for (const it of items) { it.consumed = true; waits(it); if (it.scheduled) this.scheduledPending = it.uuid; }
     this.queue.unshift(...items);
   }
@@ -1001,7 +1071,7 @@ export class HermesAgent {
       this.moveNote = droppedNote(this.moveNote);
       this.persist();
     }
-    if (job && byOwner) this.restartNote = droppedNote(this.restartNote);
+    if (job && byOwner) { this.restartNote = droppedNote(this.restartNote); this.piContinueNote = null; }
     this.pendingUser.delete(uuid);
     this.hub.journal?.done(this.id, uuid);
     this.emit('user.consumed', { uuid, folded: false, waitedMs: sentAt ? Date.now() - sentAt : 0, dropped: 'cancelled', ...(job && byOwner ? { job } : {}) });
@@ -1053,12 +1123,32 @@ export class HermesAgent {
     this.didNotStart();
   }
 
+  /** Pi only: is it fenced (fence.js)? -> null, or why it must not start: a fenced agent never runs without its fence. */
+  takeFence() {
+    this.fence = null;
+    if (this.runtime !== 'pi') return null;
+    const f = this.hub.fenceFor?.(this) || null;
+    if (f?.off) { this.fenced = false; return null; }
+    if (!f) return this.fenced ? `${this.name} is a fenced agent and its entry in the list of fenced agents is gone: it does not start without it` : null;
+    this.fenced = true;
+    if (f.why) return `${this.name} does not start: ${f.why}`;
+    if (this.command || this.remote || process.env.OASIS_PI_BIN) return `${this.name} is a fenced agent and does not start with a Pi of its own`;
+    this.fence = f;
+    return null;
+  }
+
   startNow() {
     if (this.hub.stopping?.() || this.hub.restoreSessionHeld?.(this.id) || this.isGone()) return;
     if (this.proc) return;
     if (!fs.existsSync(this.cwd)) {
       this.setStatus(STATUS.ERROR, `cwd does not exist: ${this.cwd}`);
       this.emit('error', { message: `cwd does not exist: ${this.cwd}` });
+      return;
+    }
+    const unfit = this.takeFence();
+    if (unfit) {
+      this.setStatus(STATUS.ERROR, unfit);
+      this.emit('error', { message: unfit });
       return;
     }
     // Pi is downloaded once (runtimes.js, pinned), the first time an Any model agent starts on this machine.
@@ -1126,7 +1216,13 @@ export class HermesAgent {
     // HERMES_HOME, else the installer's home). A folder that is not one (2026-11-19: a working folder typed into
     // the profile field made Hermes set up a fresh home, with a copy of the gh token, in a working folder) is refused.
     // Codex's adapter would offer a browser sign-in when it has no login: never a window from the engine; it fails instead.
-    if (this.runtime === 'codex') env.NO_BROWSER = '1';
+    if (this.runtime === 'codex') {
+      env.NO_BROWSER = '1';
+      const mergedCodexCfg = mergeCodexConfigEnv(env.CODEX_CONFIG, this.contextWindow);
+      if (mergedCodexCfg) env.CODEX_CONFIG = mergedCodexCfg;
+      else delete env.CODEX_CONFIG;
+      this.codexLaunchContextWindow = this.contextWindow;
+    }
     // Pi: its endpoint, to this one process only. The key goes in by value here and nowhere else (Pi's models.json names
     // the variable, never the key); the engine's own environment and any other agent never see it.
     // Pi starts from an ALLOWLIST, not the engine's whole environment (Hacker, 7 Dec: a keyless Pi got all 88 of the
@@ -1146,6 +1242,9 @@ export class HermesAgent {
         if (this.piContextConfig?.contextWindow) env.OASIS_MODEL_CONTEXT_WINDOW = String(this.piContextConfig.contextWindow);
         if (this.piProbed) env.OASIS_MODEL_TEMPLATE = '1'; // a llama-server answered: it takes a thinking level its own way (pi-model.js)
         if (this.piContextConfig?.maxTokens) env.OASIS_MODEL_MAX_TOKENS = String(this.piContextConfig.maxTokens);
+        // Pi's own compaction, only on a pool plan (pi-context.js piCompactionPlan): written into its settings.json.
+        const plan = this.piContextConfig?.compaction;
+        if (plan) { env.OASIS_PI_COMPACT_RESERVE = String(plan.reserveTokens); env.OASIS_PI_COMPACT_KEEP = String(plan.keepRecentTokens); }
         // The key only to the address its pair was saved with (Merge Goat, 6 Dec); a roster entry that names another
         // address gets no key and says so.
         const pair = this.endpoint.keyName ? modelPairFor(this.endpoint.keyName) : null;
@@ -1153,11 +1252,12 @@ export class HermesAgent {
         else if (this.endpoint.keyName) this.hub.log(`[${this.name}] no key: "${this.endpoint.keyName}" is ${pair ? `saved for ${pair.baseUrl}, not ${this.endpoint.baseUrl}` : 'not saved'}`);
       }
     }
+    if (this.fence) env.OASIS_FENCE = JSON.stringify(this.fence); // after the list above: never one that came with the engine's own environment
     // Windows never runs a program from the current folder for a bare name in this agent's shells (cmd.exe and
     // CreateProcess): a planted node.cmd / node.py in any folder, a request's own workdir included, is never the
     // 'node' of `node "<say.mjs>"` (Hacker, 7 Dec; acp-allow.js nodeShadowed stays as a second line).
     if (process.platform === 'win32') env.NoDefaultCurrentDirectoryInExePath = '1';
-    if (this.runtime === 'hermes' && !this.remote && !this.command) {
+    if (this.runtime === 'hermes' && !this.remote && (!this.command || this.hermesHome)) {
       const home = resolveHermesHome(this.hermesHome);
       if (!home.ok) {
         this.setStatus(STATUS.ERROR, home.error);
@@ -1205,6 +1305,7 @@ export class HermesAgent {
     this.notOpened = null;
     this.stopHeld = false;
     this.isReady = false;
+    this.piSessionEnded = false;
     this.sentSinceStart = false;
     this.youDue = true;
     this.stderrTail = [];
@@ -1275,6 +1376,12 @@ export class HermesAgent {
   async open(proc) {
     const init = await this.call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, 60000);
     this.agentVersion = init?.agentInfo?.version || init?._meta?.agentVersion || null;
+    if (this.runtime === 'hermes') {
+      if (this.agentVersion === '0.0.0') this.agentVersion = null; // no install stamp on this checkout
+      this.tools.clear();
+    }
+    this.finishedHermesTools.clear();
+    this.hermesGateway = false;
     this.authMethods = Array.isArray(init?.authMethods) ? init.authMethods : [];
     this.authTried = false;
     this.defaultAuth = init?._meta?.defaultAuthMethodId || null;
@@ -1327,6 +1434,7 @@ export class HermesAgent {
         this.msg = null;
       }
     }
+    const resumed = Boolean(opened);
     if (!opened) {
       opened = await this.signedIn(() => this.call('session/new', { cwd, mcpServers, ...more }, 120000));
       this.sessionId = opened?.sessionId || null;
@@ -1345,6 +1453,21 @@ export class HermesAgent {
     if (proc !== this.proc || this.killing) throw new Error('stopped while it opened');
     if (this.mustAsk && this.runtime !== 'grok') this.effectivePermissionMode = null; // only what this process says counts
     this.readSessionState(opened);
+    // The Windows checkout can identify itself as 0.0.0. Detect the gateway by its session
+    // policy and close capability, not a string comparison. A custom launcher owns its own meter.
+    const gateway = this.runtime === 'hermes' && !!init?.agentCapabilities?.sessionCapabilities?.close &&
+      Array.isArray(opened?.configOptions) && opened.configOptions.some((o) => o?.id === 'edit_approval_policy');
+    this.hermesModelConfig = gateway && opened.configOptions.some(o => o?.id === 'model' && o.type === 'select');
+    this.hermesGateway = gateway && !this.command;
+    this.gatewayStamp = this.hermesGateway && !this.remote ? hermesGatewayStamp(resolveHermesHome(this.hermesHome).path) : null;
+    // Persist zero before the first prompt, including if the engine immediately closes.
+    if (this.hermesGateway && (!resumed || opened?._meta?.messages === 0 ||
+        (this.gatewayStamp && this.hermesTotals?.stamp && this.gatewayStamp !== this.hermesTotals.stamp))) {
+      this.hermesTotals = { sessionId: this.sessionId, stamp: this.gatewayStamp, counts: {} };
+    }
+    // On the first load from a pre-meter engine there is no way to subtract the old turns.
+    // Record a baseline instead of billing an entire history as one new reply.
+    this.needHermesBaseline = this.hermesGateway && resumed && this.hermesTotals?.sessionId !== this.sessionId;
     const mode = this.permissionMode && this.runtime !== 'grok' ? this.modeIdFor(this.permissionMode) : null; // Grok's is in its launch
     if (mode && mode !== this.effectivePermissionMode) {
       await this.call('session/set_mode', { sessionId: this.sessionId, modeId: mode }).then(() => { this.effectivePermissionMode = this.reportedMode(mode); }, (e) => {
@@ -1365,7 +1488,10 @@ export class HermesAgent {
       }
     }
     // Its saved model and effort, applied apart (Codex: one set_model to base[effort]; Grok: set_model, then its effort option).
-    if (this.model || this.effort) await this.applyModelAndEffort(this.model || this.resolvedModel, this.effort).catch((e) => this.hub.log(`[${this.name}] model/effort not applied: ${e.message}`));
+    if (this.model || this.effort || (this.runtime === 'grok' && this.contextWindow)) {
+      await this.applyModelAndEffort(this.model || this.resolvedModel, this.effort, { forceContextWindow: this.runtime === 'grok' && Boolean(this.contextWindow) })
+        .catch((e) => this.hub.log(`[${this.name}] model/effort/context not applied: ${e.message}`));
+    }
     if (proc !== this.proc || this.killing) throw new Error('stopped while it opened'); // it answered as its time ran out: nothing may go out to it now
     this.isReady = true;
     this.reconnect.upAt = Date.now();
@@ -1421,7 +1547,7 @@ export class HermesAgent {
    * engine's gate, reached at 127.0.0.1:<worldPort> on the other machine through the SSH line. A raw `command` gets none.
    */
   async worldToolsServers() {
-    if (!this.worldTools || this.command) return [];
+    if (!this.worldTools || this.command || this.fence) return [];
     if (this.remote) {
       const gate = await this.gateReady;
       return gate ? [{ type: 'http', name: worldServerName(this.runtime), url: `http://127.0.0.1:${this.remote.worldPort}${gate.path}`, headers: [] }] : [];
@@ -1542,20 +1668,53 @@ export class HermesAgent {
       const rows = harnessModels(models.availableModels);
       // The plain names first (they read well in a refusal line), then every id the tool takes.
       this.modelIds = [...rows.map((row) => row.value), ...rows.flatMap((row) => row.ids)];
-      this.models = rows.map((row) => ({ value: row.value, resolvedModel: row.value, displayName: row.displayName, efforts: row.efforts, defaultEffort: row.defaultEffort }));
+      this.models = rows.map((row) => ({
+        value: row.value,
+        resolvedModel: row.value,
+        displayName: row.displayName,
+        efforts: row.efforts,
+        defaultEffort: row.defaultEffort,
+        ...(row.contextWindows?.length ? { contextWindows: row.contextWindows, defaultContextWindow: row.defaultContextWindow } : {}),
+      }));
       if (models.currentModelId) {
         const now = splitModelId(models.currentModelId);
         this.resolvedModel = now.base;
         if (now.effort) this.resolvedEffort = now.effort;
       }
-      if (this.runtime !== 'hermes' && this.models.length) seenModels.set(this.runtime, { current: this.resolvedModel, list: this.models.map((m) => ({ id: m.value, name: m.displayName, efforts: m.efforts, defaultEffort: m.defaultEffort })) });
+      if (this.runtime !== 'hermes' && this.models.length) {
+        seenModels.set(this.runtime, {
+          current: this.resolvedModel,
+          list: this.models.map((m) => ({
+            id: m.value,
+            name: m.displayName,
+            efforts: m.efforts,
+            defaultEffort: m.defaultEffort,
+            ...(m.contextWindows?.length ? { contextWindows: m.contextWindows, defaultContextWindow: m.defaultContextWindow } : {}),
+          })),
+        });
+      }
     }
     // The tool's own effort option (Grok: configOptions, category thought_level), and its current value.
     const options = Array.isArray(r?.configOptions) ? r.configOptions : [];
     const option = options.find((o) => o?.category === 'thought_level' && o?.type === 'select');
     if (option?.id) { this.effortOption = option.id; if (typeof option.currentValue === 'string') this.resolvedEffort = this.levelNow(option.currentValue); }
+    // Hermes lists models in *both* fields. The effort picker is specific to the current
+    // provider/model, unlike the per-model rows returned by Codex and Grok.
+    if (this.runtime === 'hermes' && this.models?.length && option?.id === 'reasoning_effort') {
+      const current = options.find((o) => o?.category === 'model')?.currentValue || this.resolvedModel;
+      const row = this.modelRow(current);
+      if (row) {
+        this.resolvedModel = row.value;
+        const levels = configValues(option);
+        // After a pick, 1.1.2 omits 'default' from the menu but still accepts a reset.
+        if (levels.length && !levels.includes('default')) levels.unshift('default');
+        row.efforts = levels;
+        row.defaultEffort = levels.includes('default') ? 'default' : null;
+      }
+    }
     // Models listed only as a config option (OpenCode: configOptions, category 'model'), when `models` is absent.
-    const modelOption = !models?.availableModels ? options.find((o) => o?.category === 'model' && o?.type === 'select') : null;
+    const hasHermesList = this.runtime === 'hermes' && this.models?.length && !this.modelOption;
+    const modelOption = !models?.availableModels && !hasHermesList ? options.find((o) => o?.category === 'model' && o?.type === 'select') : null;
     if (modelOption?.id) {
       this.modelOption = modelOption.id;
       const efforts = configValues(option);
@@ -1574,14 +1733,16 @@ export class HermesAgent {
 
   onExit(code, signal, why) {
     const wasKilling = this.killing;
+    const wasSessionEnded = this.piSessionEnded;
+    this.piSessionEnded = false;
     // A confirmed switch survives either our stop or the old child exiting by itself.
-    const pendingMode = (this.runtime === 'gemini' || this.runtime === 'grok') && this.restartPending;
+    const pendingMode = (this.runtime === 'gemini' || this.runtime === 'grok' || this.runtime === 'codex') && this.restartPending;
     const modeRestart = pendingMode && !this.hub.stopping?.();
     if (pendingMode) this.restartPending = false;
     const keepQueued = modeRestart || this.geminiModeRestart;
     // Its app never took it in: no work of its own runs, its messages wait in the journal. It is free to move, by hand
     // or by the Oasis (Hustler and Anorakdev, 25 Dec: it counted as busy for good, even after a restart).
-    if (!modeRestart && !this.switching && (!this.isReady || this.closedWhy)) {
+    if (!modeRestart && !this.switching && ((!this.isReady && !wasSessionEnded) || this.closedWhy)) {
       this.notOpened = this.stopHeld ? { why: STOPPED_OPENING, own: true } : this.closedWhy || (wasKilling ? { why: STOPPED_OPENING, own: true } : { why: why ? 'it could not be started' : 'it quit while it opened', own: false });
       this.notOpened.since = this.openingSince;
       this.killing = false;
@@ -1609,13 +1770,13 @@ export class HermesAgent {
         this.turnOpenAt = null;
         this.resumedAt = null;
         this.persist();
-        this.emit('notice', { subtype: 'mode', text: 'Gemini exited after Interrupt: the cancelled turn will not be replayed; waiting messages stay queued for the same session' });
+        this.emit('notice', { subtype: 'mode', text: `${this.label} exited after Interrupt: the cancelled turn will not be replayed; waiting messages stay queued for the same session` });
       } else {
         const queued = new Set(this.queue.map((it) => it.uuid));
         const replay = (this.hub.journal?.queuedFor(this.id) || []).filter((it) => active.has(it.uuid) && !queued.has(it.uuid));
         for (const it of replay) this.pendingUser.set(it.uuid, { text: it.text, sentAt: Date.now(), turnWasRunning: false, turnIndex: this.turnIndex });
         this.queue.unshift(...replay.map((it) => ({ uuid: it.uuid, text: it.text, images: loadPictures(it.images), picture: null, resume: it.resume === true, scheduled: it.scheduled || null })));
-        this.emit('notice', { subtype: 'mode', text: `Gemini exited before the confirmed mode switch: ${replay.length} interrupted message(s) retained in the journal and queued for the same session` });
+        this.emit('notice', { subtype: 'mode', text: `${this.label} exited before the confirmed restart: ${replay.length} interrupted message(s) retained in the journal and queued for the same session` });
       }
     }
     // What Hermes never saved stays in the journal; a mode restart also retains its in-memory next-turn queue.
@@ -1625,11 +1786,22 @@ export class HermesAgent {
     this.planUnhold();
     this.agySwitching = false;
     const wasPi = this.runtime === 'pi';
+    const wasTurnRunning = this.turnRunning;
+    const wasCompacting = this.piCompacting || this.piAutoCompacting;
+    const wasCompactMidTurn = this.piCompactMidTurn;
+    const hadTurnTools = (this.turnTools || 0) > 0;
+    const wasInterrupted = this.interrupted;
+    if (wasCompacting) this.piCompactGen += 1;
     this.piCompacting = false;
+    this.piAutoCompacting = false;
+    this.piCompactMidTurn = false;
     this.piCompactAfterTurn = false;
+    clearTimeout(this.piCompactTimer);
+    this.piCompactTimer = null;
     this.clearPiPoolWait();
     if (this.turnRunning) this.flushText();
     this.turnRunning = false;
+    this.interrupted = false;
     if (wasPi) this.wakePiPoolPeers();
     this.scheduledPending = null;
     this.scheduledRun = false;
@@ -1656,7 +1828,7 @@ export class HermesAgent {
           if (!this.proc) {
             this.geminiModeRestart = false;
             this.killing = false; // the old child is gone; a normal retry must not remain marked as stopping
-            this.emit('error', { message: `Gemini mode restart did not start: ${this.statusReason}` });
+            this.emit('error', { message: `${this.label} restart did not start: ${this.statusReason}` });
           }
         }
       }).catch((e) => {
@@ -1666,6 +1838,37 @@ export class HermesAgent {
         this.emit('error', { message: `mode restart failed: ${e.message}` });
       });
     } else if (this.geminiModeRestart) this.geminiModeRestart = false;
+    // A Pi whose compaction did not end (piRecover), whose process went while it compacted (pool or automatic), or whose
+    // session ended after a finished turn while follow-ups were already queued: started again AT MOST ONCE per waiting
+    // message, then stopped with an error he can read if it dies again. A stop/interrupt he pressed, or the engine
+    // closing, starts nothing.
+    const recover = this.piRecovering;
+    this.piRecovering = null;
+    const pendingUuids = wasPi ? (this.hub.journal?.queuedFor(this.id) || []).map((e) => e.uuid) : [];
+    const autoRecover = Boolean(recover || (wasCompacting && !wasKilling) || (wasSessionEnded && !wasKilling && pendingUuids.length > 0));
+    if (wasPi && !this.hub.stopping?.() && !this.stopHeld && !wasInterrupted && autoRecover) {
+      const exhausted = pendingUuids.length
+        ? pendingUuids.some((u) => this.piRecoveredUuids.has(u))
+        : this.piIdleCompactRecoveries >= 1;
+      const sessionOnly = wasSessionEnded && !recover && !wasCompacting;
+      if (exhausted) {
+        const msg = sessionOnly
+          ? 'Pi session ended again with queued work: send it a message to try once more'
+          : 'Pi stopped during compaction again: send it a message to try once more';
+        this.hub.log(`[${this.name}] ${msg}`);
+        this.setStatus(STATUS.ERROR, msg);
+        this.emit('notice', { subtype: 'compact-failed', text: sessionOnly
+          ? 'Pi ended its session twice with the same queued message. Stopped restarting automatically; your message is still queued.'
+          : 'Pi stopped during compaction twice for the same message. Stopped restarting automatically; your message is still queued.' });
+      } else {
+        if (pendingUuids.length) { for (const u of pendingUuids) this.piRecoveredUuids.add(u); }
+        else this.piIdleCompactRecoveries += 1;
+        if (wasTurnRunning && wasCompacting && (hadTurnTools || wasCompactMidTurn)) this.piContinueNote = PI_COMPACT_CONTINUE;
+        const why = recover?.why || (sessionOnly ? 'its session ended with queued work' : 'its process ended while it compacted');
+        this.killing = false;
+        this.sendChain = this.sendChain.then(() => this.piRestart(why)).catch((e) => this.hub.log(`[${this.name}] Pi could not be started again (${e.message})`));
+      }
+    }
   }
 
   /**
@@ -1769,6 +1972,35 @@ export class HermesAgent {
       return;
     }
     if (m.method === 'session/update') return this.onUpdate(m.params?.update || {});
+    if (m.method === '_x.ai/session_notification' && this.runtime === 'grok') {
+      if (m.params?.sessionId && this.sessionId && m.params.sessionId !== this.sessionId) return;
+      const u = m.params?.update;
+      const sel = Number(u?.context_window_selection);
+      if (u?.sessionUpdate === 'model_changed' && Number.isInteger(sel) && sel > 0) {
+        clearTimeout(this.grokContextTimer);
+        this.grokContextTimer = null;
+        this.resolvedContextWindow = sel;
+        this.grokContextAppliedAtMs = Date.now();
+        const used = this.lastContext?.usedTokens ?? 0;
+        this.lastContext = this.withNote({ usedTokens: used, maxTokens: sel, percent: Math.round((used / sel) * 1000) / 10, model: this.resolvedModel });
+        if (!this.replaying) {
+          this.emit('context', this.lastContext);
+          // While a newer context switch is queued or in flight, never emit applied: 'now' (which would
+          // clear pending state on listeners); carry the live resolvedContextWindow alongside the pending target.
+          const pendingTarget = this.pendingContextWindowTarget();
+          if (pendingTarget !== null) {
+            this.emit('contextWindow', {
+              contextWindow: pendingTarget === 'default' ? null : pendingTarget,
+              resolvedContextWindow: this.resolvedContextWindow,
+              applied: 'after this turn',
+            });
+          } else {
+            this.emit('contextWindow', { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied: 'now' });
+          }
+        }
+      }
+      return;
+    }
     if (m.method === 'session/request_permission' && m.id != null) return this.onPermission(m.id, m.params || {});
     // We said we have no file system or terminal for it (initialize): anything else it asks is not handled here.
     if (m.id != null) {
@@ -1822,8 +2054,9 @@ export class HermesAgent {
       }
       case 'user_message_chunk': {
         // Only during session/load: the old conversation, as it is replayed.
-        const text = u.content?.type === 'text' ? u.content.text : '';
-        if (!text || !this.replaying) return;
+        const raw = u.content?.type === 'text' ? u.content.text : '';
+        if (!raw || !this.replaying) return;
+        const text = this.runtime === 'hermes' ? hermesReplayText(raw) : raw;
         // Each prompt block comes back on its own: the engine's notes (voice, who you are, eyes, the village) are not
         // something anyone said (Summoner, 30 Nov: codex1 showed 7 of 10 replayed user lines as bare notes).
         // Note-only: nothing but whole notes, each ending on its own closing bracket (the page's isOasisNoteOnly rule,
@@ -1846,6 +2079,13 @@ export class HermesAgent {
       case 'agent_thought_chunk':
         return; // reasoning text: not shown (the Claude runtime shows none either)
       case 'tool_call': {
+        if (this.runtime === 'hermes' && u.toolCallId) {
+          if (this.tools.has(u.toolCallId)) {
+            if (u.status === 'completed' || u.status === 'failed') this.endTool(u, history);
+            return;
+          }
+          this.finishedHermesTools.delete(u.toolCallId);
+        }
         this.flushText(history);
         if (this.planStderr && !this.replaying) this.planStderr.wentOn = true;
         if (this.runtime !== 'hermes') {
@@ -1882,10 +2122,39 @@ export class HermesAgent {
         return;
       case 'usage_update':
         if (typeof u.used === 'number' && typeof u.size === 'number' && u.size > 0) {
+          this.resolvedContextWindow = u.size;
           this.lastContext = this.withNote({ usedTokens: u.used, maxTokens: u.size, percent: Math.round((u.used / u.size) * 1000) / 10, model: this.resolvedModel });
           if (!this.replaying) this.emit('context', this.lastContext);
         }
         return;
+      case 'pi_compaction_state':
+        if (this.runtime === 'pi' && !this.replaying) {
+          this.piAutoCompacting = Boolean(u.active);
+          if (u.active && u.midTurn) this.piCompactMidTurn = true;
+          else if (!u.active) this.piCompactMidTurn = false;
+        }
+        return;
+      case 'pi_session_ended':
+        if (this.runtime === 'pi' && !this.replaying) {
+          if (this.isReady) this.piSessionEnded = true;
+          this.piAutoCompacting = false;
+          this.isReady = false;
+          if (!this.turnRunning && this.proc) {
+            try { this.proc.stdin.end(); } catch { /* already gone */ }
+          }
+        }
+        return;
+      case 'config_option_update': {
+        if (this.runtime !== 'hermes' || !this.isReady || this.replaying || !Array.isArray(u.configOptions)) return;
+        const before = this.resolvedModel;
+        const oldEffort = this.resolvedEffort;
+        const levels = this.modelRow(before)?.efforts.join(',');
+        this.readSessionState({ configOptions: u.configOptions });
+        if (before !== this.resolvedModel || oldEffort !== this.resolvedEffort || levels !== this.modelRow(this.resolvedModel)?.efforts.join(',')) {
+          this.emit('meta', { models: this.models, resolvedModel: this.resolvedModel, resolvedEffort: this.resolvedEffort });
+        }
+        return;
+      }
       case 'current_mode_update':
         if (u.currentModeId && !(this.runtime === 'grok' && u.currentModeId === 'default')) {
           const reported = this.reportedMode(u.currentModeId);
@@ -1906,6 +2175,12 @@ export class HermesAgent {
   }
 
   endTool(u, history = {}) {
+    // The editor and the gateway can both close a denied edit with the same toolCallId.
+    if (this.runtime === 'hermes' && u.toolCallId) {
+      if (this.finishedHermesTools.has(u.toolCallId)) return;
+      if (this.finishedHermesTools.size >= 256) this.finishedHermesTools.delete(this.finishedHermesTools.values().next().value);
+      this.finishedHermesTools.add(u.toolCallId);
+    }
     const name = this.tools.get(u.toolCallId) || toolName(u.title);
     this.tools.delete(u.toolCallId);
     const streamed = this.toolOut.get(u.toolCallId) || '';
@@ -2032,14 +2307,18 @@ export class HermesAgent {
       this.write({ jsonrpc: '2.0', id: rpcId, result: { outcome: { outcome: 'selected', optionId: once.optionId } } });
       return;
     }
-    // Hermes denies by itself after 60 s and says nothing: the card goes away then too. Other agents (Codex, Grok,
-    // Gemini) wait for the answer as long as it takes, like a Claude villager's card (Merge Goat, 28 Nov: dropping the
-    // card there would leave the agent waiting on a question nobody can see); an interrupt answers it "cancelled".
+    // 0.15 expired after 60 seconds. A 1.1.2 gateway can keep waiting long after the card
+    // disappears. 'cancelled' only detaches a viewer there. Select the offered one-time no.
     if (this.runtime === 'hermes') entry.timer = setTimeout(() => {
       if (this.permissions.get(requestId) !== entry) return;
       this.permissions.delete(requestId);
+      const deny = entry.options.find((o) => o.optionId === 'deny' && o.kind === 'reject_once');
+      try {
+        const outcome = deny ? { outcome: 'selected', optionId: deny.optionId } : { outcome: 'cancelled' };
+        this.write({ jsonrpc: '2.0', id: rpcId, result: { outcome } });
+      } catch { /* the process closed as the card expired */ }
       this.emit('permission.resolved', { requestId, behavior: 'expired', toolName: toolName(tc.title) });
-      this.emit('notice', { subtype: 'permission', text: `Hermes denied "${clip(String(tc.title || 'a command'), 120)}" by itself: nobody answered within 60 s.` });
+      this.emit('notice', { subtype: 'permission', text: 'The Oasis approval expired after 60 seconds without an answer.' });
       this.recomputeStatus();
     }, PERMISSION_MS);
     entry.timer?.unref?.();
@@ -2056,7 +2335,7 @@ export class HermesAgent {
       requestId: r.requestId, requestKind: 'permission', toolName: name, toolUseId: tc.toolCallId || null,
       input: tc.rawInput ?? { text: contentText(tc.content) }, summary: clip(String(tc.title || name), 300), description: contentText(tc.content) || null,
       suggestions: always ? [{ type: 'hermes', optionId: always.optionId, label: always.name }] : [], blockedPath: null, decisionReason: null,
-      expiresAt: this.runtime === 'hermes' ? r.receivedAt + PERMISSION_MS : null, // Hermes denies by itself after 60 s
+      expiresAt: this.runtime === 'hermes' ? r.receivedAt + (r.local ? ASK_MS : PERMISSION_MS) : null,
     };
   }
 
@@ -2156,6 +2435,7 @@ export class HermesAgent {
     if (!this.proc) return;
     if (this.permissions.size) return this.setStatus(STATUS.DECISION, 'permission');
     if (this.turnRunning) return this.setStatus(STATUS.WORKING, 'turn running');
+    if (this.piSessionEnded) return; // session ended; onExit sets the status immediately
     if (!this.isReady && this.reconnect.quiet && !this.pendingUser.size) return; // its line comes back quietly (lineDropped)
     if (!this.isReady) return this.setStatus(STATUS.WORKING, `opening the ${this.label} session`);
     if (this.netHeld && this.queue.length) return this.setStatus(STATUS.ERROR, waitWords(this.netHeld.reason, this.netHeld.since).status);
@@ -2202,7 +2482,10 @@ export class HermesAgent {
       sayWaiting(this, text, opts, stopping ? WAIT_WHY.restart : WAIT_WHY.restore);
       return { uuid: opts.uuid, parked: true };
     }
-    if (this.isGone()) return { uuid: opts.uuid, parked: true }; // moving: the harness it moves to sends it
+    if (this.isGone()) {
+      if (this.switchingNow && this.hub.isCurrent?.(this) !== false) sayWaiting(this, text, opts, WAIT_WHY.move);
+      return { uuid: opts.uuid, parked: true };
+    }
     // He stopped it while its app was opening: only he starts it again, not another agent or a wake-up.
     if (this.stopHeld && !this.proc && (opts.scheduled || (opts.from || fromWords(readOriginLine(text)?.words)).kind !== 'owner')) {
       sayWaiting(this, text, opts, WAIT_WHY.stopped, null);
@@ -2221,6 +2504,7 @@ export class HermesAgent {
       return { uuid: opts.uuid, parked: true };
     }
     if (!this.proc && this.geminiModeRestart) return this.deliver(text, opts);
+    if (this.proc && this.piSessionEnded) return { uuid: opts.uuid, parked: true };
     this.freshTries(opts.uuid);
     if (!this.proc) {
       this.start();
@@ -2313,6 +2597,10 @@ export class HermesAgent {
   /** The prompt for one turn: every queued message, with the engine's notes (voice, who you are) at the end. */
   compose(items) {
     const blocks = [];
+    if (this.piContinueNote && !items.every((it) => isCommand(it.text))) {
+      blocks.push({ type: 'text', text: this.piContinueNote });
+      this.piContinueNote = null;
+    }
     // Read already with me.mjs inbox while the last turn ran (inbox.js): said in front of it, so it is not done twice.
     const seen = new Map((this.hub.journal?.queuedFor(this.id) || []).filter((e) => typeof e.seenAt === 'number').map((e) => [e.uuid, e.seenAt]));
     for (const it of items) {
@@ -2327,7 +2615,7 @@ export class HermesAgent {
     }
     // The first message of each session, whoever it is from: its memory index and the Oasis-today page, handed in once
     // (memory.js handInNote; Anorak 3 Dec 11:45). Kept per session id, so a restart that loads the session repeats nothing.
-    if (!this.remote && this.sessionId && this.handedIn !== this.sessionId && !items.every((it) => isCommand(it.text))) {
+    if (!this.remote && !this.fence && this.sessionId && this.handedIn !== this.sessionId && !items.every((it) => isCommand(it.text))) {
       let note = null;
       try { note = handInNote({ memoryDir: memoryDirFor(this.cwd), todayFile: oasisTodayFile() }); } catch { note = null; }
       if (note) blocks.push({ type: 'text', text: note });
@@ -2358,11 +2646,12 @@ export class HermesAgent {
     }
     if (owner) {
       // Say.mjs only when an agent wrote (not a job, a script or a schedule; Tyler, 6 Dec).
-      const voiceNote = !fromOwner ? (this.speak ? villageNoteFor(this.turnFrom, true, this.ownerOpen) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
+      // A fenced agent has no script of this PC and no card to keep: what it needs is in its system prompt (fence.js).
+      const voiceNote = this.fence && !fromOwner ? null : !fromOwner ? (this.speak ? villageNoteFor(this.turnFrom, true, this.ownerOpen) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
       if (fromOwner) this.speakWentOff = false;
       // An agent on another machine answers agents with its gate's tool, not with a script of this PC.
       if (voiceNote) blocks.push({ type: 'text', text: this.remote ? voiceNote.replaceAll('say.mjs', 'say_to_agent') : voiceNote });
-      if (this.hub.character) {
+      if (this.hub.character && !this.fence) {
         let you = null;
         try { you = this.hub.character(this); } catch { you = null; }
         if (you?.note && (this.youDue || you.stamp !== this.youStamp)) {
@@ -2375,7 +2664,7 @@ export class HermesAgent {
         }
       }
       // Picking a voice is a script of this PC: not offered to an agent on another machine.
-      if (voiceNote === VOICE_NOTE && !this.remote && !this.voiceChoice && !this.voiceOffered) {
+      if (voiceNote === VOICE_NOTE && !this.remote && !this.fence && !this.voiceChoice && !this.voiceOffered) {
         this.voiceOffered = true;
         this.persist();
         blocks.push({ type: 'text', text: voicePickNote(VOICE_SCRIPT) });
@@ -2410,7 +2699,7 @@ export class HermesAgent {
   }
 
   pump() {
-    if (!this.proc || !this.isReady || this.turnRunning || this.piCompacting || this.restartPending || !this.queue.length) return;
+    if (!this.proc || !this.isReady || this.turnRunning || this.piCompacting || this.piSessionEnded || this.grokContextApplying || this.killing || this.piRecovering || this.restartPending || !this.queue.length) return;
     if (this.runtime === 'gemini' && !this.agyReady()) return;
     if (this.isGone()) return; // a plan timer that fires during a move sends nothing here
     if (this.planHeld) return this.recomputeStatus();
@@ -2421,7 +2710,7 @@ export class HermesAgent {
     // Everything waiting goes as one prompt, except a slash command, which goes alone.
     const cut = isCommand(this.queue[0].text) ? 1 : this.queue.findIndex((it) => isCommand(it.text));
     const items = this.queue.splice(0, cut > 0 ? cut : this.queue.length);
-    const before = { handedIn: this.handedIn, moveNote: this.moveNote, restartNote: this.restartNote, lateNote: this.lateNote, youDue: this.youDue };
+    const before = { handedIn: this.handedIn, moveNote: this.moveNote, restartNote: this.restartNote, piContinueNote: this.piContinueNote, lateNote: this.lateNote, youDue: this.youDue };
     const prompt = this.compose(items);
     this.turnSent = { items, ...before };
     this.turnTrial = trial;
@@ -2464,12 +2753,32 @@ export class HermesAgent {
 
   endTurn({ stopReason, usage, error, errorData, startedAt }) {
     this.flushText();
+    if (this.hermesGateway && usage && this.sessionId && Number.isSafeInteger(usage.totalTokens)) {
+      const previous = this.hermesTotals?.sessionId === this.sessionId ? this.hermesTotals.counts : null;
+      const { counts, delta } = hermesUsageDelta(usage, previous);
+      this.hermesTotals = { sessionId: this.sessionId, stamp: this.gatewayStamp, counts };
+      usage = this.needHermesBaseline ? null : delta;
+      this.needHermesBaseline = false;
+    }
     // The engine is closing, and its app answered that with "cancelled" (Grok) or an error: the turn was cut, not ended. As
     // when the process just goes away (Gemini), turnOpenAt and the journal keep it, and the next start tells it to carry on.
     // Elon lost a turn and the message in it this way (24 Dec, 21:58). A stop he pressed himself still ends it.
     if (this.hub.stopping?.() && !this.interrupted && (error || stopReason === 'cancelled')) return;
+    // A prompt raced a dead Pi session (pi_session_ended already arrived): keep its journal entry untouched and close
+    // the dead adapter so onExit recovers it once on a fresh Pi (no lost message, no false error turn).
+    if (this.runtime === 'pi' && this.piSessionEnded && error === 'no such session') {
+      this.turnSent = null;
+      this.turnItems = [];
+      this.turnRunning = false;
+      this.piAutoCompacting = false;
+      this.piCompactMidTurn = false;
+      if (this.proc) { try { this.proc.stdin.end(); } catch { /* already gone */ } }
+      return;
+    }
     // Refused because the plan ran out (plan-limit.js): looked for first, a Grok refusal says "Internal error" too.
-    const plan = this.interrupted || stopReason === 'cancelled' ? null : planRefusal({ runtime: this.runtime, error, data: errorData, reply: this.lastRaw, stderr: this.planStderr?.at >= startedAt ? this.planStderr.line : null, cutShort: !this.planStderr?.wentOn });
+    // What a fenced agent writes is never such a word: its model can write that line itself. Its model server's error counts.
+    const reply = this.fence ? '' : this.lastRaw;
+    const plan = this.interrupted || stopReason === 'cancelled' ? null : planRefusal({ runtime: this.runtime, error, data: errorData, reply, stderr: this.planStderr?.at >= startedAt ? this.planStderr.line : null, cutShort: !this.planStderr?.wentOn });
     // A turn another agent started, answered with tools and no text: Grok calls that an error, it is the reply the note
     // asks for (say.mjs, nothing in the reply). Not red (the owner, 6 Dec, via Animator: 'red, errored, then green
     // while other agents were prompting me'). His own turn with no text stays an error: he would see nothing.
@@ -2478,21 +2787,26 @@ export class HermesAgent {
       error = null;
       stopReason = 'end_turn';
     }
-    // Grok writes its session record as the turn ends: read it a moment later.
-    if (this.runtime === 'grok') { const t = setTimeout(() => this.readGrokContext(), 1500); t.unref?.(); }
+    // Grok writes its session record as the turn ends: read it a moment later (cancelling any older timer).
+    if (this.runtime === 'grok') {
+      clearTimeout(this.grokContextTimer);
+      this.grokContextTimer = setTimeout(() => { this.grokContextTimer = null; this.readGrokContext(); }, 1500);
+      this.grokContextTimer.unref?.();
+    }
     // Antigravity refuses over its usage limit with a normal-looking turn: that message is not answered (agy-quota.js).
     // A trial on a held line: a cloud app's answer proves the line (never Pi/Hermes, which may talk to a LAN host; Hacker 2097).
     const cloud = ['codex', 'gemini', 'grok'].includes(this.runtime);
-    const cutOff = this.turnTrial && !plan && !this.interrupted && stopReason !== 'cancelled' && !this.turnTools && (error || looksCutOff(this.lastText));
+    const refusal = this.runtime === 'gemini' && !this.interrupted && stopReason !== 'cancelled' ? quotaRefusal(error || this.lastText, { fromError: !!error }) : null;
+    const cutOff = this.turnTrial && !plan && !refusal && !this.interrupted && stopReason !== 'cancelled' && !this.turnTools && (error || looksCutOff(this.lastText));
     if (this.turnTrial && cloud && !cutOff && (this.turnTools || !error) && stopReason !== 'cancelled') this.hub.lineProven?.();
     const wasTrial = this.turnTrial;
     this.turnTrial = false;
-    const refusal = this.runtime === 'gemini' && !this.interrupted && stopReason !== 'cancelled' ? quotaRefusal(error || this.lastText, { fromError: !!error }) : null;
     let held = null;
     if (cutOff) { this.keepRefused(PLAN_CONTINUE); held = { text: '', first: false, line: true }; error = null; stopReason = 'end_turn'; }
+    else if (refusal?.rate) { held = this.planRefused({ kind: 'rate', resetMs: refusal.resetMs }); error = null; stopReason = 'end_turn'; }
     else if (refusal) { this.agyRefused(refusal); error = null; stopReason = 'end_turn'; }
     else if (plan) { held = this.planRefused(plan); error = null; stopReason = 'end_turn'; }
-    else if (this.planHome && !this.interrupted && stopReason !== 'cancelled' && !this.turnTools && signInRefusal({ runtime: this.runtime, error, data: errorData, reply: this.lastRaw })) {
+    else if (this.planHome && !this.interrupted && stopReason !== 'cancelled' && !this.turnTools && signInRefusal({ runtime: this.runtime, error, data: errorData, reply })) {
       // Moved here by the Oasis, and nobody is signed in: the message was not answered, it goes on with the agent.
       this.closedWhy = { why: 'it asks for a sign-in', own: false };
       this.failReason = `${this.label} asks for a sign-in`;
@@ -2503,8 +2817,8 @@ export class HermesAgent {
       if (!wasTrial && cloud && !this.interrupted && stopReason !== 'cancelled' && !this.turnTools && ((error && looksCutOff(error)) || (this.lastText.trim() && looksCutOff(this.lastText)))) {
         this.hub.onOtherNetworkFailure?.(this, error || this.lastText);
       }
-      if (!error) { this.agyMisses = 0; this.planMisses = 0; this.planProbe = false; this.planSaid = false; if (stopReason !== 'cancelled' && !this.interrupted) this.hub.appWorked?.(this.runtime); }
-      for (const uuid of this.turnItems || []) this.hub.journal?.done(this.id, uuid);
+      if (!error) { this.agyMisses = 0; this.planMisses = 0; this.planProbe = false; this.planSaid = false; if (stopReason !== 'cancelled' && !this.interrupted) { this.hub.appWorked?.(this.runtime); this.piIdleCompactRecoveries = 0; } }
+      for (const uuid of this.turnItems || []) { this.hub.journal?.done(this.id, uuid); this.piRecoveredUuids.delete(uuid); }
     }
     // Any other Pi or Hermes error that quotes the provider: said in fixed words.
     if (error && (this.runtime === 'pi' || this.runtime === 'hermes') && providerFailure(error)) error = `Its model server did not answer: ${failureWords(error)}`;
@@ -2550,6 +2864,8 @@ export class HermesAgent {
     this.turnMarked = false; this.turnLine = null;
     this.lastOutcome = { ...ev, at: Date.now() };
     this.turnRunning = false;
+    this.piAutoCompacting = false;
+    this.piCompactMidTurn = false;
     this.turnOpenAt = null;
     this.resumedAt = null;
     this.scheduledRun = false;
@@ -2559,8 +2875,19 @@ export class HermesAgent {
     this.persist();
     this.recomputeStatus();
     if (this.runtime === 'pi') this.onPiTurnEnded();
+    if (this.runtime === 'grok' && this.pendingContextWindow !== undefined && this.proc && this.isReady && !this.closedWhy && !this.restartPending) {
+      const queued = this.pendingContextWindow;
+      this.pendingContextWindow = undefined;
+      void this.applyGrokContextWindow(queued).catch((e) => this.hub.log(`[${this.name}] queued context window not applied: ${e.message}`)).finally(() => {
+        if (!this.turnRunning && this.queue.length) this.pump();
+      });
+      return;
+    }
     if (this.closedWhy) this.kill({ now: true });
     else if (this.restartPending) this.kill();
+    else if (this.runtime === 'pi' && this.piSessionEnded) {
+      if (this.proc) { try { this.proc.stdin.end(); } catch { /* already gone */ } }
+    }
     else if (this.queue.length) this.pump();
     else if (this.hub.scheduleCheck) setTimeout(() => this.hub.scheduleCheck(this), 1500).unref?.();
   }
@@ -2593,6 +2920,18 @@ export class HermesAgent {
     return null;
   }
 
+  /** The coordinator's margin: the pool plan's (pi-context.js piPoolPlan) where one stands, else pi-pool.js's default. */
+  piPoolMargin() {
+    for (const p of [this, ...this.piPoolPeers()]) {
+      const m = p.piContextConfig?.poolSafetyMargin;
+      if (Number.isFinite(m) && m > 0) return m;
+    }
+    return undefined;
+  }
+
+  /** How long a peer waits for a compaction: until it has ended (it is woken then), at most past the recovery. */
+  piCompactWaitMs() { return COMPACT_RECOVERY_MS + COMPACT_WAIT_GRACE_MS; }
+
   piPoolSnapshot(selfAsIdle = false) {
     return this.piPoolPeers()
       .filter((p) => p.proc && p.isReady)
@@ -2601,8 +2940,8 @@ export class HermesAgent {
         name: p.name,
         usedTokens: p.lastContext?.usedTokens || 0,
         idle: selfAsIdle && p.id === this.id
-          ? (!p.turnRunning && !p.piCompacting && !p.killing && !p.restartPending)
-          : (p.isIdle() && !p.piCompacting),
+          ? (!p.turnRunning && !p.piCompacting && !p.killing && !p.piRecovering && !p.restartPending)
+          : (p.isIdle() && !p.piCompacting && !p.killing && !p.piRecovering),
         compacting: Boolean(p.piCompacting),
       }));
   }
@@ -2636,16 +2975,31 @@ export class HermesAgent {
     }
   }
 
+  /**
+   * A compaction for the pool. It is over only when Pi answers (done or failed) or the process goes (onExit): a clock that
+   * runs out is no answer (Conrad, 31 Dec: after the old 90 s the next prompt went in while Pi still compacted and was
+   * refused, so that message was lost, and the compaction ended 76 s later anyway). Until then its own messages stay
+   * queued (pump) and a peer that needs the room waits for it. One still open after COMPACT_RECOVERY_MS is ended for it
+   * (piRecover): its process is started again once, and what waits goes out after that, once.
+   */
   async compactForPool(poolTokens) {
-    if (this.runtime !== 'pi' || !this.proc || !this.isReady || this.turnRunning || this.piCompacting) return false;
+    if (this.runtime !== 'pi' || !this.proc || !this.isReady || this.turnRunning || this.piCompacting || this.killing || this.piRecovering) return false;
     const proc = this.proc;
     const before = this.lastContext?.usedTokens || 0;
+    const gen = ++this.piCompactGen;
     this.piCompacting = true;
     this.piCompactAfterTurn = false;
     this.hub.log(`[${this.name}] shared KV pool: compacting idle thread (${before} tokens, pool ${poolTokens})`);
+    clearTimeout(this.piCompactTimer);
+    this.piCompactTimer = setTimeout(() => {
+      this.piCompactTimer = null;
+      if (this.piCompacting && this.piCompactGen === gen && this.proc === proc && !this.killing && !this.piRecovering) this.piRecover(`its compaction did not end in ${Math.round(COMPACT_RECOVERY_MS / 60_000)} minutes`);
+    }, COMPACT_RECOVERY_MS);
+    this.piCompactTimer.unref?.();
+    const current = () => this.proc === proc && this.piCompactGen === gen && !this.killing && !this.piRecovering;
     try {
-      const r = await this.call('session/compact', { sessionId: this.sessionId }, 90000);
-      if (this.proc !== proc) return false;
+      const r = await this.call('session/compact', { sessionId: this.sessionId }, 0);
+      if (!current()) return false;
       const after = typeof r?.estimatedTokensAfter === 'number' && Number.isFinite(r.estimatedTokensAfter) ? Math.round(r.estimatedTokensAfter) : null;
       const beforeActual = typeof r?.tokensBefore === 'number' && Number.isFinite(r.tokensBefore) ? Math.round(r.tokensBefore) : before;
       const maxTokens = this.lastContext?.maxTokens || this.piContextConfig?.contextWindow || null;
@@ -2655,15 +3009,42 @@ export class HermesAgent {
       }
       this.emit('notice', { subtype: 'compacted', text: poolCompactNotice({ targetName: this.name, beforeTokens: beforeActual, afterTokens: after, poolTokens }) });
       this.hub.log(`[${this.name}] shared KV pool compaction done (${beforeActual} -> ${after ?? '?'} tokens)`);
+      this.piIdleCompactRecoveries = 0;
       return true;
     } catch (e) {
+      if (!current()) return false; // its process went: onExit ended this compaction and decides what follows
       this.hub.log(`[${this.name}] shared KV pool compaction failed: ${providerFailure(e.message) ? failureWords(e.message) : e.message}`);
       return false;
     } finally {
-      this.piCompacting = false;
-      this.wakePiPoolPeers();
-      if (this.queue.length && !this.turnRunning) this.pump();
+      if (current()) {
+        clearTimeout(this.piCompactTimer);
+        this.piCompactTimer = null;
+        this.piCompacting = false;
+        this.wakePiPoolPeers();
+        if (this.queue.length && !this.turnRunning) this.pump();
+      }
     }
+  }
+
+  /** A compaction that did not end: invalidate it, keep the queue closed through exit, and restart once in onExit (piRestart). */
+  piRecover(why) {
+    if (!this.proc || this.piRecovering) return;
+    this.piCompactGen += 1;
+    clearTimeout(this.piCompactTimer);
+    this.piCompactTimer = null;
+    this.piRecovering = { why };
+    this.hub.log(`[${this.name}] ${why}: Pi is started again once; what waits goes out after that`);
+    this.emit('notice', { subtype: 'compact-failed', text: `Its compaction did not end (${why}). Pi is started again; the messages that wait for it go out after that, once.` });
+    this.kill({ now: true });
+  }
+
+  /** Started again after a compaction that did not end, or whose process went: the journal's messages go out once (flushLeftovers). */
+  async piRestart(why) {
+    if (this.proc || this.settingUp || this.isGone() || this.hub.stopping?.() || this.stopHeld) return;
+    this.hub.log(`[${this.name}] starting Pi again (${why})`);
+    this.start();
+    await this.untilSetUp();
+    if (this.proc) await this.flushLeftovers({ resume: false });
   }
 
   piPoolReady() {
@@ -2672,7 +3053,7 @@ export class HermesAgent {
     if (this.piCompacting || this.piPoolWaiting) return false;
     const firstId = this.queue[0]?.uuid || null;
     const peers = this.piPoolPeers();
-    const decision = evaluatePoolBeforeTurn({ selfId: this.id, peers: this.piPoolSnapshot(true), poolTokens });
+    const decision = evaluatePoolBeforeTurn({ selfId: this.id, peers: this.piPoolSnapshot(true), poolTokens, safetyMargin: this.piPoolMargin() });
 
     if (decision.action === 'proceed') {
       this.piPoolAttemptedFor = null;
@@ -2690,7 +3071,8 @@ export class HermesAgent {
         return true;
       }
       this.hub.log(`[${this.name}] shared KV pool (${decision.totalUsed}/${poolTokens}): waiting on ${decision.waitForName} (${decision.action})`);
-      this.armPiPoolWait(POOL_WAIT_TIMEOUT_MS, firstId);
+      // A compaction is waited for until it ends; a busy peer's turn only as long as before.
+      this.armPiPoolWait(decision.action === 'wait_compacting' ? this.piCompactWaitMs() : POOL_WAIT_TIMEOUT_MS, firstId);
       return false;
     }
     if (decision.action === 'compact') {
@@ -2701,7 +3083,7 @@ export class HermesAgent {
       this.piPoolAttemptedFor = firstId;
       const target = peers.find((p) => p.id === decision.targetId);
       if (!target) return true;
-      this.armPiPoolWait(95000, firstId);
+      this.armPiPoolWait(this.piCompactWaitMs(), firstId);
       void target.compactForPool(poolTokens).finally(() => {
         this.clearPiPoolWait();
         this.pump();
@@ -2716,7 +3098,7 @@ export class HermesAgent {
     if (!poolTokens) return;
     const peers = this.piPoolPeers();
     const forcedIds = peers.filter((p) => p.piCompactAfterTurn).map((p) => p.id);
-    const decision = evaluatePoolAfterTurn({ peers: this.piPoolSnapshot(false), poolTokens, forcedIds });
+    const decision = evaluatePoolAfterTurn({ peers: this.piPoolSnapshot(false), poolTokens, forcedIds, safetyMargin: this.piPoolMargin() });
     if (decision.action === 'compact') {
       const target = peers.find((p) => p.id === decision.targetId);
       if (target) {
@@ -2733,7 +3115,7 @@ export class HermesAgent {
     const waits = () => this.hub.journal?.queuedFor(this.id) || [];
     // Still opening, or its app just gave up and the Oasis is about to move it: there is no turn to stop, so the start
     // itself ends (Stop always frees it: Anorakdev, 25 Dec), and nothing that waits goes on by itself.
-    if (this.proc ? !this.isReady && !this.restartPending && !this.geminiModeRestart : (this.notOpened || this.stopHeld || this.settingUp) && waits().length && (cancelQueued || !this.stopHeld)) {
+    if (this.proc ? !this.isReady && !this.piSessionEnded && !this.restartPending && !this.geminiModeRestart : (this.notOpened || this.stopHeld || this.settingUp) && waits().length && (cancelQueued || !this.stopHeld)) {
       if (cancelQueued && !byOwner) return { ok: false, error: 'only the owner can drop waiting messages' };
       const had = waits();
       if (cancelQueued) {
@@ -2789,11 +3171,26 @@ export class HermesAgent {
 
   /**
    * A model and an effort onto the running session, apart: Codex lists each effort as base[effort], so one set_model;
-   * Grok takes its model, then its effort option. Only what changed is sent.
+   * Grok takes its model (carrying _meta.contextWindow when selected), then its effort option. Only what changed is sent.
    */
-  async applyModelAndEffort(model, effort) {
+  async applyModelAndEffort(model, effort, { forceContextWindow = false } = {}) {
     if (!this.sessionId || !model) return;
     const { base, effort: inId } = splitModelId(model);
+    // A gateway's set_model reply is empty. Only its active model advertises effort levels.
+    // Read the new model's options before selecting its effort, including during session/open
+    // when config notifications are still suppressed.
+    if (this.hermesModelConfig && base !== this.resolvedModel) {
+      const res = await this.call('session/set_config_option', {sessionId: this.sessionId, configId: 'model', value: base});
+      const opts = res?.configOptions;
+      if (!Array.isArray(opts) || !opts.some(o => o?.id === 'model' && o.currentValue === base)) {
+        throw new Error('Hermes did not confirm the requested model');
+      }
+      this.resolvedModel = base;
+      this.resolvedEffort = this.effortOption = null;
+      const active = this.modelRow(base);
+      if (active) { active.efforts = []; active.defaultEffort = null; }
+      this.readSessionState({configOptions: opts});
+    }
     const row = this.modelRow(base);
     const want = effortFor(row, effort || inId || this.resolvedEffort);
     // The tool takes 'model[effort]' as one id when it lists it so (Codex's adapter, also when it reports an effort
@@ -2807,12 +3204,21 @@ export class HermesAgent {
       }
       return;
     }
-    if (base !== this.resolvedModel) {
+    const grokCtx = this.runtime === 'grok' && (this.contextWindow !== null || forceContextWindow)
+      ? this.grokContextTargetFor(row, this.contextWindow)
+      : null;
+    if (base !== this.resolvedModel || (this.runtime === 'grok' && forceContextWindow && grokCtx)) {
       if (this.modelOption) {
         // A model listed as a config option (OpenCode) is set through it; its answer carries the new model's efforts.
         const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.modelOption, value: base });
         if (Array.isArray(res?.configOptions)) this.readSessionState({ configOptions: res.configOptions });
-      } else await this.call('session/set_model', { sessionId: this.sessionId, modelId: base });
+      } else {
+        await this.call('session/set_model', {
+          sessionId: this.sessionId,
+          modelId: base,
+          ...(grokCtx ? { _meta: { contextWindow: grokCtx } } : {}),
+        });
+      }
       this.resolvedModel = base;
     }
     if (this.effortOption && want && want !== this.resolvedEffort) {
@@ -2821,6 +3227,163 @@ export class HermesAgent {
       const now = (Array.isArray(res?.configOptions) ? res.configOptions : []).find((o) => o?.id === this.effortOption)?.currentValue;
       this.resolvedEffort = this.levelNow(typeof now === 'string' ? now : want);
     }
+  }
+
+  grokContextWindowsFor(model = this.model || this.resolvedModel) {
+    const base = splitModelId(model).base;
+    if (!base) return { list: [], def: null };
+    const row = this.modelRow(base);
+    if (row) {
+      return row.contextWindows?.length
+        ? { list: row.contextWindows, def: row.defaultContextWindow ?? row.contextWindows[0] }
+        : { list: [], def: null };
+    }
+    const seen = seenModels.get('grok');
+    const found = (seen?.list || []).find((m) => m.id === base);
+    if (found?.contextWindows?.length) return { list: found.contextWindows, def: found.defaultContextWindow ?? found.contextWindows[0] };
+    return { list: [], def: null };
+  }
+
+  grokContextTargetFor(row, wanted) {
+    const list = row ? (row.contextWindows || []) : this.grokContextWindowsFor(this.model || this.resolvedModel).list;
+    if (!list.length) return null;
+    if (wanted && list.includes(wanted)) return wanted;
+    if (wanted === null) return row?.defaultContextWindow ?? list[0];
+    return null;
+  }
+
+  pendingContextWindowTarget() {
+    const queued = this.pendingContextWindow !== undefined ? this.pendingContextWindow : this.applyingContextWindow;
+    if (queued === undefined) return null;
+    if (queued !== null) return queued;
+    if (this.runtime === 'grok') {
+      const base = splitModelId(this.model || this.resolvedModel).base;
+      const target = base ? this.grokContextTargetFor(this.modelRow(base), null) : null;
+      if (target) return target;
+    }
+    return 'default';
+  }
+
+  async applyGrokContextWindow(wanted) {
+    if (!this.proc || !this.isReady || !this.sessionId) return;
+    const base = splitModelId(this.model || this.resolvedModel).base;
+    if (!base) return;
+    const row = this.modelRow(base);
+    const target = this.grokContextTargetFor(row, wanted);
+    if (!target) {
+      const err = new Error(`This Grok model does not offer context size ${formatContextTokens(wanted)}.`);
+      this.emit('notice', { subtype: 'context', text: err.message });
+      throw err;
+    }
+    const seq = ++this.grokContextSeq;
+    const prevResolved = this.resolvedContextWindow;
+    this.grokContextApplying = true;
+    this.applyingContextWindow = wanted;
+    try {
+      await this.call('session/set_model', { sessionId: this.sessionId, modelId: base, _meta: { contextWindow: target } });
+    } catch (e) {
+      if (this.grokContextSeq !== seq) return;
+      this.emit('notice', { subtype: 'context', text: `Grok refused context size ${formatContextTokens(wanted)}: ${e.message}` });
+      this.emit('contextWindow', { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied: 'failed' });
+      throw e;
+    } finally {
+      if (this.grokContextSeq === seq) {
+        this.grokContextApplying = false;
+        this.applyingContextWindow = undefined;
+      }
+    }
+    if (this.grokContextSeq !== seq) {
+      // A newer switch is still in flight: record this accepted intermediate size quietly without clearing the newer pending target.
+      if (this.grokContextApplying) {
+        this.contextWindow = wanted;
+        this.persist();
+      }
+      return;
+    }
+    this.contextWindow = wanted;
+    this.persist();
+    // Read the size back from Grok: _x.ai/session_notification model_changed.context_window_selection updates
+    // resolvedContextWindow and lastContext live; never fabricate a size the app did not report back.
+    if (this.resolvedContextWindow === prevResolved && this.resolvedContextWindow !== target) {
+      this.readGrokContext();
+    }
+    this.emit('contextWindow', { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied: 'now' });
+  }
+
+  async setContextWindow(value) {
+    const grokAllowed = this.runtime === 'grok' ? this.grokContextWindowsFor().list : null;
+    const check = validateContextWindow(this.runtime, value, grokAllowed);
+    if (!check.ok) return { ok: false, error: check.error };
+    const next = check.value;
+
+    if (this.runtime === 'codex') {
+      if (this.remote || this.command) return { ok: false, error: 'Codex context size requires a local managed Codex process.' };
+      if (this.geminiModeRestart || (this.restartPending && this.killing)) {
+        return { ok: false, error: 'Codex is restarting for a context size change right now: pick again in a few seconds' };
+      }
+      if (this.proc && !this.isReady && !this.restartPending) {
+        return { ok: false, error: 'Codex is opening its session: wait a moment before changing its context size' };
+      }
+      if (this.proc && this.sessionId && !this.canLoad) {
+        return { ok: false, error: 'Codex cannot restart this session safely: session/load is required' };
+      }
+      // If a restart was waiting for this turn to end and the user switched back to the already-running size, cancel the restart.
+      if (this.restartPending && !this.killing && next === this.codexLaunchContextWindow) {
+        this.restartPending = false;
+        this.mustLoad = false;
+        this.contextWindow = next;
+        this.persist();
+        this.emit('contextWindow', { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied: 'now' });
+        return { ok: true, data: { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied: 'now' } };
+      }
+      if (next === this.contextWindow && !this.restartPending) {
+        return { ok: true, data: { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied: 'unchanged' } };
+      }
+      this.contextWindow = next;
+      this.persist();
+      let applied = 'on next start';
+      if (this.proc) {
+        if (this.sessionId) this.mustLoad = true;
+        this.restartPending = true;
+        if (this.turnRunning) {
+          applied = 'after this turn';
+        } else {
+          applied = 'now';
+          this.lastContext = null;
+          this.resolvedContextWindow = null;
+          this.kill();
+        }
+      }
+      this.emit('contextWindow', { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied });
+      this.emit('notice', { subtype: 'context', text: `Codex context size set to ${formatContextTokens(next)} (${applied}; same thread).` });
+      return { ok: true, data: { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied } };
+    }
+
+    if (this.runtime === 'grok') {
+      if (!this.proc || !this.isReady || !this.sessionId) {
+        this.contextWindow = next;
+        this.pendingContextWindow = undefined;
+        this.persist();
+        this.emit('contextWindow', { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied: 'on next start' });
+        return { ok: true, data: { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied: 'on next start' } };
+      }
+      if (this.turnRunning) {
+        this.pendingContextWindow = next;
+        this.emit('contextWindow', { contextWindow: next, resolvedContextWindow: this.resolvedContextWindow, applied: 'after this turn' });
+        return { ok: true, data: { contextWindow: next, resolvedContextWindow: this.resolvedContextWindow, applied: 'after this turn' } };
+      }
+      this.pendingContextWindow = undefined;
+      try {
+        await this.applyGrokContextWindow(next);
+      } catch (e) {
+        return { ok: false, error: e.message };
+      } finally {
+        if (!this.turnRunning && this.queue.length) this.pump();
+      }
+      return { ok: true, data: { contextWindow: this.contextWindow, resolvedContextWindow: this.resolvedContextWindow, applied: 'now' } };
+    }
+
+    return { ok: false, error: `Context size cannot be changed on ${this.runtime} here.` };
   }
 
   /** Pi with no level picked says 'default': it runs with none that it knows of. */
@@ -2847,6 +3410,10 @@ export class HermesAgent {
     } catch (e) { return { ok: false, error: e.message }; }
     if (stays) this.keptClaude = { ...this.keptClaude, agyStays: true };
     this.model = base;
+    if (this.runtime === 'grok' && this.contextWindow) {
+      const allowed = this.grokContextWindowsFor(base).list;
+      if (!allowed.includes(this.contextWindow)) this.contextWindow = null;
+    }
     // His pick ends a stand-in, and asks that quota again at once (he may have bought credits).
     if (this.runtime === 'gemini') { (this.hub.agyPools || agyPools).clear(poolOf(base)); this.agyMisses = 0; }
     this.agyStandIn = null;
@@ -2996,7 +3563,7 @@ export class HermesAgent {
     const waiting = this.moveNote || this.restartNote;
     if (!waiting) return c;
     let start = null;
-    try { start = this.remote || (this.sessionId && this.handedIn === this.sessionId) ? null : handInNote({ memoryDir: memoryDirFor(this.cwd), todayFile: oasisTodayFile() }); } catch { /* without it */ }
+    try { start = this.remote || this.fence || (this.sessionId && this.handedIn === this.sessionId) ? null : handInNote({ memoryDir: memoryDirFor(this.cwd), todayFile: oasisTodayFile() }); } catch { /* without it */ }
     return contextWithNote(c, start ? `${waiting}\n${start}` : waiting, this.resolvedModel || this.model);
   }
 
@@ -3005,7 +3572,17 @@ export class HermesAgent {
     if (this.runtime !== 'grok' || this.remote || !this.sessionId) return;
     const c = grokContextOf(this.sessionId);
     if (!c) return;
-    const now = this.withNote({ ...c, model: this.resolvedModel });
+    // Never let a stale signals.json written before a live model_changed switch overwrite the live window.
+    let sigMtime = 0;
+    try {
+      const evFile = grokEventsFile(this.sessionId);
+      if (evFile) sigMtime = fs.statSync(path.join(path.dirname(evFile), 'signals.json')).mtimeMs;
+    } catch { /* ignore */ }
+    const staleBeforeSwitch = Boolean(this.resolvedContextWindow && this.grokContextAppliedAtMs && sigMtime < this.grokContextAppliedAtMs);
+    const maxTokens = staleBeforeSwitch ? this.resolvedContextWindow : c.maxTokens;
+    const percent = maxTokens > 0 ? Math.round((c.usedTokens / maxTokens) * 1000) / 10 : c.percent;
+    if (!staleBeforeSwitch && c.maxTokens > 0) this.resolvedContextWindow = c.maxTokens;
+    const now = this.withNote({ ...c, maxTokens, percent, model: this.resolvedModel });
     const changed = now.usedTokens !== this.lastContext?.usedTokens || now.maxTokens !== this.lastContext?.maxTokens || now.estimate !== this.lastContext?.estimate;
     this.lastContext = now;
     if (changed) this.emit('context', this.lastContext);
@@ -3050,6 +3627,7 @@ export class HermesAgent {
     this.handedIn = null;
     this.youDue = true;
     this.lastContext = null;
+    this.piContinueNote = null;
     this.piContextProbed = false;
     this.piContextConfig = null;
     this.piProbed = null; // what its server said of itself (probeLlamaServerContext)
@@ -3066,6 +3644,11 @@ export class HermesAgent {
     this.reconnect.quiet = false;
     if (!this.proc && this.settingUp) this.hold(WAIT_WHY.stopped); // a second message in the chain would start it
     if (!this.proc) { this.setupStop = Boolean(this.settingUp); this.setStatus(STATUS.IDLE, 'stopped'); return; }
+    if (this.piCompacting) {
+      this.piCompactGen += 1;
+      clearTimeout(this.piCompactTimer);
+      this.piCompactTimer = null;
+    }
     this.killing = true;
     const proc = this.proc;
     if (now) { killTree(proc); return; }

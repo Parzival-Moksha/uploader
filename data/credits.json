@@ -1,10 +1,10 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2026-12-28T16:16:13+01:00",
+ "generatedAt": "2027-01-01T03:25:18+01:00",
  "summary": {
-  "totalEntries": 189,
-  "thirdPartyProjects": 160,
-  "attributionStrictlyRequired": 5,
+  "totalEntries": 195,
+  "thirdPartyProjects": 162,
+  "attributionStrictlyRequired": 4,
   "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
  },
  "categories": {
@@ -937,6 +937,19 @@
     ]
    },
    {
+    "id": "public-favicon-ico",
+    "title": "favicon.ico",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/favicon.ico"
+    ]
+   },
+   {
     "id": "public-favicon-svg",
     "title": "favicon.svg",
     "author": "the Oasis",
@@ -1088,13 +1101,38 @@
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": [
-     "public/icons/oasis-local-192.png",
-     "public/icons/oasis-local-48.png",
-     "public/icons/oasis-local-512.png",
-     "public/icons/oasis-local-apple-180.png",
-     "public/icons/oasis-local-maskable-512.png",
-     "public/icons/oasis-local.ico"
-    ]
+     "public/icons/crest/crest-3d-16.png",
+     "public/icons/crest/crest-3d-180.png",
+     "public/icons/crest/crest-3d-192.png",
+     "public/icons/crest/crest-3d-32.png",
+     "public/icons/crest/crest-3d-48.png",
+     "public/icons/crest/crest-3d-512.png",
+     "public/icons/crest/crest-3d.ico",
+     "public/icons/crest/crest-collab-16.png",
+     "public/icons/crest/crest-collab-180.png",
+     "public/icons/crest/crest-collab-192.png",
+     "public/icons/crest/crest-collab-32.png",
+     "public/icons/crest/crest-collab-48.png",
+     "public/icons/crest/crest-collab-512.png",
+     "public/icons/crest/crest-collab.ico",
+     "public/icons/crest/crest-demo-16.png",
+     "public/icons/crest/crest-demo-180.png",
+     "public/icons/crest/crest-demo-192.png",
+     "public/icons/crest/crest-demo-32.png",
+     "public/icons/crest/crest-demo-48.png",
+     "public/icons/crest/crest-demo-512.png",
+     "public/icons/crest/crest-demo.ico",
+     "public/icons/crest/crest-forms-16.png",
+     "public/icons/crest/crest-forms-180.png",
+     "public/icons/crest/crest-forms-192.png",
+     "public/icons/crest/crest-forms-32.png",
+     "public/icons/crest/crest-forms-48.png",
+     "public/icons/crest/crest-forms-512.png",
+     "public/icons/crest/crest-forms.ico",
+     "public/icons/crest/crest-local-16.png",
+     "public/icons/crest/crest-local-180.png"
+    ],
+    "notes": "55 files"
    },
    {
     "id": "public-lipsync-wlipsync",
@@ -1201,11 +1239,6 @@
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": [
-     "public/thumbs/ac.jpg",
-     "public/thumbs/ac_side.jpg",
-     "public/thumbs/ac_stacked.jpg",
-     "public/thumbs/antenna1.jpg",
-     "public/thumbs/antenna2.jpg",
      "public/thumbs/av_alien_teen.jpg",
      "public/thumbs/av_amazonas.jpg",
      "public/thumbs/av_anna.jpg",
@@ -1230,9 +1263,14 @@
      "public/thumbs/av_dream_eater.jpg",
      "public/thumbs/av_dream_fighter.jpg",
      "public/thumbs/av_esktix.jpg",
-     "public/thumbs/av_eugenia.jpg"
+     "public/thumbs/av_eugenia.jpg",
+     "public/thumbs/av_evil_pendra.jpg",
+     "public/thumbs/av_eye_cleric.jpg",
+     "public/thumbs/av_eye_diviner.jpg",
+     "public/thumbs/av_eye_wizard.jpg",
+     "public/thumbs/av_franky.jpg"
     ],
-    "notes": "2100 files"
+    "notes": "1128 files"
    },
    {
     "id": "public-ui-keys-open",
@@ -1432,6 +1470,7 @@
     "usedIn": [
      "public/conjured/anorak-solstice-observatory.glb",
      "public/conjured/debugger-amethyst-choir-2.glb",
+     "public/conjured/demo-kintsugi-moon-2.glb",
      "public/conjured/demo-mosslight.glb",
      "public/conjured/demo-plaza-astrolabe.glb",
      "public/conjured/demo-plaza-celestial-arch.glb",
@@ -1440,7 +1479,9 @@
      "public/conjured/demo-plaza-floor.glb",
      "public/conjured/demo-plaza-lantern-pylon.glb",
      "public/conjured/demo-plaza-observatory-tree.glb",
-     "public/conjured/demo-sea-above.glb"
+     "public/conjured/demo-sea-above.glb",
+     "public/conjured/demo-suns-keyhole.glb",
+     "public/conjured/demo-upfall.glb"
     ]
    },
    {
@@ -1547,6 +1588,24 @@
      "public/models/fantasy-props/Bucket_Wooden_1.bin"
     ],
     "notes": "201 files"
+   },
+   {
+    "id": "public-models-forms",
+    "title": "models/forms",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: built from code (scripts/forms-arch/, no outside files); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/forms/forms-balustrade.glb",
+     "public/models/forms/forms-circle-plaza.glb",
+     "public/models/forms/forms-gate-arch.glb",
+     "public/models/forms/forms-orb-pedestal.glb",
+     "public/models/forms/forms-walkway-straight.glb",
+     "public/models/forms/forms-zigzag-curve.glb"
+    ]
    },
    {
     "id": "public-models-highlands-fantasy",
@@ -2097,6 +2156,48 @@
      "public/models/trains/Train Pack - April 2019/OBJ/RailwayTrack_Straight.obj",
      "public/models/trains/Train Pack - April 2019/Preview.png"
     ]
+   },
+   {
+    "id": "public-models-visa",
+    "title": "models/visa",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: built from code (scripts/visa-border/, no outside files); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/visa/visa-barrier-pylon.glb",
+     "public/models/visa/visa-body-scanner.glb",
+     "public/models/visa/visa-border-booth.glb",
+     "public/models/visa/visa-checkpoint-lamp.glb",
+     "public/models/visa/visa-checkpoint-road.glb",
+     "public/models/visa/visa-conveyor-belt.glb",
+     "public/models/visa/visa-desert-cactus.glb",
+     "public/models/visa/visa-desert-expanse.glb",
+     "public/models/visa/visa-desert-rock.glb",
+     "public/models/visa/visa-desert-scrub.glb",
+     "public/models/visa/visa-luggage-scale.glb",
+     "public/models/visa/visa-queue-stanchions.glb",
+     "public/models/visa/visa-suitcase-business.glb",
+     "public/models/visa/visa-suitcase-link.glb",
+     "public/models/visa/visa-suitcase-pleasure.glb"
+    ]
+   },
+   {
+    "id": "public-models-vr",
+    "title": "models/vr",
+    "author": "https://github.com/immersive-web/webxr-input-profiles and the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT (base generic-hand geometry from immersive-web/webxr-input-profiles, Copyright (c) 2019 Amazon; Oasis wizard-glove sculpt, rig, and textures MIT with the code; full notice in oasis-wizard-hands.LICENSE.txt beside the file)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/vr/oasis-wizard-hands.LICENSE.txt",
+     "public/models/vr/oasis-wizard-hands.glb"
+    ],
+    "notes": "https://github.com/immersive-web/webxr-input-profiles and the Oasis"
    }
   ],
   "avatars": [
@@ -2878,19 +2979,30 @@
    {
     "id": "public-fonts",
     "title": "fonts",
-    "author": "Rasmus Andersson, Inter",
+    "author": "The Android Open Source Project",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "SIL Open Font License 1.1 (the licence text of Inter, beside its font)",
+    "license": "Apache-2.0 (the licence text and notice of Droid Sans & Droid Serif, beside the fonts)",
     "licenseUrl": null,
-    "attributionRequired": true,
+    "attributionRequired": false,
     "usedIn": [
+     "public/fonts/Droid-Apache-2.0.txt",
      "public/fonts/Inter-OFL.txt",
+     "public/fonts/Three-Fonts-MAGENTA-LICENSE.txt",
+     "public/fonts/droid_sans_bold.typeface.json",
+     "public/fonts/droid_sans_regular.typeface.json",
+     "public/fonts/droid_serif_bold.typeface.json",
+     "public/fonts/droid_serif_regular.typeface.json",
      "public/fonts/gentilis_bold.typeface.json",
+     "public/fonts/gentilis_regular.typeface.json",
      "public/fonts/helvetiker_bold.typeface.json",
      "public/fonts/helvetiker_regular.typeface.json",
-     "public/fonts/inter-latin-700.woff"
-    ]
+     "public/fonts/inter-latin-700.woff",
+     "public/fonts/inter-regular-400.woff",
+     "public/fonts/optimer_bold.typeface.json",
+     "public/fonts/optimer_regular.typeface.json"
+    ],
+    "notes": "The Android Open Source Project (from three.js examples/fonts/droid/NOTICE)"
    },
    {
     "id": "public-fonts-emoji",
@@ -2920,7 +3032,7 @@
    {
     "id": "public-fonts-ui",
     "title": "fonts/ui",
-    "author": "Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono",
+    "author": "Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk, JetBrains Mono and Orbitron",
     "authorUrl": null,
     "sourceUrl": null,
     "license": "SIL Open Font License 1.1 (OFL.txt beside the files)",
@@ -2942,6 +3054,7 @@
      "public/fonts/ui/jetbrains-mono-latin.woff2",
      "public/fonts/ui/jetbrains-mono-vietnamese.woff2",
      "public/fonts/ui/oasis-ui-fonts.css",
+     "public/fonts/ui/orbitron-latin.woff2",
      "public/fonts/ui/space-grotesk-latin-ext.woff2",
      "public/fonts/ui/space-grotesk-latin.woff2",
      "public/fonts/ui/space-grotesk-vietnamese.woff2",
@@ -2951,7 +3064,7 @@
      "public/fonts/ui/static/cormorant-garamond-600.ttf",
      "public/fonts/ui/static/cormorant-garamond-700.ttf"
     ],
-    "notes": "Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono (their project authors)"
+    "notes": "Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk, JetBrains Mono and Orbitron (their project authors)"
    },
    {
     "id": "public-studio-pack-fonts",
@@ -3185,6 +3298,23 @@
     ]
    },
    {
+    "id": "public-thumbs-worlds",
+    "title": "thumbs/worlds",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: views rendered from the Oasis worlds below, including their own textures and skies. MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/thumbs/worlds/world-demo-commons.webp",
+     "public/thumbs/worlds/world-demo-kintsugi-moon.webp",
+     "public/thumbs/worlds/world-demo-oasis-dusk.webp",
+     "public/thumbs/worlds/world-demo-plaza.webp",
+     "public/thumbs/worlds/world-demo-upfall.webp"
+    ]
+   },
+   {
     "id": "public-ui",
     "title": "ui",
     "author": "the Oasis",
@@ -3225,7 +3355,25 @@
      "public/ui/cursors/glass/grab.png",
      "public/ui/cursors/glass/grab@2x.png"
     ],
-    "notes": "243 files"
+    "notes": "268 files"
+   },
+   {
+    "id": "public-ui-rail",
+    "title": "ui/rail",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis (5 deckled antique parchment button strips generated with Google Imagen/Nano Banana on the owner's plan, Dec 2026); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/ui/rail/parchment-btn-1.webp",
+     "public/ui/rail/parchment-btn-2.webp",
+     "public/ui/rail/parchment-btn-3.webp",
+     "public/ui/rail/parchment-btn-4.webp",
+     "public/ui/rail/parchment-btn-5.webp",
+     "public/ui/rail/parchment-sheet.webp"
+    ]
    }
   ],
   "user-generated": [

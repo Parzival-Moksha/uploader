@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-export type OasisSettingKey = 'missionsDir' | 'grillFile' | 'academyDir' | 'anorakProCwd' | 'studioDir' | 'studioAgent' | 'showsDir'
+export type OasisSettingKey = 'missionsDir' | 'grillFile' | 'academyDir' | 'anorakProCwd' | 'studioDir' | 'studioAgent' | 'showsDir' | 'pillRoot'
 
 const ENV: Record<OasisSettingKey, string> = {
   missionsDir: 'OASIS_MISSIONS_DIR',
@@ -17,6 +17,8 @@ const ENV: Record<OasisSettingKey, string> = {
   studioAgent: 'OASIS_STUDIO_AGENT',
   // The Studio's show files (show worlds, step 2: lib/studio/shows-server.ts), one per show; else data/shows.
   showsDir: 'OASIS_SHOWS_DIR',
+  // The 3D Pill Deck (lib/pill-deck/deck-server.ts): the harvest folder; else data/pill-deck.
+  pillRoot: 'OASIS_PILL_ROOT',
 }
 
 export function settingsFile(): string {

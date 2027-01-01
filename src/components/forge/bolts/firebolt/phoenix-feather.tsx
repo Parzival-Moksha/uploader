@@ -15,6 +15,7 @@
 import { useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
+import { VR_PHOENIX_FEATHER } from './vr-firebolt-look'
 
 export type PhoenixFeatherProjectile = {
   id: string
@@ -90,7 +91,7 @@ function getFeatherGeometry(): THREE.BufferGeometry {
   return featherGeomCache
 }
 
-export function PhoenixFeatherMesh({ projectile }: { projectile: PhoenixFeatherProjectile }) {
+export function PhoenixFeatherMesh({ projectile, vr = false }: { projectile: PhoenixFeatherProjectile; vr?: boolean }) {
   const groupRef = useRef<THREE.Group>(null)
   const wobbleRef = useRef<THREE.Group>(null)
 
@@ -110,6 +111,39 @@ export function PhoenixFeatherMesh({ projectile }: { projectile: PhoenixFeatherP
 
   const opacity = Math.max(0, Math.min(1, 1 - projectile.age / projectile.ttl))
   const geom = getFeatherGeometry()
+
+  if (vr) {
+    return (
+      <group ref={groupRef} position={projectile.position} quaternion={orientation}>
+        <group ref={wobbleRef}>
+          <mesh>
+            <sphereGeometry args={[VR_PHOENIX_FEATHER.haloRadius, 14, 10]} />
+            <meshBasicMaterial color={VR_PHOENIX_FEATHER.haloColor} transparent opacity={VR_PHOENIX_FEATHER.haloOpacity * opacity} depthWrite={false} />
+          </mesh>
+          <mesh geometry={geom}>
+            <meshStandardMaterial
+              vertexColors
+              emissive={VR_PHOENIX_FEATHER.mainEmissive}
+              emissiveIntensity={VR_PHOENIX_FEATHER.mainEmissiveIntensity}
+              transparent
+              opacity={opacity}
+              side={THREE.DoubleSide}
+            />
+          </mesh>
+          <mesh geometry={geom} rotation={[0, Math.PI / 6, 0]} scale={0.85}>
+            <meshStandardMaterial
+              vertexColors
+              emissive={VR_PHOENIX_FEATHER.mirrorEmissive}
+              emissiveIntensity={VR_PHOENIX_FEATHER.mirrorEmissiveIntensity}
+              transparent
+              opacity={opacity * VR_PHOENIX_FEATHER.mirrorOpacity}
+              side={THREE.DoubleSide}
+            />
+          </mesh>
+        </group>
+      </group>
+    )
+  }
 
   return (
     <group ref={groupRef} position={projectile.position} quaternion={orientation}>
@@ -148,10 +182,19 @@ export function PhoenixFeatherMesh({ projectile }: { projectile: PhoenixFeatherP
   )
 }
 
-export function PhoenixEmberMesh({ ember }: { ember: PhoenixEmber }) {
+export function PhoenixEmberMesh({ ember, vr = false }: { ember: PhoenixEmber; vr?: boolean }) {
   const t = Math.max(0, Math.min(1, ember.age / ember.ttl))
-  const opacity = Math.max(0, 0.95 * Math.pow(1 - t, 1.4))
+  const opacity = Math.max(0, (vr ? VR_PHOENIX_FEATHER.emberPeakOpacity : 0.95) * Math.pow(1 - t, 1.4))
   const scale = 0.05 + (1 - t) * 0.05
+  if (vr) {
+    const color = ember.hue < 0.5 ? VR_PHOENIX_FEATHER.emberEarlyColor : VR_PHOENIX_FEATHER.emberLateColor
+    return (
+      <mesh position={ember.position} scale={scale}>
+        <sphereGeometry args={[1, 6, 5]} />
+        <meshBasicMaterial color={color} transparent opacity={opacity} depthWrite={false} />
+      </mesh>
+    )
+  }
   const color = ember.hue < 0.5 ? '#ffe27a' : '#ff7a18'
   return (
     <mesh position={ember.position} scale={scale}>

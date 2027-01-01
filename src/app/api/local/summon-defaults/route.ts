@@ -12,6 +12,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { hermesInstallHome, hermesModelOf, oasisWorkspace, type HermesProfile } from '@/lib/village/summon-defaults'
 import { runtimeReport } from '@/lib/village/runtime-check'
+import { detectDesktopApps } from '@/lib/village/desktop-apps'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -53,5 +54,5 @@ export async function GET(request: NextRequest) {
   // The Oasis's README (the app folder the page server runs from): the Guide's card points at it.
   const readmeFile = path.join(process.cwd(), 'README.md')
   const readme = fs.existsSync(readmeFile) ? readmeFile : ''
-  return NextResponse.json({ home, workspace: oasisWorkspace(home, path), readme, platform: process.platform, hermes: hermesProfiles(), runtimes: runtimeReport() })
+  return NextResponse.json({ home, workspace: oasisWorkspace(home, path), readme, platform: process.platform, hermes: hermesProfiles(), runtimes: runtimeReport(), desktopApps: detectDesktopApps() })
 }

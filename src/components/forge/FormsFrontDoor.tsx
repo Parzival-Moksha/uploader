@@ -16,6 +16,8 @@ import { FORMS_DOOR_OPEN_EVENT, isFormsFrontDoorAltar } from '@/lib/spatial-web'
 import { isPublicGoogleFormUrl } from '@/lib/forms-url'
 import { formsDoorHint, formsDoorInReach } from '@/lib/forms-front-door-hint'
 import { FORMS_TEMPLATES, FORMS_TEMPLATE_IDS, type FormsTemplateId } from '@/lib/forms-templates'
+import { type FormHallLayout } from '@/lib/google-form-hall'
+import { FormLayoutPicker } from '@/components/forge/FormLayoutPicker'
 import { FormsTemplatePreview } from '@/components/forge/FormsTemplatePreview'
 import { useOasisStore } from '@/store/oasisStore'
 
@@ -26,6 +28,8 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
   const altarId = altar?.id ?? null
   const [open, setOpen] = useState(false)
   const [url, setUrl] = useState('')
+  const [layout, setLayout] = useState<FormHallLayout>('hall')
+  const [layoutPicked, setLayoutPicked] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [made, setMade] = useState<Made | null>(null)
@@ -56,8 +60,13 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
 
   const close = useCallback(() => { if (!busy) setOpen(false) }, [busy])
 
-  // One runner for both doors: a pasted Google Form link, or the built-in showcase (no Google involved at all).
-  const run = useCallback(async (payload: { formUrl: string } | { showcase: true } | { template: FormsTemplateId }) => {
+  const selectLayout = useCallback((next: FormHallLayout) => {
+    setLayout(next)
+    setLayoutPicked(true)
+  }, [])
+
+  // One runner for all doors: a pasted Google Form link, the built-in showcase, or a sample template.
+  const run = useCallback(async (payload: { formUrl: string; layout: FormHallLayout } | { showcase: true; layout: FormHallLayout } | { template: FormsTemplateId; layout?: FormHallLayout }) => {
     if (busy) return
     setBusy(true)
     setError('')
@@ -90,11 +99,13 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
       setError('Paste a public Google Forms link: docs.google.com/forms/... or forms.gle/...')
       return
     }
-    await run({ formUrl })
-  }, [url, busy, run])
+    await run({ formUrl, layout })
+  }, [url, busy, layout, run])
 
-  const buildShowcase = useCallback(() => { void run({ showcase: true }) }, [run])
-  const buildTemplate = useCallback((template: FormsTemplateId) => { void run({ template }) }, [run])
+  const buildShowcase = useCallback(() => { void run({ showcase: true, layout }) }, [layout, run])
+  const buildTemplate = useCallback((template: FormsTemplateId) => {
+    void run(layoutPicked ? { template, layout } : { template })
+  }, [layout, layoutPicked, run])
 
   const pasteFromClipboard = useCallback(async () => {
     try {
@@ -145,6 +156,7 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
       <KitDialog
         open={open}
         onClose={close}
+        wide
         title={made ? 'Your hall is ready' : 'Paste your Google Form'}
         actions={made ? (
           <KitButton variant="primary" onClick={() => { window.location.assign(made.worldUrl) }}>Walk in</KitButton>
@@ -155,7 +167,7 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
           </>
         )}
       >
-        <div data-forms-door-dialog style={{ maxHeight: 'calc(100dvh - 190px)', overflowY: 'auto' }}>
+        <div data-forms-door-dialog>
           {made ? (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start' }}>
               {made.qrUrl ? (
@@ -196,6 +208,7 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
                 )}
                 <span style={{ opacity: 0.75, fontSize: 12.5 }}>The form must be public (no sign-in).</span>
               </div>
+              <FormLayoutPicker value={layout} onChange={selectLayout} disabled={busy} />
               <div data-forms-templates style={{ margin: '14px 0 0', borderTop: '1px solid rgba(255,255,255,0.14)', paddingTop: 12 }}>
                 <div style={{ fontWeight: 800, fontSize: 13.5, marginBottom: 2 }}>No form handy? Start from a sample</div>
                 <div style={{ opacity: 0.75, fontSize: 12, marginBottom: 8 }}>Same kind of form, a different kind of world. One click builds it.</div>

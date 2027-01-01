@@ -27,6 +27,13 @@ const SHIPPED: ReadonlySet<string> = new Set([
     'img-1774537876416-cl11uv.jpg', 'img-1774539769598-lqb9dv.png', 'img-1774539884358-gufa5a.jpg',
     'vid-1774486478716-pxqyic.mp4', 'vid-1774536499903-3lr18z.mp4', 'vid-1774545365239-yhgait.mp4',
   ].map(n => `/images/${n}`),
+  // Zen Workshop ships these six thumbnails in the demo.
+  '/crafted-thumbs/crafted-mcp-1794212831037-7q2u.jpg',
+  '/crafted-thumbs/crafted-mcp-1794212831219-qqak.jpg',
+  '/crafted-thumbs/crafted-mcp-1794212958514-8u9j.jpg',
+  '/crafted-thumbs/crafted-mcp-1794213656942-zwzn.jpg',
+  '/crafted-thumbs/crafted-mcp-1794213657042-xu7n.jpg',
+  '/crafted-thumbs/crafted-mcp-1794928682946-atuj.jpg',
   '/media-library/audio/nightingale-evening.mp3',
   ...['context-is-consciousness', 'gemini-or-chatgpt', 'mo-sri-memeothy-steinberger', 'pihkal'].map(n => `/media-library/video/${n}.mp4`),
 ])

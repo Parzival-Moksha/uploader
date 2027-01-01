@@ -6,7 +6,7 @@
 
 import type { QuestId } from './state'
 
-export type WelcomeChoice = 'build' | 'shoot' | 'random'
+export type WelcomeChoice = 'steps' | 'build' | 'shoot' | 'random'
 
 export const WELCOME = {
   header: 'A first question',
@@ -18,7 +18,7 @@ export const WELCOME = {
     { id: 'random' as const, label: 'Random', note: 'A little of each. Skip any you do not want.' },
   ],
   /** The fourth, as big as the others: no quests at all (free-play.ts). Not a WelcomeChoice: it has no path. */
-  free: { label: 'Free Play', note: 'Explore on your own. All spells are in the menu.' },
+  free: { label: 'Free Play', note: 'Just walk around. All spells are in the menu.' },
   /** The painted tile on each answer's button (the owner, 13 Dec: short textured buttons, no reading). */
   pictures: { build: '/ui/spellbook/tiles/catalog-place.gpt2.webp', shoot: '/ui/spellbook/tiles/firebolt.gpt2.webp', random: '/ui/spellbook/tiles/portal-create.gpt2.webp', free: '/ui/spellbook/tiles/free-play.webp' } as const,
 }
@@ -34,8 +34,9 @@ const FULL: readonly QuestId[] = [
  * sits until they skip it (Merge Goat, on 5c08eb4e).
  */
 export function pathFor(choice: WelcomeChoice, hosted: boolean, writable = false): readonly QuestId[] {
+  if (choice === 'steps') return ['talk-anorak']
   const place = !hosted || writable
-  if (choice === 'shoot') return ['walk-to-light', 'cast-dummy']
+  if (choice === 'shoot') return ['cast-dummy']
   if (choice === 'build') {
     if (!hosted) return ['walk-to-light', 'place-thing', 'summon-agent', 'talk-agent', 'agent-builds', 'pick-agent', 'bring-session']
     return place ? ['walk-to-light', 'place-thing'] : ['walk-to-light']
@@ -56,7 +57,7 @@ export function fullChain(): readonly QuestId[] { return FULL }
 
 /** What a saved browser already answered. A chain that started before the question existed keeps the old order. */
 export function choiceFromSave(raw: unknown, started: boolean): WelcomeChoice | null {
-  if (raw === 'build' || raw === 'shoot' || raw === 'random') return raw
+  if (raw === 'steps' || raw === 'build' || raw === 'shoot' || raw === 'random') return raw
   return started ? 'random' : null
 }
 

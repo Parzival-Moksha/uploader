@@ -12,6 +12,7 @@
 import { promises as fs, existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { writeFileCrashSafe } from './atomic-write'
 
 import {
   addDay, agyDays, agyStepSeconds, CODEX_MARK, codexLimits, codexLine, GROK_MARK, grokLine, grokSessionDays, hermesDays, newCodexCount, summarizeDays,
@@ -333,10 +334,7 @@ export class AgentUsageReader {
       gemini: Object.fromEntries([...this.gemini].map(([file, { stamp, days }]) => [file, { stamp, days: [...days] }])),
     }
     try {
-      await fs.mkdir(path.dirname(this.indexFile), { recursive: true })
-      const fresh = this.indexFile.replace(/\.json$/, `.${process.pid}.json`)
-      await fs.writeFile(fresh, JSON.stringify(saved))
-      await fs.rename(fresh, this.indexFile)
+      await writeFileCrashSafe(this.indexFile, JSON.stringify(saved))
     } catch { /* a read-only disk: counted again after a restart */ }
   }
 }

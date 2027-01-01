@@ -336,17 +336,16 @@ export function HoursChart({
   const shown = hover !== null ? days[hover] : null
   const label = (date: string) => (byHour ? `${date.slice(11, 13)}h` : (range === 7 ? WEEKDAY_DAY : DAY_ONLY).format(new Date(`${date}T12:00:00Z`)))
 
-  const toggle = (on: boolean) => ({ display: 'inline-block', padding: '2px 9px', borderRadius: 4, fontSize: 12.5, fontWeight: 700, cursor: 'pointer', border: '1px solid rgba(201,162,86,0.45)', background: on ? 'rgba(201,162,86,0.28)' : 'transparent', color: on ? '#f1dca8' : 'rgba(255,255,255,0.6)' })
   return (
     <div className="mc-card flex flex-col gap-1.5 px-3 py-2" data-mindcraft="hours-chart">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="mc-strong text-[14px]">{byHour ? 'The last 24 hours, hour by hour' : 'Hours a day'}</div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {([24, 7, 28] as const).map(n => <button key={n} type="button" data-chart-range={n} aria-pressed={range === n} style={toggle(range === n)} onClick={() => setRange(n)}>{n === 24 ? '24 h' : `${n} days`}</button>)}
+          {([24, 7, 28] as const).map(n => <button key={n} type="button" data-chart-range={n} aria-pressed={range === n} data-on={range === n ? '1' : '0'} className="mc-chart-btn" onClick={() => setRange(n)}>{n === 24 ? '24 h' : `${n} days`}</button>)}
           {!hideSeriesButtons && (
             <>
               <span className="w-1" />
-              {(['carbon', 'silicon', 'both'] as const).map(s => <button key={s} type="button" data-chart-series={s} style={toggle(series === s)} onClick={() => setSeries(s)}>{s === 'carbon' ? 'you' : s === 'silicon' ? 'agents' : 'both'}</button>)}
+              {(['carbon', 'silicon', 'both'] as const).map(s => <button key={s} type="button" data-chart-series={s} data-on={series === s ? '1' : '0'} className="mc-chart-btn" onClick={() => setSeries(s)}>{s === 'carbon' ? 'you' : s === 'silicon' ? 'agents' : 'both'}</button>)}
             </>
           )}
         </div>

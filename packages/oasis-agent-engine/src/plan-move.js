@@ -5,7 +5,7 @@
 // agent-engine-plan-move.test.ts.
 import fs from 'node:fs';
 import path from 'node:path';
-import { MOVE_MS, clockOf } from './agy-quota.js';
+import { clockOf } from './agy-quota.js';
 
 /** most: the app with the most usage left; app: one chosen app; wait: no move, its messages wait for the refill. */
 export const PLAN_MOVE_MODES = Object.freeze(['most', 'app', 'wait']);
@@ -72,10 +72,9 @@ export function writeNewAgent(file, { runtime, model } = {}, { modelFits } = {})
   return writeJson(file, { runtime: to, model: model === undefined ? (to === was.runtime ? was.model : null) : checkedModel(to, model, modelFits) });
 }
 
-/** A short rate limit is waited out; a used-up window or balance with over 30 minutes to go (or no time told) is not. */
-export function worthMoving({ kind, resetMs } = {}) {
-  if (kind === 'rate') return false;
-  return !Number.isFinite(resetMs) || resetMs > MOVE_MS;
+/** An empty plan is a reason to move even near its reset. A transient request throttle isn't. */
+export function worthMoving({ kind } = {}) {
+  return kind === 'window' || kind === 'balance';
 }
 
 /** Longest a mark lasts, whatever the kind: a time the app named counts up to 8 days. Also the ceiling at load, so a wrong clock never shuts an app out for weeks. */

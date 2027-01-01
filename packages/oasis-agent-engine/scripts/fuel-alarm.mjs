@@ -69,7 +69,7 @@ export function decideOutages(state, health, now = Date.now()) {
   const out = [];
   const hhmm = (t) => new Date(t).toTimeString().slice(0, 5);
   const current = {};
-  if (acc.allExhausted) current['all-out'] = `Every Claude account is out of usage until ${acc.firstReset ? hhmm(acc.firstReset) : 'later'}: agents wait and go on by themselves then. Nothing to press, unless you want to add an account or buy extra usage.`;
+  if (acc.allExhausted) current['all-out'] = `Every Claude account is out of usage until ${acc.firstReset ? hhmm(acc.firstReset) : 'later'}. Agents can keep working on other runtimes.`;
   for (const a of acc.accounts || []) {
     if (a?.signedOut) current[`signed-out:${a.id}`] = `${a.label || a.id}'s Claude sign-in has expired, and agents on it stop. To fix: ${a.signedOut.fix || `sign in again: claude /login${a.cli ? '' : ` with CLAUDE_CONFIG_DIR set to that account's folder`}`}.`;
   }

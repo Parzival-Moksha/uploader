@@ -90,12 +90,12 @@ const MISSION_CARD_SKIN = `
 [data-voice-widget="mission"][data-kit-style="parchment"] [data-part="words"] { color: rgba(63,39,12,0.82); }
 [data-voice-widget="mission"][data-kit-style="parchment"] .mv-quiet { color: rgba(63,39,12,0.5); }
 [data-voice-widget="mission"][data-kit-style="parchment"] .mv-mic { background: #8a3d12; box-shadow: 0 0 6px rgba(138,61,18,0.45); }
-[data-voice-widget="mission"][data-kit-style="rune"] [data-part="name"] { color: #f0d199; font-variant: small-caps; }
-[data-voice-widget="mission"][data-kit-style="rune"] [data-part="timer"] { color: #f6e7c8; }
-[data-voice-widget="mission"][data-kit-style="rune"] [data-part="xp"] { color: #ffe7a8; }
-[data-voice-widget="mission"][data-kit-style="rune"] [data-part="words"] { color: rgba(246,231,200,0.8); }
-[data-voice-widget="mission"][data-kit-style="rune"] .mv-quiet { color: rgba(246,231,200,0.5); }
-[data-voice-widget="mission"][data-kit-style="rune"] .mv-mic { background: #f0d199; box-shadow: 0 0 8px #f0d199; }
+[data-voice-widget="mission"][data-kit-style="terminal"] [data-part="name"] { color: #4ade80; font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; }
+[data-voice-widget="mission"][data-kit-style="terminal"] [data-part="timer"] { color: #dcfce7; }
+[data-voice-widget="mission"][data-kit-style="terminal"] [data-part="xp"] { color: #fbbf24; }
+[data-voice-widget="mission"][data-kit-style="terminal"] [data-part="words"] { color: #b8f8c8; }
+[data-voice-widget="mission"][data-kit-style="terminal"] .mv-quiet { color: rgba(134,239,172,0.58); }
+[data-voice-widget="mission"][data-kit-style="terminal"] .mv-mic { background: #4ade80; box-shadow: 0 0 8px #4ade80; }
 [data-mindcraft="voice-message"] button { border-color: rgba(227,194,122,0.8) !important; background: rgba(28,22,14,0.9) !important; color: #f1dca8 !important; font-family: Cinzel, Palatino, Georgia, serif; letter-spacing: 0.04em; }
 [data-mindcraft="voice-message"] button[aria-pressed="true"] { background: rgba(245,158,11,0.42) !important; color: #fff6d8 !important; }
 `
@@ -140,7 +140,7 @@ export function VillageVoiceWidget() {
   return (
     // Top centre, in the menus' own frame (the owner, 2 Dec: it drew over Mindcraft's small view bottom left; themed,
     // smaller, a better font, a bigger timer). On the HUD layer: Mindcraft and the agent panel are above it.
-    <div data-voice-widget className="oasis-voice-widget pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_11)] flex w-[250px] -translate-x-1/2 flex-col gap-1.5 max-[700px]:left-auto max-[700px]:right-2 max-[700px]:top-[124px] max-[700px]:translate-x-0">
+    <div data-voice-widget className="oasis-voice-widget pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_11)] flex w-[250px] -translate-x-1/2 flex-col gap-1.5 max-[700px]:left-auto max-[700px]:right-2 max-[700px]:top-[calc(var(--oasis-mobile-top-right-clear,60px)+28px)] max-[700px]:translate-x-0">
       <VoiceCards dictations={dictations} messages={messages} now={now} kit={kit} agents={agents} />
     </div>
   )

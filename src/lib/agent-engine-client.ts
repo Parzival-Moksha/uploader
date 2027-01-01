@@ -629,6 +629,11 @@ export class AgentEngineClient {
     return this.cmd('setEffort', { agentId, effort })
   }
 
+  /** Per-agent context size (Claude --autocompact, Codex CODEX_CONFIG, Grok _meta.contextWindow). Keeps the same thread. */
+  setContextWindow(agentId: string, tokens: number | 'auto' | null) {
+    return this.cmd('setContextWindow', { agentId, tokens })
+  }
+
   /** Owned agents: stop the process and drop it from the roster. Observers: stop tailing. */
   kill(agentId: string) {
     return this.cmd('kill', { agentId })
@@ -822,6 +827,9 @@ export class AgentEngineClient {
       }
       case 'services':
         this.dispatch({ type: 'services', view: message.view ?? null })
+        return
+      case 'sleeps':
+        if (Array.isArray(message.sleeps)) this.dispatch({ type: 'sleeps', sleeps: message.sleeps })
         return
       case 'event': {
         const event = message.event

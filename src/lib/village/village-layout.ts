@@ -215,9 +215,6 @@ export const STATION = {
   label: [0, 2.12, -0.55] as Vec3,
   /** Center of the desk window (its bottom edge clears the status sign over the agent's head). */
   window: [0, 3.3, -0.95] as Vec3,
-  /** Hit volume for clicks: encloses the desk and the avatar. */
-  hitCenter: [0, 1.0, -0.12] as Vec3,
-  hitSize: [2.0, 2.0, 1.5] as Vec3,
 }
 
 /**

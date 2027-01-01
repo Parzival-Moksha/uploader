@@ -52,11 +52,12 @@ export function VillageComingStrip() {
     .filter((item): item is NonNullable<typeof item> => item !== null)
   if (!list.length) return null
   return (
-    <div data-village-coming className="pointer-events-auto fixed left-1/2 top-14 z-[30] flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5">
+    <div data-village-coming className="pointer-events-auto fixed left-1/2 top-14 z-[30] flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 max-[700px]:left-[116px] max-[700px]:right-2 max-[700px]:top-2 max-[700px]:max-w-none max-[700px]:translate-x-0 max-[700px]:justify-start">
       {list.map(({ key, trip, id, name }) => (
-        <span key={key} data-coming={key} className="inline-flex items-center gap-0.5">
+        <span key={key} data-coming={key} className="inline-flex max-w-full items-center gap-0.5">
           <KitChip
             data-coming-open={key}
+            className="max-w-full truncate"
             onClick={() => focusVillageAgent(id)}
             title={`${name} is coming to you${trip.by === 'agent' ? ' (by itself)' : ' (you asked)'}: ${trip.why}. Click to open its thread and see what it brings.`}
           >

@@ -9,6 +9,7 @@ import type { Text3DObject } from '@/lib/forge/text-3d-object'
 import type { PortalGate } from '@/lib/portal-gates'
 import type { SpatialWebObject } from '@/lib/spatial-web'
 import type { AgentAvatar, AgentWindow } from '@/lib/agent-window-types'
+import { readWorldSpawn, sameWorldSpawn } from '@/lib/world-spawn'
 import type {
   ScopedSpatialWebObject,
   WorldCommandApplyResult,
@@ -379,6 +380,16 @@ export function applyWorldCommand(
       return changed(state, { skyBackgroundId: command.payload.skyBackgroundId, savedAt: nextSavedAt })
     case 'ambience.set':
       return changed(state, { ambience: command.payload.ambience, savedAt: nextSavedAt })
+    case 'spawn.set': {
+      const incoming = command.payload.spawn === null ? null : readWorldSpawn(command.payload.spawn)
+      if (command.payload.spawn !== null && !incoming) return { state, changed: false }
+      const existing = readWorldSpawn(state.spawn)
+      if (sameWorldSpawn(existing, incoming)) return { state, changed: false }
+      const next = { ...state, savedAt: nextSavedAt }
+      if (incoming) next.spawn = incoming
+      else delete next.spawn
+      return { state: next, changed: true }
+    }
 
     case 'stroke.start':
     case 'stroke.point':
@@ -467,6 +478,7 @@ export function applyWorldCommand(
       })
 
     case 'placement.vfx':
+    case 'object.grab':
       return { state, changed: false }
 
     default:

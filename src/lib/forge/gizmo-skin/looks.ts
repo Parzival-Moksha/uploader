@@ -1,5 +1,5 @@
 // ░▒▓ GIZMO SKINS, THE FOUR MATERIALS — one look per menu style (Battlemage, 24 Dec) ▓▒░
-//   forged     wrought iron, gold collars, cut gems         rune   weathered stone, bronze, marks that glow
+//   forged     wrought iron, gold collars, cut gems         terminal   obsidian chassis, phosphor-green CAD lines & amber markers
 //   parchment  turned wood, brass, painted enamel           glass  clear crystal with a light inside
 // Red, green and blue stay in all four: they say which way is which, so they fill at least a third of each handle.
 // Two rules for every piece on a handle: it stays inside the library's unseen grab shape, and it carries no letters or
@@ -94,11 +94,11 @@ const forged: GizmoLook = {
   },
 }
 
-// ── Rune ────────────────────────────────────────────────────────────────────────────────────────────
+// ── Terminal ────────────────────────────────────────────────────────────────────────────────────────
 
-export const STONE: Tint = [0.62, 0.58, 0.53]
-export const BRONZE: Tint = [1.15, 0.66, 0.3]
-export const RUNE_BLUE: Tint = [0.5, 2.4, 6]
+export const STONE: Tint = [0.12, 0.2, 0.14]
+export const BRONZE: Tint = [0.22, 1.35, 0.52]
+export const RUNE_BLUE: Tint = [0.45, 3.8, 1.45]
 
 /** Glowing cuts down each of the four sides of a square stone bar: a line, broken by diamonds. */
 function cuts(forge: Forge, tint: Tint, y0: number, y1: number, half: number): void {
@@ -122,7 +122,7 @@ const RUNES: number[][][] = [
   [[0.2, 0, 0.2, 1.6], [0.2, 1.6, 0.8, 1.1]], [[0.5, 1.6, 0.1, 1], [0.1, 1, 0.5, 0.5], [0.5, 0.5, 0.9, 1], [0.9, 1, 0.5, 1.6], [0.5, 0.5, 0.1, 0], [0.5, 0.5, 0.9, 0]],
 ]
 
-const rune: GizmoLook = {
+const terminal: GizmoLook = {
   axis: { X: [5, 0.22, 0.12], Y: [0.2, 3.6, 0.5], Z: [0.25, 1.05, 6] },
   pane: { XY: [6, 3.4, 0.25], YZ: [0.2, 3.4, 4], XZ: [2.8, 0.3, 4.2] },
   bar(forge, tint, y1) {
@@ -322,4 +322,4 @@ const glass: GizmoLook = {
   },
 }
 
-export const GIZMO_LOOKS: Record<MenuStyleId, GizmoLook> = { forged, rune, parchment, glass }
+export const GIZMO_LOOKS: Record<MenuStyleId, GizmoLook> = { forged, terminal, parchment, glass }

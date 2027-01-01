@@ -35,6 +35,16 @@ export function getFeatureKeyStates(): Promise<States> {
     .finally(() => { if (myRound === round) asking = null })) // a newer look owns asking now
 }
 
+/** True when feature key states have been fetched and are still within FRESH_MS. */
+export function hasFreshFeatureKeyStates(): boolean {
+  return known !== null && Date.now() - knownAt < FRESH_MS
+}
+
+/** Synchronous peek at the fresh fetched key state for one spell, or null if pending or stale. */
+export function peekFeatureKeyState(spellId: string): FeatureKeyState | null {
+  return hasFreshFeatureKeyStates() ? (known?.[spellId] ?? null) : null
+}
+
 /** The key state of one feature; null while unknown or when the feature needs no key. */
 export function useFeatureKey(spellId: string, active = true): FeatureKeyState | null {
   const [state, setState] = useState<FeatureKeyState | null>(known?.[spellId] || null)

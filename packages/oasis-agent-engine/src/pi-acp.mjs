@@ -15,10 +15,11 @@
 // engine hands over in session/new as an HTTP MCP server). Pi asks before nothing (the owner's rule: the Oasis is
 // permissive); the gate still asks before Oasis tools that spend money or change worlds.
 import { spawn } from 'node:child_process';
+import { fencedArgs, fenceHolds } from './fence.js';
 import { addPiUsage } from './pi-usage.js';
 import { trackPiTurn, emptyTurnError, newPiTurn } from './pi-turn-error.js';
 import { THINKING_PROVIDER, piProvider, piThinkingLevels, piThinkingOption, piThinkingProvider } from './pi-model.js';
-import { compactionNotice, anchorMessage } from './pi-compaction.js';
+import { compactionNotice, anchorMessage, anchorWanted, piCompactionSettings } from './pi-compaction.js';
 import { checkPiSession, piSessionFile, pruneSessions } from './pi-session.js';
 import { DEFAULT_PI_CONTEXT_WINDOW, parseContextInt, piMessageContextTokens, piCompactionContextTokens } from './pi-context.js';
 import fs from 'node:fs';
@@ -28,6 +29,8 @@ import { randomUUID } from 'node:crypto';
 
 // Pi itself is installed once into ~/.oasis/runtimes/pi (runtimes.js setupRuntime('pi'), pinned by version and integrity).
 const PI_CLI = process.env.OASIS_PI_CLI || path.join(os.homedir(), '.oasis', 'runtimes', 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
+// A fenced agent (fence.js): what its tools may reach. Set by the engine; Pi then has only our tools, and works from an empty folder.
+const FENCE = process.env.OASIS_FENCE ? JSON.parse(process.env.OASIS_FENCE) : null;
 const KEPT = process.env.OASIS_PI_SESSIONS || null;
 // Each session's Pi folder (models.json, mcp.json); removed when the session's Pi ends.
 const PI_HOME = process.env.OASIS_PI_HOME || path.join(os.tmpdir(), 'oasis-pi');
@@ -65,7 +68,9 @@ function piFolder(sessionId, mcpServers) {
     if (s.type === 'http' && s.url && /^[A-Za-z0-9_-]+$/.test(s.name || '')) servers[s.name] = { url: s.url, ...(s.headers?.length ? { headers: Object.fromEntries(s.headers.map((h) => [h.name, h.value])) } : {}), timeout: 120, ...exposure(s.name) };
   }
   fs.writeFileSync(path.join(dir, 'mcp.json'), JSON.stringify({ mcpServers: servers }, null, 1));
-  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ quietStartup: true }, null, 1));
+  // Pi's own compaction on a pool plan (pi-context.js piCompactionPlan, handed in by the engine); else Pi's defaults.
+  const compaction = piCompactionSettings(process.env, m.contextWindow || null);
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ quietStartup: true, ...(compaction ? { compaction } : {}) }, null, 1));
   return { dir, model: m };
 }
 
@@ -79,7 +84,7 @@ function exposure(name) {
   return { exposure: mode };
 }
 
-const kindOf = (name) => (name === 'bash' ? 'execute' : name === 'read' ? 'read' : name === 'edit' || name === 'write' ? 'edit' : /^(grep|find|ls|glob)$/.test(name) ? 'search' : 'other');
+const kindOf = (name) => (name === 'bash' || name === 'shell' ? 'execute' : name === 'read' ? 'read' : name === 'edit' || name === 'write' ? 'edit' : /^(grep|find|ls|glob)$/.test(name) ? 'search' : 'other');
 const textOf = (r) => (r?.content || []).map((c) => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n');
 
 function startPi(sessionId, cwd, mcpServers, file = null) {
@@ -88,10 +93,39 @@ function startPi(sessionId, cwd, mcpServers, file = null) {
   env.PI_CODING_AGENT_DIR = dir;
   delete env.OASIS_PI_SESSIONS;
   // Pi with built-in MCP (0.99+) needs Node 22.19+; OASIS_PI_NODE names a newer node when the engine's is older.
-  const proc = spawn(process.env.OASIS_PI_NODE || process.execPath, [PI_CLI, '--mode', 'rpc', ...(file ? ['--session', file] : ['--no-session']), '--provider', 'oasis', '--model', model.id], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  const s = { proc, prompt: null, compacting: null, tools: new Map(), asks: new Map(), config: model, level: null, model: model.id, contextWindow: model.contextWindow || DEFAULT_PI_CONTEXT_WINDOW, used: 0, dir, buf: '' };
+  const proc = spawn(process.env.OASIS_PI_NODE || process.execPath, [PI_CLI, '--mode', 'rpc', ...(file ? ['--session', file] : ['--no-session']), '--provider', 'oasis', '--model', model.id, ...(FENCE ? fencedArgs(FENCE, process.env.OASIS_AGENT_NAME || 'a villager') : [])], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const s = { proc, prompt: null, compacting: null, piCompacting: false, held: null, lastStop: null, tools: new Map(), asks: new Map(), config: model, level: null, model: model.id, contextWindow: model.contextWindow || DEFAULT_PI_CONTEXT_WINDOW, used: 0, dir, buf: '' };
   proc.stderr.on('data', (d) => log(String(d).trim().slice(0, 400)));
-  const gone = (why) => { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* left for the OS */ } for (const a of s.asks.values()) a.reject(new Error(`Pi stopped (${why})`)); s.asks.clear(); if (s.compacting) { fail(s.compacting.id, `Pi stopped during compaction (${why})`); s.compacting = null; } if (s.prompt) { reply(s.prompt.id, { stopReason: 'end_turn' }); update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(Pi stopped, ${why})` } }); s.prompt = null; } sessions.delete(sessionId); };
+  let ended = false;
+  const gone = (why) => {
+    if (ended) return;
+    ended = true;
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* left for the OS */ }
+    for (const a of s.asks.values()) a.reject(new Error(`Pi stopped (${why})`)); s.asks.clear();
+    // Pi went while it compacted (manual or automatic, unless the turn already gave its final answer or was cancelled), or
+    // with a message it never read: answer nothing and end with code 3 so the engine's onExit keeps the journal entry and
+    // recovers it once. Answering "end_turn" here would call an interrupted or unread message done.
+    const unfinishedAutoCompact = s.piCompacting && !s.cancelled && (!s.prompt || s.lastStop !== 'stop');
+    if ((s.compacting || s.held != null || unfinishedAutoCompact) && !closing) {
+      log(`Pi stopped (${why}) ${s.held != null ? 'with a message it had not read yet' : 'during a compaction'}: ending, the engine starts it again`);
+      sessions.delete(sessionId);
+      process.exit(3);
+    }
+    if (s.piCompacting) {
+      s.piCompacting = false;
+      if (!closing) update(sessionId, { sessionUpdate: 'pi_compaction_state', active: false, reason: 'ended' });
+    }
+    const cleanEnd = Boolean(s.prompt && (s.cancelled || s.lastStop === 'stop'));
+    if (!closing) update(sessionId, { sessionUpdate: 'pi_session_ended', reason: why, clean: cleanEnd });
+    if (s.compacting) { fail(s.compacting.id, `Pi stopped during compaction (${why})`); s.compacting = null; }
+    if (s.prompt) {
+      if (!s.cancelled && s.lastStop !== 'stop') update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(Pi stopped, ${why})` } });
+      reply(s.prompt.id, { stopReason: s.cancelled ? 'cancelled' : 'end_turn', ...(s.usage ? { usage: s.usage } : {}) });
+      s.prompt = null;
+    }
+    sessions.delete(sessionId);
+    if (!closing && sessions.size === 0) exitCode = cleanEnd || why === 'code 0' ? 0 : 1;
+  };
   proc.on('exit', (code) => gone(`code ${code}`));
   // Not started at all, or ended before it read a long message: without a listener either would end this process too (Hacker 2049).
   proc.on('error', (e) => { log(`Pi: ${e.message}`); if (!proc.pid) gone(`it did not start: ${e.code || e.message}`); });
@@ -129,6 +163,7 @@ function onPiEvent(sessionId, s, e) {
   // handed back with the turn's end as ACP usage (Morrow's credit ledger, 7 Dec: tokens per turn for every runtime).
   if (e.type === 'message_end') {
     const u = e.message?.usage;
+    if (e.message?.role === 'assistant') s.lastStop = e.message.stopReason || null; // 'toolUse': the run goes on (anchorWanted)
     if (u && (e.message.role === 'assistant' || e.message.role === 'toolResult')) s.usage = addPiUsage(s.usage, u);
     if (u && e.message.role === 'assistant') {
       const ctx = piMessageContextTokens(u);
@@ -139,8 +174,16 @@ function onPiEvent(sessionId, s, e) {
     }
     return;
   }
-  // A finished compaction: one line in the thread, live context meter reset, and the turn's task again (Pi keeps only its last 20k tokens verbatim).
+  if (e.type === 'compaction_start') {
+    s.piCompacting = true;
+    update(sessionId, { sessionUpdate: 'pi_compaction_state', active: true, reason: e.reason || null, midTurn: Boolean(s.prompt && s.lastStop != null) });
+    return;
+  }
+  // A finished compaction: one line in the thread, live context meter reset, and the turn's task again, but only when the
+  // run goes on after it (anchorWanted: in a tool loop, or a retry). A message that waited for it goes in now, once.
   if (e.type === 'compaction_end') {
+    s.piCompacting = false;
+    update(sessionId, { sessionUpdate: 'pi_compaction_state', active: false, reason: e.reason || null });
     const line = compactionNotice(e);
     if (line) {
       update(sessionId, { sessionUpdate: 'oasis_notice', subtype: 'compacted', text: line });
@@ -149,9 +192,11 @@ function onPiEvent(sessionId, s, e) {
         s.used = after;
         update(sessionId, { sessionUpdate: 'usage_update', used: after, size: s.contextWindow });
       }
-      const again = anchorMessage(s.anchor, Boolean(s.prompt));
+      const running = Boolean(s.prompt) && s.held == null;
+      const again = anchorWanted({ running, reason: e.reason, willRetry: e.willRetry, lastStop: s.lastStop }) ? anchorMessage(s.anchor, running) : null;
       if (again) send(s, { type: 'steer', message: again });
     }
+    releaseHeld(s);
     return;
   }
   if (e.type === 'tool_execution_start') {
@@ -189,6 +234,7 @@ function onPiEvent(sessionId, s, e) {
     } else {
       fail(pending.id, e.error || 'Pi compaction failed');
     }
+    releaseHeld(s);
     return;
   }
   if (e.type === 'response' && e.success === false && s.prompt && e.command === 'prompt') {
@@ -197,6 +243,17 @@ function onPiEvent(sessionId, s, e) {
 }
 
 const send = (s, m) => s.proc.stdin.write(JSON.stringify(m) + '\n');
+/** The message that waited for a compaction goes to Pi now, once; it is still the open prompt (s.prompt). */
+function releaseHeld(s) {
+  if (s.held == null || s.compacting || s.piCompacting) return;
+  const text = s.held;
+  s.held = null;
+  if (s.prompt) send(s, { id: `p-${s.prompt.id}`, type: 'prompt', message: text });
+}
+/** The engine closes (stdin ended): what is cut off here is not answered, and nothing is started again from here. */
+let closing = false;
+/** Exit code when stdin closes after the last Pi child already ended (0 for clean turn end, 1 for unexpected exit). */
+let exitCode = 0;
 /** One command to Pi and its answer. */
 const ask = (s, m) => new Promise((resolve, reject) => { const id = `a-${randomUUID()}`; s.asks.set(id, { resolve, reject }); send(s, { id, ...m }); });
 
@@ -211,7 +268,7 @@ async function setLevel(s, level) {
 
 function openPi(sessionId, params, file) {
   const s = startPi(sessionId, params.cwd || process.cwd(), params.mcpServers, file);
-  s.cwd = params.cwd;
+  s.cwd = FENCE ? FENCE.desk : params.cwd;
   s.awaitSettled = true;
   sessions.set(sessionId, s);
   return s;
@@ -252,7 +309,10 @@ function onRequest(m) {
       const s = sessions.get(params.sessionId);
       if (!s) return fail(id, 'no such session');
       const text = (params.prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n\n');
-      s.prompt = { id }; s.usage = null; s.anchor = text; newPiTurn(s);
+      s.prompt = { id }; s.usage = null; s.anchor = text; s.lastStop = null; newPiTurn(s);
+      // Pi refuses a prompt while it compacts ("Cannot submit a prompt while compaction is in progress"): it waits here
+      // until the compaction ends and then goes in once (releaseHeld). Cancelled meanwhile, it never goes.
+      if (s.compacting || s.piCompacting) { s.held = text; log('a message waits for the compaction to end'); return undefined; }
       send(s, { id: `p-${id}`, type: 'prompt', message: text });
       return undefined;
     }
@@ -280,9 +340,20 @@ function onRequest(m) {
   } catch (e) { return fail(id, e.message); }
 }
 
+/** A fenced agent's session: only behind a wall that was tried just now, and with Pi itself in an empty folder that no tool can write to. */
+async function openFenced(m) {
+  await fenceHolds(FENCE);
+  const cwd = path.join(PI_HOME, `fenced-${FENCE.id}`);
+  fs.mkdirSync(cwd, { recursive: true });
+  if (fs.readdirSync(cwd).length) throw new Error(`its fence does not stand: ${cwd} should be empty`);
+  onRequest({ ...m, params: { ...m.params, cwd, mcpServers: [] } });
+}
+
 function onNotification(m) {
   if (m.method === 'session/cancel') {
     const s = sessions.get(m.params?.sessionId);
+    // Still waiting for a compaction: it never reached Pi, so it ends here, cancelled, and is never sent.
+    if (s?.prompt && s.held != null) { s.held = null; reply(s.prompt.id, { stopReason: 'cancelled' }); s.prompt = null; s.cancelled = false; s.usage = null; return; }
     if (s?.prompt) { s.cancelled = true; send(s, { type: 'abort' }); }
   }
 }
@@ -294,17 +365,20 @@ process.stdin.on('data', (d) => {
     const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
     if (!line) continue;
     let m; try { m = JSON.parse(line); } catch { continue; }
-    if (m.method && m.id != null) onRequest(m);
+    if (FENCE && (m.method === 'session/new' || m.method === 'session/load')) openFenced(m).catch((e) => fail(m.id, e.message));
+    else if (m.method && m.id != null) onRequest(m);
     else if (m.method) onNotification(m);
   }
 });
 // The engine closed: each Pi ends, and its folder goes with it (gone); the engine itself waits 3 s before it ends us.
 process.stdin.on('end', () => {
+  closing = true;
   process.stdout.on('error', () => { /* nobody reads any more */ });
+  if (sessions.size === 0) { process.exit(exitCode); return; }
   const left = [...sessions.values()].filter((s) => s.proc.pid && s.proc.exitCode === null && s.proc.signalCode === null);
-  setTimeout(() => process.exit(0), 2000).unref();
+  setTimeout(() => process.exit(exitCode), 2000).unref();
   // Unanswered on purpose: a job cut off here is not a finished one. The engine keeps it open and carries it on at its
   // next start (Hacker, 26 Dec: gone() would answer it with end_turn).
-  for (const s of sessions.values()) { s.prompt = null; s.compacting = null; }
-  Promise.all(left.map((s) => new Promise((done) => { s.proc.once('exit', done); s.proc.kill(); }))).then(() => process.exit(0));
+  for (const s of sessions.values()) { s.prompt = null; s.compacting = null; s.held = null; }
+  Promise.all(left.map((s) => new Promise((done) => { s.proc.once('exit', done); s.proc.kill(); }))).then(() => process.exit(exitCode));
 });

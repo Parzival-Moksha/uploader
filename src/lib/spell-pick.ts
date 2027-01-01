@@ -3,7 +3,22 @@
 // "not in this build" spell was armed anyway, and a refused cast replaced the armed tile. The book's card click and the dock's spell icon
 // now ask this one function what to do; each draws the answer its own way.
 
-import type { SpellId } from './spellbook'
+import { HOSTED_LOCKED_SPELL_LINE, type SpellId } from './spellbook'
+
+export interface FeatureKeyLike {
+  ready: boolean
+  keychainKey?: string | null
+  line?: string
+}
+
+/**
+ * On the public Oasis, a spell the server reports as not ready and with no key a visitor could add
+ * (for example Text to Music, or Text to Pic while paid spells are off) uses the public-Oasis lock
+ * rather than "needs a key". When the server switches it to ready: true, it opens by itself.
+ */
+export function isHostedServerLockedSpell(hosted: boolean, keyState?: FeatureKeyLike | null): boolean {
+  return hosted && keyState?.ready === false && !keyState.keychainKey
+}
 
 export type SpellPickAction =
   /** Not in the build, and this is the deployed Oasis: the one "get the full Oasis" note. */
@@ -25,7 +40,7 @@ export interface SpellPickInput {
   locked: boolean
   /** A generation spell whose service key is not on this machine. */
   needsKey: boolean
-  /** The book hands a greyed spell to Scene (which arms it and says why); the dock does not, so a refusal never replaces the armed tile. */
+  /** The book hands a greyed spell to Scene (which says why without changing the ready spell); the dock refuses inline. */
   armLocked: boolean
 }
 
@@ -37,8 +52,11 @@ export function spellPickAction(input: SpellPickInput): SpellPickAction {
 }
 
 /** Why a greyed spell is greyed (the dock says it as a notice). */
-export function lockedReason(id: SpellId, opts: { readOnly?: boolean; lockedSpellIds?: readonly SpellId[]; combat: boolean }): string {
-  if (opts.lockedSpellIds?.includes(id)) return 'That spell is local/admin only for now'
+export function lockedReason(
+  id: SpellId,
+  opts: { readOnly?: boolean; lockedSpellIds?: readonly SpellId[]; hostedServerLocked?: boolean; combat: boolean },
+): string {
+  if (opts.hostedServerLocked || opts.lockedSpellIds?.includes(id)) return HOSTED_LOCKED_SPELL_LINE
   if (opts.readOnly && !opts.combat) return "You don't have write access to this world"
   return 'That spell is not available here'
 }

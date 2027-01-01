@@ -1,12 +1,25 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { SettingsContext } from '@/components/scene-lib'
 import { roomTalkTouch } from '@/lib/collab/room-talk-touch'
 import { roomTalk, useRoomTalk } from '@/lib/collab/collab-presence'
 import { useCollabSession } from '@/lib/collab/collab-session'
 import { KitChip, useKitStyle } from '@/components/ui-kit'
 import { pushMouseLookDelta, useInputManager } from '@/lib/input-manager'
+import { getWelcomeAnorakState, subscribeWelcomeAnorak, talkToWelcomeAnorak } from '@/lib/first-quests/anorak-npc'
 import { isProbablyMobileDevice, useMobileControls } from '@/lib/mobile-controls'
+import {
+  beamUiState,
+  cancelUltrahand,
+  clearUltrahandControls,
+  setUltrahandControl,
+  subscribeBeam,
+  toggleUltrahand,
+  type BeamUiState,
+  type UltrahandControl,
+} from '@/lib/forge/ultrahand-bridge'
+import { carriedUiState, pressCarryButton, releaseCarryButton, subscribeCarried } from './CarryObject'
 import { nearbyObjectAction } from '@/lib/object-interactions'
 import { getCameraSnapshot } from '@/lib/camera-bridge'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
@@ -22,8 +35,12 @@ import { readProfile } from '@/lib/profile-client'
 import { FIRST_MINUTE_TAP_MS, firstMinuteEnabled, firstMinuteTapsCast } from '@/lib/first-minute'
 import { bindTouchLook, selectAtTouchPoint } from '@/lib/touch-look'
 import { EmoteDanceButton } from './EmoteDanceButton'
+import { dispatchMapCancelWalk, dispatchMapToggle, useWorldMapOpenState } from '@/lib/map/remote-players'
+import { computePhoneTopRightClearPx, PHONE_TOP_RIGHT_CLEAR_VAR } from '@/lib/map/phone-top-clear'
+import { questWorldLoaded } from '@/lib/first-quests/quiet-worlds'
 import { swallowDismissPress } from '@/lib/spell-dock'
 import { ACTION_BUTTON_CSS } from './action-button-css'
+import { isShowcaseResponseUrl } from '@/lib/forms-showcase'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
 import { clamp } from '@/lib/math'
 
@@ -40,8 +57,12 @@ function spatialActionLabel(object: SpatialWebObject): { label: string; disabled
   if (object.visualStyle === 'google-form-altar') {
     return { label: object.generatedWorldUrl ? 'Copy text' : 'Create', disabled: false }
   }
+  if (object.type === 'button' && object.action?.type === 'gift') {
+    return { label: 'Take', disabled: false }
+  }
   if (object.type === 'button' && object.action?.type === 'submit_form') {
-    return { label: object.submittedAt ? 'Sent' : 'Send', disabled: Boolean(object.submittedAt) }
+    const doneLabel = isShowcaseResponseUrl(object.action?.destination?.responseUrl) ? 'Done' : 'Sent'
+    return { label: object.submittedAt ? doneLabel : 'Send', disabled: Boolean(object.submittedAt) }
   }
   if (object.type === 'text') return { label: 'Edit', disabled: false }
   if (object.type === 'slider') return { label: 'Adjust', disabled: false }
@@ -84,10 +105,12 @@ export function useIsMobileOasis(): boolean {
 export function MobileOasisControls({
   enabled,
   lookEnabled,
+  readOnly = false,
   spellControlsEnabled = false,
 }: {
   enabled: boolean
   lookEnabled: boolean
+  readOnly?: boolean
   spellControlsEnabled?: boolean
 }) {
   const kitLook = useKitStyle()
@@ -116,6 +139,7 @@ export function MobileOasisControls({
     }
   }, [enabled])
   const setMove = useMobileControls(s => s.setMove)
+  const setStickActive = useMobileControls(s => s.setStickActive)
   const setSprint = useMobileControls(s => s.setSprint)
   const setJump = useMobileControls(s => s.setJump)
   // Jump only where a walking frame takes it: the third-person body (not noclip, a focused panel, placement or paint).
@@ -124,7 +148,7 @@ export function MobileOasisControls({
   const reset = useMobileControls(s => s.reset)
   const [thumb, setThumb] = useState({ x: 0, y: 0 })
   const [objectAction, setObjectAction] = useState<string | null>(null)
-  const [nearbyAction, setNearbyAction] = useState<{ id: string; kind: 'spatial'; label: string; disabled: boolean } | null>(null)
+  const [nearbyAction, setNearbyAction] = useState<{ id: string; kind: 'spatial'; label: string; disabled: boolean; isGift: boolean } | null>(null)
   const movePointerIdRef = useRef<number | null>(null)
   const moveCenterRef = useRef({ x: 0, y: 0 })
   const dashPointerId = useRef<number | null>(null)
@@ -132,7 +156,22 @@ export function MobileOasisControls({
   const shootPointerId = useRef<number | null>(null)
   // Draw on the canvas while the wand strip is open.
   const paintHeldActive = useOasisStore(s => s.paintHeldActive)
+  const placementPending = useOasisStore(s => s.placementPending)
   const inFormWorld = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
+  const beam = useSyncExternalStore<BeamUiState>(subscribeBeam, beamUiState, () => ({ holding: false, canGrab: false, canTurn: false, heldId: null }))
+  const [carried, setCarried] = useState(() => carriedUiState())
+  const worldChangeKey = useOasisStore(s => `${s.activeWorldId}|${s.viewingWorldId ?? ''}|${s.isViewMode}|${s.isViewModeEditable}`)
+  const collabRole = useCollabSession(s => s.role)
+  useEffect(() => {
+    const sync = () => setCarried(carriedUiState())
+    sync()
+    const unsub = subscribeCarried(sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      unsub()
+      window.removeEventListener('storage', sync)
+    }
+  }, [worldChangeKey, collabRole])
   const setLookSurface = useMobileControls(s => s.setLookSurface)
   const selectedSpellId = useOasisStore(s => s.selectedSpellId)
   const combatArmed = spellControlsEnabled && isCombatSpell(selectedSpellId)
@@ -140,6 +179,8 @@ export function MobileOasisControls({
   const tapRef = useRef<(point: { x: number; y: number }, heldMs: number) => void>(() => {})
   tapRef.current = (point, heldMs) => {
     if (shootPointerId.current !== null) return
+    // While holding something with the beam, taps on the canvas do not cast spells or select other objects.
+    if (beamUiState().holding) return
     // The first-minute guide casts through the crosshair. Only ordinary taps aim at the finger.
     if (firstMinuteTapsCast() && firstMinuteEnabled()) {
       if (heldMs <= FIRST_MINUTE_TAP_MS) window.dispatchEvent(new CustomEvent('oasis:cast-firebolt'))
@@ -148,7 +189,7 @@ export function MobileOasisControls({
     if (combatArmed) {
       fireMobileSpell(selectedSpellId, { clientX: point.x, clientY: point.y })
     } else {
-      selectAtTouchPoint(point, !spellControlsEnabled)
+      selectAtTouchPoint(point, !readOnly)
     }
   }
 
@@ -164,6 +205,8 @@ export function MobileOasisControls({
       movePointerIdRef.current = null
       dashPointerId.current = null
       jumpPointerId.current = null
+      clearUltrahandControls()
+      releaseCarryButton()
       reset()
       setThumb({ x: 0, y: 0 })
       setNearbyAction(null)
@@ -190,7 +233,12 @@ export function MobileOasisControls({
         return
       }
       const action = spatialActionLabel(nearest)
-      setNearbyAction({ id: nearest.id, kind: 'spatial', ...action })
+      setNearbyAction({
+        id: nearest.id,
+        kind: 'spatial',
+        ...action,
+        isGift: nearest.type === 'button' && nearest.action?.type === 'gift',
+      })
     }
 
     updateNearbyAction()
@@ -270,6 +318,7 @@ export function MobileOasisControls({
   const resetMove = () => {
     movePointerIdRef.current = null
     setThumb({ x: 0, y: 0 })
+    setStickActive(false)
     setMove(0, 0)
   }
 
@@ -296,6 +345,8 @@ export function MobileOasisControls({
           event.preventDefault()
           event.stopPropagation()
           movePointerIdRef.current = event.pointerId
+          setStickActive(true)
+          dispatchMapCancelWalk()
           const rect = event.currentTarget.getBoundingClientRect()
           moveCenterRef.current = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
           event.currentTarget.setPointerCapture(event.pointerId)
@@ -323,20 +374,61 @@ export function MobileOasisControls({
       <div data-mobile-stack="" className="pointer-events-none absolute bottom-[calc(1.75rem+var(--oasis-dock-h,0px))] right-5 flex flex-col items-end gap-2 [&_button]:pointer-events-auto">
         {/* A slot of the right column just above Jump and Dash is reserved for the Emote/Dance button (Animator), so nothing sits on the Jump/Dash row.
             An empty slot takes no room. (Chat is a rail button now, under Character.) */}
-        <MobileFocusAgentButton />
-        {spellControlsEnabled && <MobileManaButton />}
-        {objectAction && !paintHeldActive && (
-          <button type="button" className="mab h-11 min-w-24 touch-none px-4" data-mab="blue" data-mobile-interact="" onClick={() => {
-            const state = useOasisStore.getState()
-            const position = getPlayerAvatarPose()?.position ?? getCameraSnapshot()?.position ?? null
-            if (nearbyObjectAction(state, position)?.id === objectAction) void state.interactObject(objectAction)
-          }}>Interact</button>
+        {beam.holding ? (
+          <MobileUltrahandControls canTurn={beam.canTurn} />
+        ) : (
+          <>
+            <MobileFocusAgentButton />
+            {spellControlsEnabled && <MobileManaButton />}
+            {carried.held && (carried.canPutDown || carried.isGift) && (
+              <MobileCarryButton canPutDown={carried.canPutDown} />
+            )}
+            {!carried.held && beam.canGrab && !paintHeldActive && !placementPending && (
+              <button
+                type="button"
+                data-mobile-grab=""
+                className="mab h-11 min-w-[88px] touch-none px-4"
+                data-mab="gold"
+                onPointerDown={event => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  toggleUltrahand()
+                }}
+              >
+                Grab
+              </button>
+            )}
+            {objectAction && !paintHeldActive && (
+              <button type="button" className="mab h-11 min-w-24 touch-none px-4" data-mab="blue" data-mobile-interact="" onClick={() => {
+                const state = useOasisStore.getState()
+                const position = getPlayerAvatarPose()?.position ?? getCameraSnapshot()?.position ?? null
+                if (nearbyObjectAction(state, position)?.id === objectAction) void state.interactObject(objectAction)
+              }}>Interact</button>
+            )}
+            {combatArmed && nearbyAction && !(carried.held && nearbyAction.isGift) && !placementPending && !paintHeldActive && (
+              <button
+                type="button"
+                data-mobile-spatial-action=""
+                disabled={nearbyAction.disabled}
+                className="mab h-11 min-w-24 touch-none px-4"
+                data-mab="blue"
+                onPointerDown={event => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (nearbyAction.disabled) return
+                  void useOasisStore.getState().interactSpatialWebObject(nearbyAction.id, 'press')
+                }}
+              >
+                {nearbyAction.label}
+              </button>
+            )}
+            <MobilePrimaryActionButton nearbyAction={carried.held && nearbyAction?.isGift ? null : nearbyAction} combatArmed={combatArmed} selectedSpellId={selectedSpellId} shootPointerId={shootPointerId} />
+            <div data-mobile-emote-slot="" className="flex justify-end empty:hidden">
+              {/* No Dance in a form hall: the same gate as the desktop button in Scene.tsx (Merge Kid, 14 Dec). */}
+              {!inFormWorld && <EmoteDanceButton variant="mobile" />}
+            </div>
+          </>
         )}
-        <MobilePrimaryActionButton nearbyAction={nearbyAction} combatArmed={combatArmed} selectedSpellId={selectedSpellId} shootPointerId={shootPointerId} />
-        <div data-mobile-emote-slot="" className="flex justify-end empty:hidden">
-          {/* No Dance in a form hall: the same gate as the desktop button in Scene.tsx (Merge Kid, 14 Dec). */}
-          {!inFormWorld && <EmoteDanceButton variant="mobile" />}
-        </div>
         <div className="flex items-end gap-2">
           {walking && (
             <button
@@ -354,13 +446,14 @@ export function MobileOasisControls({
           <button
             type="button"
             data-mobile-dash=""
+            data-mobile-run=""
             className="mab h-16 min-w-[88px] touch-none px-3" data-mab="ember" data-mab-big=""
             onPointerDown={event => pressMovement(event, dashPointerId, setSprint)}
             onPointerUp={event => releaseMovement(event, dashPointerId, setSprint)}
             onPointerCancel={event => releaseMovement(event, dashPointerId, setSprint)}
             onLostPointerCapture={event => releaseMovement(event, dashPointerId, setSprint)}
           >
-            Dash
+            Run
           </button>
         </div>
       </div>
@@ -370,13 +463,176 @@ export function MobileOasisControls({
           Pinned bottom-6 so it sits above the WASD ring but below the
           HUD on mobile — keeps the rest of the UI completely calm
           until it's needed. ─═̷─ */}
-      <div className="pointer-events-auto absolute bottom-[calc(1.75rem+var(--oasis-dock-h,0px))] left-1/2 -translate-x-1/2 touch-none">
+      <div data-mobile-esc="" data-phone-hud-chrome="" className="pointer-events-auto absolute bottom-[calc(1.75rem+var(--oasis-dock-h,0px))] left-1/2 -translate-x-1/2 touch-none">
         <MobileEscButton />
       </div>
 
-      {!spellControlsEnabled && <MobileTransformHotbar />}
-      <MobileFullscreenPrompt />
+      {!readOnly && !beam.holding && <MobileTransformHotbar />}
+      <MobileTopRightChips />
     </div>
+  )
+}
+
+function MobileUltrahandControls({ canTurn }: { canTurn: boolean }) {
+  const activePointers = useRef(new Map<number, UltrahandControl>())
+
+  useEffect(() => () => {
+    activePointers.current.clear()
+    clearUltrahandControls()
+  }, [])
+
+  const bindHold = (control: UltrahandControl) => ({
+    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      event.preventDefault()
+      event.stopPropagation()
+      try { event.currentTarget.setPointerCapture(event.pointerId) } catch {}
+      activePointers.current.set(event.pointerId, control)
+      setUltrahandControl(control, true)
+    },
+    onPointerUp: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const owned = activePointers.current.get(event.pointerId)
+      if (!owned) return
+      activePointers.current.delete(event.pointerId)
+      setUltrahandControl(owned, false)
+    },
+    onPointerCancel: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      const owned = activePointers.current.get(event.pointerId)
+      if (!owned) return
+      activePointers.current.delete(event.pointerId)
+      setUltrahandControl(owned, false)
+    },
+    onLostPointerCapture: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      const owned = activePointers.current.get(event.pointerId)
+      if (!owned) return
+      activePointers.current.delete(event.pointerId)
+      setUltrahandControl(owned, false)
+    },
+  })
+
+  return (
+    <div data-mobile-ultrahand-controls="" className="flex flex-col items-end gap-1.5">
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          data-ultrahand-ctrl="pull"
+          aria-label="Pull nearer"
+          className="mab h-10 w-[74px] touch-none px-2 text-[11px]"
+          data-mab="blue"
+          {...bindHold('pull')}
+        >
+          Near
+        </button>
+        <button
+          type="button"
+          data-ultrahand-ctrl="push"
+          aria-label="Push further"
+          className="mab h-10 w-[74px] touch-none px-2 text-[11px]"
+          data-mab="blue"
+          {...bindHold('push')}
+        >
+          Far
+        </button>
+        {canTurn && (
+          <>
+            <button
+              type="button"
+              data-ultrahand-ctrl="left"
+              aria-label="Turn left"
+              className="mab h-10 w-[74px] touch-none px-2 text-[13px]"
+              data-mab="blue"
+              {...bindHold('left')}
+            >
+              ↺
+            </button>
+            <button
+              type="button"
+              data-ultrahand-ctrl="right"
+              aria-label="Turn right"
+              className="mab h-10 w-[74px] touch-none px-2 text-[13px]"
+              data-mab="blue"
+              {...bindHold('right')}
+            >
+              ↻
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          data-ultrahand-cancel=""
+          aria-label="Put back"
+          className="mab h-11 w-[74px] touch-none px-2 text-[11px]"
+          data-mab="red"
+          onPointerDown={event => {
+            event.preventDefault()
+            event.stopPropagation()
+            cancelUltrahand()
+          }}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          data-ultrahand-drop=""
+          aria-label="Let go"
+          className="mab h-11 w-[74px] touch-none px-2 text-[11px]"
+          data-mab="gold"
+          onPointerDown={event => {
+            event.preventDefault()
+            event.stopPropagation()
+            toggleUltrahand()
+          }}
+        >
+          Drop
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function MobileCarryButton({ canPutDown }: { canPutDown: boolean }) {
+  const pointerIdRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (pointerIdRef.current !== null) {
+      pointerIdRef.current = null
+      releaseCarryButton()
+    }
+  }, [])
+  return (
+    <button
+      type="button"
+      data-mobile-put-down=""
+      className="mab h-11 min-w-[96px] touch-none px-3.5 text-[11px]"
+      data-mab={canPutDown ? 'gold' : 'red'}
+      onPointerDown={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (pointerIdRef.current !== null) return
+        pointerIdRef.current = event.pointerId
+        try { event.currentTarget.setPointerCapture(event.pointerId) } catch {}
+        pressCarryButton()
+      }}
+      onPointerUp={event => {
+        if (pointerIdRef.current !== event.pointerId) return
+        event.preventDefault()
+        event.stopPropagation()
+        pointerIdRef.current = null
+        releaseCarryButton()
+      }}
+      onPointerCancel={event => {
+        if (pointerIdRef.current !== event.pointerId) return
+        pointerIdRef.current = null
+        releaseCarryButton()
+      }}
+      onLostPointerCapture={event => {
+        if (pointerIdRef.current !== event.pointerId) return
+        pointerIdRef.current = null
+        releaseCarryButton()
+      }}
+    >
+      {canPutDown ? 'Put down' : 'Hold drop'}
+    </button>
   )
 }
 
@@ -399,15 +655,20 @@ function isCombatSpell(id: SpellId | null): boolean {
 // source from action. This is the minimal-refactor equivalent.
 // ─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─═̷─
 
-function MobileFullscreenPrompt() {
-  // A small "Fullscreen" plate in the top-right corner, the exact mirror of the Menu plate (same 8 px from the top and the edge, the same height), whenever the
-  // page is not fullscreen (the owner, 14 Dec, real phone: it sat 80-100 px too low, under the quest card, and did not come back after a rotation). Gone while
-  // fullscreen; back, with a few gold pulses to invite a tap, when the browser leaves it (also after a rotation, which can leave fullscreen without an event).
+function MobileTopRightChips() {
+  // Top-right corner stack on phones: Fullscreen (when not fullscreen) and compact "Map" right under it.
+  // Measures its real rendered bottom edge and publishes --oasis-mobile-top-right-clear on :root so every
+  // top phone notice (ConnectionWarning, VillageVoiceWidget, GlobalNotice, FPS, ProfilePill, OnlineSign)
+  // starts strictly below both Fullscreen and Map from one shared place.
+  const stackRef = useRef<HTMLDivElement | null>(null)
   const [canGo, setCanGo] = useState(false)
   const [full, setFull] = useState(false)
   const [failed, setFailed] = useState(false)
   const [shown, setShown] = useState(0)
-  const barUp = useOasisStore(s => Boolean(s.selectedObjectId) && !(s.isViewMode && !s.isViewModeEditable))
+  const { worldReadOnly } = useContext(SettingsContext)
+  const barUp = useOasisStore(s => Boolean(s.selectedObjectId)) && !worldReadOnly
+  const worldReady = useOasisStore(questWorldLoaded)
+  const mapOpen = useWorldMapOpenState()
 
   useEffect(() => {
     if (!isProbablyMobileDevice() || !canRequestFullscreen()) return
@@ -426,43 +687,121 @@ function MobileFullscreenPrompt() {
     }
   }, [])
 
-  const visible = canGo && !full && !barUp
-  // Each time it comes back it pulses again: the key restarts the CSS animation.
-  useEffect(() => { if (visible) setShown(n => n + 1) }, [visible])
+  const showFullscreen = canGo && !full && !barUp && !mapOpen
+  const showMap = worldReady && !barUp && !mapOpen
+  // Each time Fullscreen comes back it pulses again: the key restarts the CSS animation.
+  useEffect(() => { if (showFullscreen) setShown(n => n + 1) }, [showFullscreen])
 
-  if (!visible) return null
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const root = document.documentElement
+    if (!showFullscreen && !showMap) {
+      root.style.removeProperty(PHONE_TOP_RIGHT_CLEAR_VAR)
+      return
+    }
+    const updateOffset = () => {
+      const rect = stackRef.current?.getBoundingClientRect()
+      const shortLandscape = window.matchMedia('(max-height: 480px) and (pointer: coarse)').matches
+      const fallbackBottom = showFullscreen && showMap
+        ? (shortLandscape ? 82 : 102)
+        : (shortLandscape ? 42 : 52)
+      const clearPx = computePhoneTopRightClearPx(rect && rect.bottom > 0 ? rect.bottom : fallbackBottom)
+      root.style.setProperty(PHONE_TOP_RIGHT_CLEAR_VAR, `${clearPx}px`)
+    }
+    updateOffset()
+    const observer = typeof ResizeObserver !== 'undefined' && stackRef.current
+      ? new ResizeObserver(updateOffset)
+      : null
+    if (observer && stackRef.current) observer.observe(stackRef.current)
+    window.addEventListener('resize', updateOffset)
+    window.addEventListener('orientationchange', updateOffset)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', updateOffset)
+      window.removeEventListener('orientationchange', updateOffset)
+      root.style.removeProperty(PHONE_TOP_RIGHT_CLEAR_VAR)
+    }
+  }, [showFullscreen, showMap])
+
+  if (!showFullscreen && !showMap) return null
 
   return (
     <>
       <style>{FULLSCREEN_CHIP_CSS}</style>
-      <KitChip
-        key={shown}
-        data-mobile-fullscreen=""
-        className="pointer-events-auto absolute touch-none"
-        style={{ justifyContent: 'center', minWidth: 58, fontSize: 11.5, padding: '4px 8px' }}
-        title={failed ? 'Your browser blocked fullscreen' : 'Fullscreen'}
-        // A click, not a pointerdown: a touch gains the page's activation at its release, and fullscreen needs it (the HTML spec's
-        // activation-triggering events; Merge Kid, 13 Dec: a first tap could fail). requestOasisFullscreen runs inside this gesture.
-        onClick={async () => {
-          const ok = await requestOasisFullscreen()
-          setFailed(!(ok || isFullscreenActive()))
-          setFull(isFullscreenActive())
-        }}
-      >
-        {failed ? 'Blocked' : 'Fullscreen'}
-      </KitChip>
+      <div ref={stackRef} data-mobile-top-right="" className="pointer-events-none absolute flex flex-col items-end gap-1.5">
+        {showFullscreen && (
+          <KitChip
+            key={shown}
+            data-mobile-fullscreen=""
+            className="pointer-events-auto touch-none"
+            style={{ justifyContent: 'center', minWidth: 58, fontSize: 11.5, padding: '4px 8px' }}
+            title={failed ? 'Your browser blocked fullscreen' : 'Fullscreen'}
+            // A click, not a pointerdown: a touch gains the page's activation at its release, and fullscreen needs it (the HTML spec's
+            // activation-triggering events; Merge Kid, 13 Dec: a first tap could fail). requestOasisFullscreen runs inside this gesture.
+            onClick={async () => {
+              const ok = await requestOasisFullscreen()
+              setFailed(!(ok || isFullscreenActive()))
+              setFull(isFullscreenActive())
+            }}
+          >
+            {failed ? 'Blocked' : 'Fullscreen'}
+          </KitChip>
+        )}
+        {showMap && (
+          <KitChip
+            data-mobile-map=""
+            data-phone-hud-chrome=""
+            pressed={mapOpen}
+            className="pointer-events-auto touch-none"
+            style={{ justifyContent: 'center', minWidth: 58, fontSize: 11.5, padding: '4px 10px' }}
+            title="Open world map"
+            aria-label="Map"
+            onPointerDown={event => { event.stopPropagation() }}
+            onClick={event => {
+              event.stopPropagation()
+              dispatchMapToggle()
+            }}
+          >
+            Map
+          </KitChip>
+        )}
+      </div>
     </>
   )
 }
 
-/** The Fullscreen plate: the Menu plate's top (8 px) and height mirrored to the right edge, with a short gold pulse whenever it appears (cheap: one box-shadow). */
+/** The top-right mobile stack: Fullscreen + Map, mirrored to the right edge at the Menu plate's height. */
 const FULLSCREEN_CHIP_CSS = `
-[data-mobile-fullscreen] { top: 8px; right: 8px; min-height: 44px !important; animation: oasisFullscreenPulse 1.5s ease-in-out 4; }
-/* The rail sits 16 px in from the corner above 700 px wide (8 px below it, and 8 px in a short touch landscape of any width, set after this); the chip mirrors it. */
-@media (min-width: 701px) { [data-mobile-fullscreen] { top: 16px; right: 16px; } }
-@media (max-height: 480px) and (pointer: coarse) { [data-mobile-fullscreen] { top: 8px; right: 8px; min-height: var(--rail-plate-h, 34px) !important; height: var(--rail-plate-h, 34px) !important; padding-top: 0 !important; padding-bottom: 0 !important; } }
+[data-mobile-top-right] { top: 8px; right: 8px; }
+[data-mobile-fullscreen], [data-mobile-map] { min-height: 44px !important; }
+[data-mobile-fullscreen] { animation: oasisFullscreenPulse 1.5s ease-in-out 4; }
+/* The rail sits 16 px in from the corner above 700 px wide (8 px below it, and 8 px in a short touch landscape of any width, set after this); the stack mirrors it. */
+@media (min-width: 701px) { [data-mobile-top-right] { top: 16px; right: 16px; } }
+@media (max-height: 480px) and (pointer: coarse) {
+  [data-mobile-top-right] { top: 8px; right: 8px; }
+  [data-mobile-fullscreen], [data-mobile-map] { min-height: var(--rail-plate-h, 34px) !important; height: var(--rail-plate-h, 34px) !important; padding-top: 0 !important; padding-bottom: 0 !important; }
+}
 @keyframes oasisFullscreenPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(245,201,106,0); } 50% { box-shadow: 0 0 14px 3px rgba(245,201,106,0.75); } }
 @media (prefers-reduced-motion: reduce) { [data-mobile-fullscreen] { animation: none; } }
+/* Glass top-right chips sit directly on the open sky (including bright Pastel Dawn), so give them darker frosted glass and full white ink. */
+[data-kit-style="glass"].kit-chip[data-mobile-fullscreen],
+[data-kit-style="glass"].kit-chip[data-mobile-map] {
+  background: rgba(12, 16, 24, 0.72);
+  border-color: rgba(255, 255, 255, 0.36);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+[data-kit-style="glass"].kit-chip[data-mobile-fullscreen]:hover:not(:disabled),
+[data-kit-style="glass"].kit-chip[data-mobile-map]:hover:not(:disabled),
+[data-kit-style="glass"].kit-chip[data-mobile-map][data-pressed],
+[data-kit-style="glass"].kit-chip[data-mobile-map][data-pressed]:hover:not(:disabled) {
+  background: rgba(12, 16, 24, 0.84);
+  border-color: rgba(255, 255, 255, 0.56);
+  color: #ffffff;
+}
 `
 
 function fireMobileSpell(spell: SpellId | null, point?: { clientX: number; clientY: number }) {
@@ -493,6 +832,11 @@ function MobilePrimaryActionButton({
   const terrainBrushDirection = useOasisStore(s => s.terrainBrushDirection)
   // Village profile: next to an agent the button talks to it (always null outside the village).
   const villageTalkReady = useOasisStore(s => Boolean(s.agentEngine.nearbyAgentId && !s.agentEngine.focusedAgentId))
+  const welcomeAnorakNearby = useSyncExternalStore(
+    subscribeWelcomeAnorak,
+    () => { const s = getWelcomeAnorakState(); return s.visible && s.nearby && !s.greetingOpen },
+    () => false,
+  )
   const brushStrokeTimerRef = useRef<number | null>(null)
 
   const stopBrushStroke = useCallback((eventName?: string) => {
@@ -513,12 +857,14 @@ function MobilePrimaryActionButton({
   let disabled = false
   let onTap: () => void
   let strokeEventName: string | null = null
-  const holdTrigger = !placementPending && combatArmed && selectedSpellId === 'machine-gun'
+  const lightning = selectedSpellId === 'lightning-bolt'
+  const holdTrigger = !placementPending && combatArmed && (selectedSpellId === 'machine-gun' || lightning)
   const releaseTrigger = useCallback((pointerId: number) => {
     if (shootPointerId.current !== pointerId) return
     shootPointerId.current = null
-    setGunTrigger(false, pointerId)
-  }, [shootPointerId])
+    if (lightning) window.dispatchEvent(new CustomEvent('oasis:lightning-trigger', { detail: { down: false } }))
+    else setGunTrigger(false, pointerId)
+  }, [shootPointerId, lightning])
 
   useEffect(() => {
     if (!holdTrigger) return
@@ -549,6 +895,10 @@ function MobilePrimaryActionButton({
     label = 'Talk'
     tone = 'cyan'
     onTap = () => { window.dispatchEvent(new CustomEvent('oasis:village-talk')) }
+  } else if (welcomeAnorakNearby) {
+    label = 'Talk'
+    tone = 'cyan'
+    onTap = () => { talkToWelcomeAnorak() }
   } else if (terrainBrushPanelOpen && terrainBrushMode === 'sculpt') {
     label = terrainBrushDirection === 'down' ? 'Lower' : 'Raise'
     tone = 'emerald'
@@ -587,7 +937,8 @@ function MobilePrimaryActionButton({
             if (shootPointerId.current !== null) return
             event.currentTarget.setPointerCapture(event.pointerId)
             shootPointerId.current = event.pointerId
-            setGunTrigger(true, event.pointerId)
+            if (lightning) window.dispatchEvent(new CustomEvent('oasis:lightning-trigger', { detail: { down: true } }))
+            else setGunTrigger(true, event.pointerId)
             return
           }
           if (strokeEventName) {
@@ -697,10 +1048,10 @@ function MobileTransformHotbar() {
   const setTransformMode = useOasisStore(s => s.setTransformMode)
   const selectObject = useOasisStore(s => s.selectObject)
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
-  const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
-  const cornerTop = useCornerTop(Boolean(selectedObjectId) && !isReadOnly)
+  const { worldReadOnly } = useContext(SettingsContext)
+  const cornerTop = useCornerTop(Boolean(selectedObjectId) && !worldReadOnly)
 
-  if (!selectedObjectId || isReadOnly) return null
+  if (!selectedObjectId || worldReadOnly) return null
 
   // The selected object's tools: two rows of three kit plates (Move / Rotate / Scale, Inspect / Delete / Done), hung from
   // the top-right corner (left of the Dash column on a short landscape screen) so a short landscape phone (or a tall address bar) never pushes Done off the screen. The old column
@@ -780,9 +1131,10 @@ function MobileEscButton() {
   const inputState = useInputManager(s => s.inputState)
   const paintMode = useOasisStore(s => s.paintMode)
   const placementPending = useOasisStore(s => s.placementPending)
+  const mapOpen = useWorldMapOpenState()
   const isTrapped = inputState === 'agent-focus' || inputState === 'ui-focused' || inputState === 'paint' || inputState === 'placement' || paintMode || Boolean(placementPending)
 
-  if (!isTrapped) return null
+  if (!isTrapped || mapOpen) return null
 
   return (
     <button

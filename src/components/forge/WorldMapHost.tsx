@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { matchesControl } from '@/lib/controls/keybindings'
 import { useInputManager } from '@/lib/input-manager'
 import { mapKeyAction } from '@/lib/map/map-controls'
+import { MAP_TOGGLE_EVENT } from '@/lib/map/remote-players'
 import { isTypingTarget } from '../village/village-actions'
 import { createLazyPanel } from './lazy-panels'
 
@@ -54,13 +55,25 @@ export function WorldMapHost() {
       }
     }
     const onBlur = () => { pendingKey = null }
+    const onMapToggle = () => {
+      if (pendingOpen) {
+        setPendingOpen(false)
+        return
+      }
+      if (!useInputManager.getState().hasActiveUILayer()) {
+        setPendingOpen(true)
+        setRequested(true)
+      }
+    }
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('keyup', onKeyUp, true)
     window.addEventListener('blur', onBlur)
+    window.addEventListener(MAP_TOGGLE_EVENT, onMapToggle)
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keyup', onKeyUp, true)
       window.removeEventListener('blur', onBlur)
+      window.removeEventListener(MAP_TOGGLE_EVENT, onMapToggle)
     }
   }, [childMounted, pendingOpen])
 

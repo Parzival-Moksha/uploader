@@ -8,7 +8,8 @@ import { useInputManager } from '@/lib/input-manager'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, setPlayerAnimationState, setPlayerAvatarPose, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { FOLLOW } from '@/lib/village/village-follow'
 import { rigForward, setOwnerWalks, setTrackedOwnerStand } from '@/lib/village/owner-stand'
-import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
+import { hasTerrainRelief, sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
+import { renderedGroundPresetIds } from '@/lib/forge/ground-textures'
 import { geometryVersion } from '@/lib/forge/ground-guard'
 import { solidsOn, WalkArrival } from '@/lib/forge/solids'
 import { CraftWalk } from '@/lib/forge/craft-walk'
@@ -23,8 +24,8 @@ import { useOasisVR, checkVRSupport, vrBrowserCanUseHeadset, vrFailureMessage } 
 import { takeVrReenter } from '@/lib/vr-reenter'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import {
-  VR_GRIP, VR_STICK_CLICK, VR_TELEPORT_MAX_M, VR_WALK_SPEED, vrFaceAction, vrFeetOnSpot, vrScrollAxis, vrTurnAxis, vrStepAgainstSolids, vrStick,
-  vrStickScrollsPanel, vrTeleportAllowed, vrTeleportRigY, vrThreadScroll, vrWalkStep,
+  VR_GRIP, VR_STICK_CLICK, VR_TELEPORT_MAX_M, VR_WALK_SPEED, VR_WALK_STILL, vrFaceAction, vrFeetOnSpot, vrScrollAxis, vrTurnAxis, vrStepAgainstSolids, vrStick,
+  vrStickScrollsPanel, vrTeleportAllowed, vrTeleportRigY, vrThreadScroll, vrWalkRampStep, type VrWalkVelocity,
 } from '@/lib/vr-controls'
 import { moveThreadDrag, startThreadDrag, type ThreadBounds, type ThreadDrag } from '@/lib/vr/vr-thread-drag'
 import { bodyStep } from '@/lib/forge/jump'
@@ -76,6 +77,7 @@ import { vrWords } from '@/lib/vr/vr-words'
 import { shelfRows, shelves, spellShelf, type Shelf } from '@/lib/vr/vr-spell-shelf'
 import { makeVrObjectGrab } from '@/lib/vr/vr-object-grab'
 import { makeVrWand, vrEditWorld, VR_WAND_REACH } from '@/lib/vr/vr-wand'
+import { createVrHands, type VrHandFrameUpdate } from '@/lib/vr/vr-hands'
 import { drawVrWand, VR_INKS, type WandHit } from '@/lib/vr/vr-wand-draw'
 import { drawVrSpellsPage, loadVrSpellsPageLook, vrSpellRows, vrSpellsScroll, type VrSpellsHitId } from '@/lib/vr/vr-spells-page-draw'
 import { HOSTED_NOT_IN_BUILD, HOSTED_USER_LOCKED_SPELL_IDS, SPELL_DEFS, type SpellId } from '@/lib/spellbook'
@@ -92,6 +94,12 @@ import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { useOasisUpdate } from '@/lib/oasis-update-client'
 import { setVrGunRay } from '@/lib/vr-gun-ray'
 import { vrUpgradeView } from '@/lib/vr-rail-state'
+import { getFirstMinuteState, resetFirstMinute, startFirstMinute } from '@/lib/first-minute'
+import {
+  VR_HOSTED_HINT_SIZE, VR_HOSTED_HINT_WORLD, VrHostedHintTracker,
+  drawVrHostedHint, loadVrHostedHintLook, markVrSpellPicked, readVrSpellPicked,
+  vrFpsPlateY, vrHostedEntrySpell, vrHostedHintSpot,
+} from '@/lib/vr/vr-hosted-first-minute'
 
 const WIDTH = 1536
 /** Canvas pixels one scroll notch moves the agent panel's conversation (about one line of its text). */
@@ -110,9 +118,10 @@ type ThreadCapture = { controller: THREE.Group; epoch: number; thread: string; t
 /** The machine gun held on a controller stops: the trigger's release, a lost controller, lost focus, the session's end. */
 function stopVrGunFire(controllers: THREE.Object3D[]): void {
   if (!controllers.some(c => c.userData.xrGunFiring)) return
-  controllers.forEach(c => { c.userData.xrGunFiring = false })
+  const lightning = controllers.some(c => c.userData.xrGunFiring && c.userData.xrLightning)
+  controllers.forEach(c => { c.userData.xrGunFiring = false; c.userData.xrLightning = false })
   setVrGunRay(null)
-  window.dispatchEvent(new CustomEvent('oasis:machine-gun-trigger', { detail: { down: false } }))
+  window.dispatchEvent(new CustomEvent(lightning ? 'oasis:lightning-trigger' : 'oasis:machine-gun-trigger', { detail: { down: false } }))
 }
 const vrPageContext = (frameloop: string) => ({ frameloop, awayResting: getAwayState().resting,
   visibility: document.visibilityState, focus: document.hasFocus() })
@@ -202,8 +211,21 @@ export function OasisVR() {
     hud.name = 'Oasis VR HUD'; hud.rotation.order = 'YXZ'
     hud.add(fpsPlate, recPill)
     const domTest = new VrDomTestPlane(document)
+    // Hosted VR first-minute hint card (3 short lines, low and to the side so The Sun's Keyhole stays clear).
+    const hintCanvas = document.createElement('canvas')
+    hintCanvas.width = VR_HOSTED_HINT_SIZE.width; hintCanvas.height = VR_HOSTED_HINT_SIZE.height
+    const hintTexture = new THREE.CanvasTexture(hintCanvas)
+    hintTexture.colorSpace = THREE.SRGBColorSpace
+    smoothPanelTexture(hintTexture, gl)
+    const hintCard = new THREE.Mesh(
+      new THREE.PlaneGeometry(VR_HOSTED_HINT_WORLD.width, VR_HOSTED_HINT_WORLD.height),
+      new THREE.MeshBasicMaterial({ map: hintTexture, transparent: true, side: THREE.DoubleSide, toneMapped: false }),
+    )
+    hintCard.name = 'Oasis VR first-minute hint'
+    hintCard.visible = false
     return {
       configPage: 'picture' as VrConfigPage, domTest, hud, hudState: null as HudFollow | null, hudGaze: new THREE.Vector3(),
+      hintCanvas, hintTexture, hintCard, hint: new VrHostedHintTracker(), hintLookAsked: false, hostedEntryPending: false, vrPlacedDummy: false, vrDummyWorldId: null as string | null, vrHintWorldId: null as string | null, spellPickedBefore: false,
       recCanvas, recTexture, recPill, recButtons: [] as PanelButton[], recSig: '', recHover: null as VrRecPillHitId | null, recPressed: null as VrRecPillHitId | null,
       rig, panel, canvas, texture, agentCanvas, agentTexture, rail, railCanvas, railTexture, controllers, rays,
       exitReason: '', endMessage: '', entryFrames: 0,
@@ -242,13 +264,18 @@ export function OasisVR() {
       agentsOffset: 0, agentsNotice: '', agentsDrawnAt: 0,
       shelf: null as Shelf | null, shelfWorld: null as string | null, shelfOffset: 0,
       spellsOffset: 0, grab: makeVrObjectGrab(), wand: makeVrWand(), wandEquipped: false, wandPage: false, wandClear: false,
+      hands: createVrHands(), handCastPulse: 0,
+      handUpdates: controllers.map((controller, i): VrHandFrameUpdate => ({
+        controller, ray: rays[i], hand: null, visible: false, spellId: null, wandColor: '#38bdf8',
+        pose: { trigger: 0, grip: 0, pointing: false, casting: false, fireGlow: 0, wandEquipped: false, grabbing: false },
+      })),
       lastDraw: 0, lastScroll: 0, shownAgent: '',
       notice: '',
-      feetY: 0, verticalSpeed: 0, jumping: false, arrival: new WalkArrival(), craftWalk: new CraftWalk(),
+      feetY: 0, verticalSpeed: 0, jumping: false, walkVelocity: { ...VR_WALK_STILL } as VrWalkVelocity, arrival: new WalkArrival(), craftWalk: new CraftWalk(),
     }
   }, [gl])
-  const actions = useRef<{ draw: () => void; openPanel: () => void; reopen: () => void; toggleMenu: () => void; back: () => void;
-    releaseSpellMics: () => void; closePanel: () => void; disarm: () => void; next: () => void; keepVoice: (reason: string) => void; drawPill: () => void;
+  const actions = useRef<{ draw: () => void; openPanel: () => void; reopen: () => void; startHostedEntry: () => void; toggleMenu: () => void; back: () => void;
+    releaseSpellMics: () => void; closePanel: () => void; disarm: (userChoice?: boolean) => void; next: () => void; keepVoice: (reason: string) => void; drawPill: () => void;
     dragThread: (controller: THREE.Group, hit: PanelHit | null) => void
     panelHit: (controller: THREE.Group) => PanelHit | null; scrollSpells: (by: 1 | -1) => void } | null>(null)
   const headPose = useCallback(() => {
@@ -286,6 +313,9 @@ export function OasisVR() {
     return withBodySolids(
       runtime.craftWalk.index({
         world, scene, groundPresetId: store.groundPresetId,
+        groundTiles: store.groundTiles,
+        terrainRelief: hasTerrainRelief(store.terrainHeights),
+        renderedGroundPresets: renderedGroundPresetIds(store.customGroundPresets),
         craftedScenes: store.craftedScenes,
         placedCatalogAssets: store.placedCatalogAssets,
         worldConjuredAssetIds: store.worldConjuredAssetIds,
@@ -419,7 +449,46 @@ export function OasisVR() {
     }
     let draftId: string | null = null, confirmDiscard: string | null = null
     let draftPresentation: string | null = null
+    const drawHint = () => {
+      const ctx = r.hintCanvas.getContext('2d')
+      if (!ctx) return
+      drawVrHostedHint(ctx)
+      r.hintTexture.needsUpdate = true
+    }
+    const hideHint = () => {
+      r.hint.dismiss()
+      r.hintCard.visible = false
+      r.vrHintWorldId = null
+    }
+    const clearVrDummy = () => {
+      if (r.vrPlacedDummy) { resetFirstMinute(); r.vrPlacedDummy = false }
+      r.vrDummyWorldId = null
+    }
+    const startHostedEntry = () => {
+      r.hostedEntryPending = false
+      const worldNow = currentWorldId()
+      headPose()
+      const spot = vrHostedHintSpot([r.head.x, r.head.y, r.head.z], [r.forward.x, r.forward.y, r.forward.z])
+      r.hintCard.position.set(spot[0], spot[1], spot[2])
+      r.hintCard.lookAt(r.head)
+      drawHint()
+      r.hint.show()
+      r.hintCard.visible = true
+      r.vrHintWorldId = worldNow
+      if (!r.hintLookAsked) {
+        r.hintLookAsked = true
+        loadVrHostedHintLook(() => { if (!disposed && r.hintCard.visible) drawHint() })
+      }
+      // Reuse the client-local straw dummy in view without writing to the shared world.
+      if (!getFirstMinuteState().dummy) {
+        const feetY = Number.isFinite(r.feetY) ? r.feetY : groundAt(r.head.x, r.head.z)
+        startFirstMinute([r.head.x, feetY, r.head.z], [r.forward.x, 0, r.forward.z])
+        r.vrPlacedDummy = true
+        r.vrDummyWorldId = worldNow
+      }
+    }
     const placePanel = (surface: 'agent' | 'menu', inFront = false) => {
+      if (hosted) hideHint()
       stopVrGunFire(r.controllers)
       r.grab.cancel()
       r.wand.finish()
@@ -641,6 +710,7 @@ export function OasisVR() {
       const solidFeetY = vrFeetOnSpot(playerSolids(), explicitY ?? groundY, target[0], target[2], groundY, true)
       r.arrival.begin(target[0], target[2])
       r.verticalSpeed = 0
+      r.walkVelocity = { ...VR_WALK_STILL }
       r.feetY = explicitY !== null ? Math.max(explicitY, solidFeetY) : solidFeetY
       const landedY = placeHeadAt(r.feetY)
       r.rig.position.x += target[0] - r.head.x
@@ -694,6 +764,7 @@ export function OasisVR() {
         // before the cover takes the controls, even if travel is cancelled.
         r.grab.cancel()
         r.wand.finish()
+        r.walkVelocity = { ...VR_WALK_STILL }
         releaseSpellMics()
         let covered = true
         if (readPortalTransitionSettings().enabled) {
@@ -747,7 +818,14 @@ export function OasisVR() {
         }
         vrLog('world-trip-end', { to: worldId, outcome, now: currentWorldId() })
         if (!stillHere()) return
-        if (outcome === 'arrived') landInWorld(resolveArrival?.() ?? null)
+        if (outcome === 'arrived') {
+          clearVrDummy()
+          landInWorld(resolveArrival?.() ?? null)
+          if (hosted) {
+            hideHint()
+            if (r.panel.visible) closePanel()
+          }
+        }
         r.world = vrWorldArrival(r.world, outcome, { target: worldName(worldId), here: worldName(currentWorldId()) })
       } catch (error) {
         if (!stillHere()) return
@@ -917,7 +995,8 @@ export function OasisVR() {
       r.hover = null; r.pressed = null
       draw()
     }
-    const disarm = () => {
+    const disarm = (userChoice = false) => {
+      if (hosted && userChoice) { r.spellPickedBefore = true; markVrSpellPicked() }
       r.grab.cancel()
       const store = useOasisStore.getState()
       r.wand.finish()
@@ -940,6 +1019,7 @@ export function OasisVR() {
       if (id === 'wand-back') r.wandPage = false
       else if (id === 'wand-draw' && !wandDisabled()) {
         disarm()
+        if (hosted) { r.spellPickedBefore = true; markVrSpellPicked() }
         r.wandEquipped = true
         s.setSelectedSpellId('brush-wand')
         closePanel()
@@ -957,7 +1037,7 @@ export function OasisVR() {
     }
     const spellsPress = (id: VrSpellsHitId) => {
       if (!r.input.canInteract || !r.panel.visible || r.surface !== 'menu' || r.railPage !== 'spells') return
-      if (id === 'hand') { disarm(); closePanel(); return }
+      if (id === 'hand') { disarm(true); closePanel(); return }
       if (id === 'spells-up' || id === 'spells-down') { scrollSpells(id === 'spells-up' ? -1 : 1); return }
       const shelf = currentShelf()
       if (shelf && id === 'menu-back') { openShelf(shelf.back ?? null); return }
@@ -992,6 +1072,7 @@ export function OasisVR() {
       // Combat only. The page sets the spell itself: the desktop listener also does, but its sound runs first,
       // and a throw there used to leave the gun unselected.
       if (SPELL_DEFS[spellId]?.category !== 'combat') return
+      if (hosted) { r.spellPickedBefore = true; markVrSpellPicked() }
       useOasisStore.getState().setSelectedSpellId(spellId)
       r.hover = null; r.pressed = null
       stopVrGunFire(r.controllers)
@@ -1385,7 +1466,7 @@ export function OasisVR() {
       }
       r.scroll = moveThreadDrag(capture.drag, r.threadBounds, r.scroll * VR_SCROLL_PX, y) / VR_SCROLL_PX
     }
-    actions.current = { releaseSpellMics, closePanel, disarm, dragThread, draw, drawPill, openPanel, reopen, toggleMenu, back, next, keepVoice, panelHit: panelButton, scrollSpells }
+    actions.current = { releaseSpellMics, closePanel, disarm, dragThread, draw, drawPill, openPanel, reopen, startHostedEntry, toggleMenu, back, next, keepVoice, panelHit: panelButton, scrollSpells }
     const stopUpdateWatch = useOasisUpdate.subscribe((state, previous) => {
       if (state.status !== previous.status && r.panel.visible && r.surface === 'menu') draw()
     })
@@ -1399,6 +1480,14 @@ export function OasisVR() {
       worldNavigationEpoch += Number(activeWorldChanged) + Number(viewChanged)
       // Going from loading to ready is expected. Losing readiness again means the loaded instance was replaced.
       if (readinessChanged && !state._worldReady) ++worldUnloadEpoch
+      if (activeWorldChanged || viewChanged || readinessChanged) r.walkVelocity = { ...VR_WALK_STILL }
+      if (activeWorldChanged || viewChanged) {
+        clearVrDummy()
+        if (hosted) {
+          r.hostedEntryPending = false
+          hideHint()
+        }
+      }
       if (r.grab.active && (state.selectedSpellId || vrEditWorld(state) !== r.worldId)) r.grab.cancel()
       if (vrEditWorld(state) !== vrEditWorld(previous)) { mic.reset(); resetShelf() }
       if (activeWorldChanged || viewChanged || readinessChanged || state.isViewModeEditable !== previous.isViewModeEditable) r.wand.reset()
@@ -1421,9 +1510,9 @@ export function OasisVR() {
       if (r.railPage !== 'world') return
       if (state.worldRegistry !== previous.worldRegistry || state.activeWorldId !== previous.activeWorldId || state._worldReady !== previous._worldReady) draw()
     })
-    const gunRay = (controller: THREE.Group) => {
+    const gunRay = (controller: THREE.Group, spell: string) => {
       if (!r.input.canInteract || !controller.visible || r.wormhole || r.panel.visible ||
-          useOasisStore.getState().selectedSpellId !== 'machine-gun' || pillButton(controller) ||
+          useOasisStore.getState().selectedSpellId !== spell || pillButton(controller) ||
           vrWorldButtonUnder(controller)) return null
       setRay(controller)
       if (r.recording && !hosted && aimedAgentHit()) return null
@@ -1440,16 +1529,18 @@ export function OasisVR() {
       // Changing focus cannot change the active take's immutable recipient.
       if (spell && r.recording && agent) { setSelected(agent.id); openPanel(); return }
       // The machine gun fires while the trigger is held (selectstart / selectend below), not on its release.
-      if (spell === 'machine-gun') return
+      if (spell === 'machine-gun' || spell === 'lightning-bolt') return
       if (spell === 'kick' || spell === 'punch') {
+        if (hosted && r.hint.noteShot()) r.hintCard.visible = false
         window.dispatchEvent(new CustomEvent('oasis:melee', { detail: { spell, origin: r.origin.toArray(), direction: r.direction.toArray() } }))
         return
       }
       const castEvent = spell === 'firebolt' ? 'oasis:cast-firebolt'
-        : spell === 'lightning-bolt' ? 'oasis:cast-lightning-bolt'
         : spell === 'ice-bolt' ? 'oasis:cast-ice-bolt'
         : null
       if (castEvent) {
+        r.handCastPulse = 1
+        if (hosted && r.hint.noteShot()) r.hintCard.visible = false
         window.dispatchEvent(new CustomEvent(castEvent, { detail: { origin: r.origin.toArray(), direction: r.direction.toArray() } }))
         vrLog('cast', { spell })
         return
@@ -1490,6 +1581,7 @@ export function OasisVR() {
       r.grab.cancel()
       r.wand.finish()
       r.verticalSpeed = 0
+      r.walkVelocity = { ...VR_WALK_STILL }
       r.arrival.end()
       r.feetY = feet
       const landedY = placeHeadAt(feet)
@@ -1497,6 +1589,7 @@ export function OasisVR() {
       r.rig.position.z += step.z - r.head.z
       r.rig.position.y = landedY
       headPose()
+      if (hosted && r.hint.noteTeleport()) r.hintCard.visible = false
       publishTrackedPose()
       vrLog('teleport', { x: r.head.x, y: r.head.y, z: r.head.z })
     }
@@ -1507,6 +1600,7 @@ export function OasisVR() {
         delete controller.userData.xrUiHeld
         controller.userData.xrInput = event.data
         controller.userData.xrHand = event.data.handedness
+        if (event.data.handedness === 'left') r.walkVelocity = { ...VR_WALK_STILL }
         r.input.sourceChanged(event.data.handedness)
         vrLog('controller-connected', { hand: event.data.handedness, profiles: event.data.profiles,
           gamepad: Boolean(event.data.gamepad), mapping: event.data.gamepad?.mapping, buttons: event.data.gamepad?.buttons.length })
@@ -1518,7 +1612,10 @@ export function OasisVR() {
         if (controller.userData.xrGunFiring) stopVrGunFire([controller])
         const hand = (controller.userData.xrInput as XRInputSource | undefined)?.handedness || controller.userData.xrHand || 'none'
         vrLog('controller-disconnected', { hand })
-        if (hand === 'left') keepVoice('controller-disconnected')
+        if (hand === 'left') {
+          r.walkVelocity = { ...VR_WALK_STILL }
+          keepVoice('controller-disconnected')
+        }
         if (r.threadCapture?.controller === controller) r.threadCapture = null
         delete controller.userData.xrSelectPress
         delete controller.userData.xrUiHeld
@@ -1601,16 +1698,20 @@ export function OasisVR() {
               delete controller.userData.xrSelectPress
               if (!r.panel.visible && controller.visible && r.lastPose) r.wand.begin(controller, r.worldId)
             }
-            if (hand === 'right' && !target && !world && r.input.canInteract && useOasisStore.getState().selectedSpellId === 'machine-gun') {
-              if (!gunRay(controller)) return
+            const weapon = useOasisStore.getState().selectedSpellId
+            if (hand === 'right' && !target && !world && r.input.canInteract && (weapon === 'machine-gun' || weapon === 'lightning-bolt')) {
+              if (!gunRay(controller, weapon)) return
               setVrGunRay(() => {
                 // Check at the actual round as well as in the earlier XR frame.
-                const live = gunRay(controller)
+                const live = gunRay(controller, weapon)
                 if (!live) stopVrGunFire([controller])
                 return live
               })
               controller.userData.xrGunFiring = true
-              window.dispatchEvent(new CustomEvent('oasis:machine-gun-trigger', { detail: { down: true } }))
+              if (hosted && r.hint.noteShot()) r.hintCard.visible = false
+              controller.userData.xrLightning = weapon === 'lightning-bolt'
+              if (controller.userData.xrLightning) window.dispatchEvent(new CustomEvent('oasis:lightning-trigger', { detail: { down: true, vr: true } }))
+              else window.dispatchEvent(new CustomEvent('oasis:machine-gun-trigger', { detail: { down: true } }))
             }
           }
           if (type === 'selectend' || type === 'select') {
@@ -1684,6 +1785,7 @@ export function OasisVR() {
       const entryPoseY = pose && Number.isFinite(pose.position[1]) ? pose.position[1] : null
       const entrySolidY = vrFeetOnSpot(playerSolids(), entryPoseY ?? entryGroundY, r.rig.position.x, r.rig.position.z, entryGroundY, true)
       r.verticalSpeed = 0
+      r.walkVelocity = { ...VR_WALK_STILL }
       r.arrival.begin(r.rig.position.x, r.rig.position.z)
       r.feetY = entryPoseY !== null ? Math.max(entryPoseY, entrySolidY) : entrySolidY
       r.rig.position.y = r.feetY
@@ -1692,19 +1794,36 @@ export function OasisVR() {
       r.rig.rotation.set(0, Math.atan2(-forward.x, -forward.z), 0)
       r.rig.add(camera); camera.position.set(0, 0, 0); camera.quaternion.identity()
       vrLog('start-camera-attached')
-      scene.add(r.hud, r.domTest.mesh); r.hudState = null
+      scene.add(r.hud, r.domTest.mesh, r.hintCard); r.hudState = null
+      r.hint.dismiss(); r.hintCard.visible = false
       r.fpsPlate.visible = false; r.fpsText = ''; r.meter.reset()
       r.recPill.visible = false; r.recSig = ''; r.recButtons = []
       camera.near = 0.05; camera.updateProjectionMatrix()
       r.rig.updateMatrixWorld(true)
       for (const controller of r.controllers) delete controller.userData.xrUiHeld
       r.threadCapture = null
-      r.input.start(activeSession?.visibilityState || 'visible')
+      r.input.start(activeSession?.visibilityState || 'visible', { defaultShowFps: !hosted })
+      r.handCastPulse = 0
+      r.hands.start()
+      if (hosted) r.fpsPlate.position.y = vrFpsPlateY(false)
       r.fpsPlate.visible = r.input.showFps
       r.timing = new VrFrameTiming(); r.renderTiming = new VrFrameTiming()
       try { r.gpuTimer = hosted ? null : createVrGpuTimer(gl.getContext()) } catch { r.gpuTimer = null }
       r.lastScroll = 0; r.notice = ''
       r.surface = 'agent'; r.menuView = 'tiles'; ++r.surfaceEpoch; r.hover = null; r.pressed = null
+      if (hosted) {
+        const hadSpell = Boolean(store.selectedSpellId)
+        r.spellPickedBefore = r.spellPickedBefore || readVrSpellPicked() || hadSpell
+        if (hadSpell) markVrSpellPicked()
+        const entrySpell = vrHostedEntrySpell(store.selectedSpellId, r.spellPickedBefore)
+        if (entrySpell && !store.selectedSpellId) {
+          store.setSelectedSpellId(entrySpell)
+          window.dispatchEvent(new CustomEvent('oasis:cast-spell', { detail: { spellId: entrySpell } }))
+        }
+        r.hostedEntryPending = true
+      } else {
+        r.hostedEntryPending = false
+      }
       const rates = activeSession as (XRSession & { frameRate?: number; supportedFrameRates?: ArrayLike<number> }) | null
       vrLogNow('session-frame-rate', { frameRate: rates?.frameRate ?? null,
         supportedFrameRates: rates?.supportedFrameRates ? Array.from(rates.supportedFrameRates) : null, scale: r.scale })
@@ -1727,8 +1846,8 @@ export function OasisVR() {
           vrLogNow('native-xr-frame', { visibility: activeSession?.visibilityState })
         })
       }
-      // The first XR frame supplies the real head pose; then place the panel.
-      r.lastDraw = -1
+      // The first XR frame supplies the real head pose; then place the panel (local) or the hosted first-minute card.
+      r.lastDraw = hosted ? 0 : -1
     }
     const onEnd = () => {
       ++tripSequence
@@ -1739,6 +1858,9 @@ export function OasisVR() {
       resetShelf()
       r.grab.cancel()
       r.wand.reset()
+      r.walkVelocity = { ...VR_WALK_STILL }
+      r.handCastPulse = 0
+      r.hands.stop()
       if (r.wandEquipped && useOasisStore.getState().selectedSpellId === 'brush-wand') disarm()
       r.wandEquipped = false
       stopFrameBridge?.(); stopFrameBridge = null
@@ -1758,10 +1880,13 @@ export function OasisVR() {
       try { r.gpuTimer?.dispose() } catch { /* telemetry must not prevent exit */ }
       r.gpuTimer = null
       activeSession = null
+      r.hostedEntryPending = false
+      hideHint()
+      clearVrDummy()
       r.panel.visible = false
       r.wormhole?.dispose()
       r.wormhole = null
-      r.domTest.hide(); scene.remove(r.hud, r.domTest.mesh); r.hudState = null
+      r.domTest.hide(); scene.remove(r.hud, r.domTest.mesh, r.hintCard); r.hudState = null
       r.fpsPlate.visible = false
       r.recPill.visible = false; r.recSig = ''; r.recButtons = []
       // Hidden bodies come back for the desktop view.
@@ -1820,6 +1945,7 @@ export function OasisVR() {
           if (disposed || session !== activeSession) return
           vrLog('session-visibility', { visibility: session?.visibilityState || 'ended' })
           if (r.input.setVisibility(session?.visibilityState || 'hidden')) {
+            r.walkVelocity = { ...VR_WALK_STILL }
             if (session?.visibilityState !== 'visible') {
               setOwnerWalks(false)
               setPlayerAnimationState('idle')
@@ -1846,6 +1972,7 @@ export function OasisVR() {
           r.threadCapture = null
           for (const controller of r.controllers) delete controller.userData.xrUiHeld
           if (Array.from(event.removed).some(source => source.handedness === 'right')) { r.grab.cancel(); r.wand.finish() }
+          r.walkVelocity = { ...VR_WALK_STILL }
           r.input.reset('input-sources-change')
           if (Array.from(event.removed).some(source => source.handedness === 'left')) keepVoice('input-source-removed')
         })
@@ -1904,6 +2031,7 @@ export function OasisVR() {
             r.grab.cancel()
             r.wand.finish()
             releaseSpellMics()
+            r.walkVelocity = { ...VR_WALK_STILL }
             r.input.reset('reference-space-reset')
             keepVoice('reference-space-reset')
             if (r.panel.visible) r.lastDraw = -1
@@ -2006,6 +2134,7 @@ export function OasisVR() {
     r.wand.tip.visible = false
     if (r.input.setTracked(tracked)) {
       if (!tracked) {
+        r.walkVelocity = { ...VR_WALK_STILL }
         for (const controller of r.controllers) delete controller.userData.xrUiHeld
         r.threadCapture = null
         stopVrGunFire(r.controllers)
@@ -2014,23 +2143,31 @@ export function OasisVR() {
         actions.current?.releaseSpellMics()
         actions.current?.keepVoice('tracking-lost')
       }
-      actions.current?.draw()
+      if (r.panel.visible) actions.current?.draw()
     }
-    if (!tracked) { setOwnerWalks(false); setPlayerAnimationState('idle'); return }
+    if (!tracked) {
+      for (const hu of r.handUpdates) hu.visible = false
+      r.hands.update(r.handUpdates, delta)
+      setOwnerWalks(false); setPlayerAnimationState('idle'); return
+    }
     vrLogOnce('first-tracked-frame')
     vrLogOnce('head-pose-begin')
     headPose()
     vrLogOnce('head-pose-end', { x: r.head.x, y: r.head.y, z: r.head.z })
     if (r.wormhole) {
+      r.walkVelocity = { ...VR_WALK_STILL }
       if (r.wormhole.frame(delta)) {
         setOwnerWalks(false)
         setPlayerAnimationState('idle')
         followHud(delta)
         for (const [index, controller] of r.controllers.entries()) {
           r.rays[index].visible = false
+          const hu = r.handUpdates[index]
+          hu.visible = false
           const source = controller.userData.xrInput as XRInputSource | undefined
           if (source?.gamepad) r.input.buttons(source.handedness, source.gamepad.buttons)
         }
+        r.hands.update(r.handUpdates, delta)
         return
       }
       r.wormhole = null
@@ -2051,7 +2188,19 @@ export function OasisVR() {
     let menuHover: PanelButtonId | null = null
     let railHover: VrRailId | null = null
     let pillHover: VrRecPillHitId | null = null
+    r.handCastPulse = Math.max(0, r.handCastPulse - delta * 2.8)
+    const handStore = useOasisStore.getState()
+    const handSpellId = handStore.selectedSpellId
+    const handWandColor = handStore.paintBrushSettings?.color ?? '#38bdf8'
+    const isCombatSpell = handSpellId === 'firebolt' || handSpellId === 'ice-bolt' || handSpellId === 'lightning-bolt' || handSpellId === 'machine-gun'
     for (const [controllerIndex, controller] of r.controllers.entries()) {
+      const hu = r.handUpdates[controllerIndex]
+      hu.hand = null
+      hu.visible = false
+      hu.spellId = handSpellId
+      hu.wandColor = handWandColor
+      hu.pose.trigger = 0; hu.pose.grip = 0; hu.pose.pointing = false; hu.pose.casting = false
+      hu.pose.fireGlow = 0; hu.pose.wandEquipped = false; hu.pose.grabbing = false
       const previousSource = controller.userData.xrInput as XRInputSource | undefined
       const source = vrCurrentSource(previousSource, controller.userData.xrHand, controllerIndex, gl.xr.getSession()?.inputSources ?? [])
       if (r.grab.owns(controller) && (source !== previousSource || !source?.gamepad || !controller.visible ||
@@ -2060,6 +2209,7 @@ export function OasisVR() {
       if (controller.userData.xrGunFiring && (source !== previousSource || !controller.visible || !r.input.canInteract)) stopVrGunFire([controller])
       if (source !== previousSource) {
         if (r.threadCapture?.controller === controller) r.threadCapture = null
+        if (previousSource?.handedness === 'left' || source?.handedness === 'left') r.walkVelocity = { ...VR_WALK_STILL }
         if (previousSource?.handedness === 'left') actions.current?.keepVoice('controller-source-changed')
         delete controller.userData.xrUiHeld
         delete controller.userData.xrSelectPress
@@ -2076,7 +2226,7 @@ export function OasisVR() {
       const rising = r.input.buttons(source.handedness, source.gamepad.buttons)
       if (!r.input.canInteract) continue
       if (source.handedness === 'right') {
-        if (rising.includes(VR_STICK_CLICK)) actions.current?.disarm()
+        if (rising.includes(VR_STICK_CLICK)) actions.current?.disarm(true)
         if (r.rig.rotation.order !== 'YXZ') r.rig.rotation.order = 'YXZ'
         // A mostly horizontal push turns even if the thumb drifts above the Y deadzone.
         // Leave the near-diagonal band to scrolling so reading never twists the view.
@@ -2150,7 +2300,10 @@ export function OasisVR() {
         hasLeft = true
         const me = getLocalSessionId()
         const metres = locomotionSpeed(running ? playerSprintSpeed() : VR_WALK_SPEED, false, Boolean(me) && iceChillActive(me))
-        ;[dx, dz] = vrWalkStep(x, y, yaw, delta, metres)
+        const ramped = vrWalkRampStep(r.walkVelocity, x, y, yaw, delta, metres)
+        r.walkVelocity = ramped.velocity
+        dx = ramped.dx
+        dz = ramped.dz
       }
       if (r.panel.visible || r.recPill.visible) {
         const hit = actions.current?.panelHit(controller)
@@ -2177,12 +2330,37 @@ export function OasisVR() {
         if (intent === 'back') actions.current?.back()
         if (intent === 'jump') wantsJump = true
       }
+      if (source.handedness === 'left' || source.handedness === 'right') {
+        const btns = source.gamepad.buttons
+        const trigBtn = btns[0]
+        const gripBtn = btns[VR_GRIP]
+        const isRight = source.handedness === 'right'
+        hu.hand = source.handedness
+        hu.visible = Boolean(controller.visible && r.input.canInteract)
+        hu.pose.trigger = trigBtn ? (typeof trigBtn.value === 'number' && trigBtn.value > 0 ? trigBtn.value : (trigBtn.pressed ? 1 : 0)) : 0
+        hu.pose.grip = gripBtn ? (typeof gripBtn.value === 'number' && gripBtn.value > 0 ? gripBtn.value : (gripBtn.pressed ? 1 : 0)) : 0
+        hu.pose.grabbing = r.grab.owns(controller)
+        hu.pose.wandEquipped = isRight && r.wand.tip.visible
+        hu.pose.casting = isRight && isCombatSpell && !r.panel.visible && !hu.pose.wandEquipped
+        hu.pose.fireGlow = isRight && hu.pose.casting ? Math.max(r.handCastPulse, controller.userData.xrGunFiring ? 1 : 0) : 0
+        hu.pose.pointing = Boolean(
+          (r.panel.visible || r.recPill.visible)
+          || (isRight && r.pointed)
+        )
+      }
     }
+    r.hands.update(r.handUpdates, delta)
+    if (!r.input.canWalk || !hasLeft) r.walkVelocity = { ...VR_WALK_STILL }
     // Step exactly once, in either controller order and even with just the right hand.
     if (r.input.canWalk && (hasLeft || wantsJump || r.verticalSpeed !== 0 || r.arrival.waiting)) {
       const solids = playerSolids()
       if (!Number.isFinite(r.feetY)) r.feetY = groundAt(r.head.x, r.head.z)
       const step = vrStepAgainstSolids(solids, r.head.x, r.head.z, r.head.x + dx, r.head.z + dz, r.feetY)
+      const movedX = step.x - r.head.x
+      const movedZ = step.z - r.head.z
+      if (dx !== 0 && Math.abs(movedX) < 1e-6) r.walkVelocity = { ...r.walkVelocity, vx: 0 }
+      if (dz !== 0 && Math.abs(movedZ) < 1e-6) r.walkVelocity = { ...r.walkVelocity, vz: 0 }
+      if (r.walkVelocity.vx === 0 && r.walkVelocity.vz === 0) r.walkVelocity = { ...VR_WALK_STILL }
       const floor = r.arrival.floor(solids, step.x, step.z, step.sweepY, groundAt(step.x, step.z), r.verticalSpeed)
       const jump = wantsJump && !r.controllers.some(c => c.userData.xrUiHeld)
       const { body, tookOff } = bodyStep({ y: r.feetY, vy: r.verticalSpeed }, floor, delta, jump)
@@ -2192,9 +2370,12 @@ export function OasisVR() {
       const rigY = placeHeadAt(body.y)
       r.feetY = body.y
       r.verticalSpeed = body.vy
-      walked = (dx !== 0 || dz !== 0) && (step.x !== r.head.x || step.z !== r.head.z)
-      r.rig.position.x += step.x - r.head.x
-      r.rig.position.z += step.z - r.head.z
+      walked = (dx !== 0 || dz !== 0) && (movedX !== 0 || movedZ !== 0)
+      if (hosted && walked && r.hint.visible && r.hint.noteStep(Math.hypot(movedX, movedZ))) {
+        r.hintCard.visible = false
+      }
+      r.rig.position.x += movedX
+      r.rig.position.z += movedZ
       r.rig.position.y = rigY
       headPose()
       if (tookOff) window.dispatchEvent(new Event('oasis:player-jump'))
@@ -2207,6 +2388,13 @@ export function OasisVR() {
     }
     r.recHover = pillHover
     actions.current?.drawPill()
+    if (r.vrPlacedDummy && currentWorldId() !== r.vrDummyWorldId) {
+      resetFirstMinute(); r.vrPlacedDummy = false; r.vrDummyWorldId = null
+    }
+    if (hosted && r.hintCard.visible && r.vrHintWorldId !== null && currentWorldId() !== r.vrHintWorldId) {
+      r.hint.dismiss(); r.hintCard.visible = false; r.vrHintWorldId = null
+    }
+    if (hosted && r.hostedEntryPending) actions.current?.startHostedEntry()
     if (r.lastDraw === -1) { actions.current?.reopen(); r.lastDraw = state.clock.elapsedTime }
     else if (r.panel.visible && r.surface === 'agent') {
       // Integrate every XR frame, but bound large texture uploads while the text moves.
@@ -2219,6 +2407,7 @@ export function OasisVR() {
     r.domTest.paint(state.clock.elapsedTime)
     // Upload a new texture only when the rounded reading changes.
     r.meter.frame(delta)
+    if (hosted) r.fpsPlate.position.y = vrFpsPlateY(r.panel.visible)
     const fpsLine = r.input.showFps ? r.meter.line() : ''
     if (fpsLine !== r.fpsText) {
       r.fpsText = fpsLine
@@ -2267,8 +2456,10 @@ export function OasisVR() {
     runtime.rail.geometry.dispose(); runtime.rail.material.dispose(); runtime.railTexture.dispose()
     runtime.recPill.geometry.dispose(); runtime.recPill.material.dispose(); runtime.recTexture.dispose()
     runtime.domTest.dispose()
+    runtime.hintCard.geometry.dispose(); runtime.hintCard.material.dispose(); runtime.hintTexture.dispose()
     runtime.fpsPlate.geometry.dispose(); runtime.fpsPlate.material.dispose(); runtime.fpsTexture.dispose()
     runtime.wand.dispose()
+    runtime.hands.dispose()
     runtime.rays.forEach((ray, i) => { runtime.controllers[i].remove(ray); ray.geometry.dispose(); ray.material.dispose() })
   }, [runtime])
   return null

@@ -52,7 +52,6 @@ export const VISITOR_STARTER_AVATARS = [
   '/avatars/gallery/UnicornPerson.vrm',
   '/avatars/gallery/Devil.vrm',
   '/avatars/gallery/Froggy.vrm',
-  '/avatars/gallery/Wizzir.vrm',
   '/avatars/gallery/GoatGhost.vrm',
   '/avatars/gallery/Dracula.vrm',
   '/avatars/gallery/Witch.vrm',

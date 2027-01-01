@@ -90,3 +90,37 @@ export function arcInFront(position: [number, number, number], forward: [number,
   }
   return out
 }
+
+/**
+ * Same idea as `arcInFront`, but leaves a clear central corridor (`±clearHalfAngle` around straight ahead) so
+ * Welcome Anorak and his gold "!" stay unobstructed straight ahead of spawn even when existing sessions are brought in.
+ */
+export function arcInFrontAroundCorridor(
+  position: [number, number, number],
+  forward: [number, number, number],
+  count: number,
+  distance = 5.5,
+  clearHalfAngle = 0.52,
+  maxHalfAngle = 0.94,
+): Array<{ x: number; z: number; yaw: number }> {
+  const base = Math.atan2(forward[0], forward[2])
+  const out: Array<{ x: number; z: number; yaw: number }> = []
+  // In right-handed +Y-up world space, base + offset sits to the viewer's left (open space) and
+  // base - offset sits to the viewer's right (where the First Steps mission cards live).
+  const leftCount = Math.ceil(count / 2)
+  const rightCount = Math.floor(count / 2)
+  const slotsPerSide = Math.max(leftCount, rightCount)
+  const spreadSide = (side: -1 | 1, n: number) => {
+    for (let i = 0; i < n; i++) {
+      const frac = slotsPerSide <= 1 ? 0.25 : i / (slotsPerSide - 1)
+      const offset = clearHalfAngle + frac * (maxHalfAngle - clearHalfAngle)
+      const angle = base + side * offset
+      const x = position[0] + Math.sin(angle) * distance
+      const z = position[2] + Math.cos(angle) * distance
+      out.push({ x, z, yaw: Math.atan2(position[0] - x, position[2] - z) })
+    }
+  }
+  spreadSide(1, leftCount)
+  spreadSide(-1, rightCount)
+  return out
+}

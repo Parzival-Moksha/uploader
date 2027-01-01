@@ -39,11 +39,12 @@ export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touc
   }
   // The light and the dummy stand in the world the quests began in; from another world the box says where, and
   // points at nothing that is not here (Anorak 22:02, Hustler's 0.7.4 pre-gate: 'Walk to the light' in the Studio).
-  if (elsewhereHome && (id === 'walk-to-light' || id === 'cast-dummy')) {
-    const title = id === 'walk-to-light' ? 'Walk to the light' : 'Hit the straw dummy three times'
+  if (elsewhereHome && (id === 'walk-to-light' || id === 'cast-dummy' || id === 'talk-anorak')) {
+    const title = id === 'walk-to-light' ? 'Walk to the light' : id === 'talk-anorak' ? 'Talk to Anorak' : 'Hit the straw dummy three times'
     return { title, hint: [`This one is in ${elsewhereHome}. Go back there: the World menu takes you, or the portal you came through.`] }
   }
   if (touch) {
+    if (id === 'talk-anorak') return { title: 'Talk to Anorak', hint: ['Walk close to Anorak and tap Talk.'] }
     if (id === 'walk-to-light') return { title: 'Walk to the light', hint: ['The joystick at the bottom left walks. Drag the world to look around.'] }
     if (id === 'cast-dummy') return { title: 'Hit the straw dummy three times', hint: ['You are holding a fire spell. Turn toward the dummy and tap Fire, bottom right.'] }
     if (id === 'place-thing') return { title: 'Put something in the world', hint: ['Tap Spells on the left. Under Build, open Object Gallery, pick a thing and tap Place in world.'] }
@@ -55,6 +56,10 @@ export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touc
     if (id === 'pick-agent') return { title: 'Pick the agent you want to build', hint: ['Open Character (the buttons on the left), then Skills: the Academy. Pick the agent you want to build and see the skills it needs.'] }
   }
   switch (id) {
+    case 'talk-anorak': return {
+      title: 'Talk to Anorak',
+      hint: ['Walk close to Anorak and press ', c('use'), '.'],
+    }
     case 'walk-to-light': return {
       title: 'Walk to the light',
       hint: [c('walk-forward'), c('walk-left'), c('walk-back'), c('walk-right'), ' to walk. ', { mouse: 'click' }, ' the world to look around with the mouse; Esc gives it back.'],

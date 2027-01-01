@@ -225,6 +225,25 @@ const WORLD_FIELDS = [
   'terrainParams', 'terrainHeights', 'groundPresetId', 'groundTiles', 'craftedScenes', 'placedCatalogAssets', 'transforms',
   'worldLights', 'worldSkyBackground', 'worldSpawn', 'worldZoneStarts', 'paintStrokes', 'text3dObjects',
 ] as const
+
+/**
+ * Which incoming room mutations a Collab seat applies locally.
+ * Guests and Online World seats apply all room mutations; a local-share host owns its own world and ignores
+ * incoming world mutations EXCEPT server-authored grab releases (`object_grab` with `active: false`), so a 5 s
+ * lease timeout or auto-release still clears the host's held Ultrahand state.
+ */
+export function shouldApplyCollabMutation(
+  role: string | null | undefined,
+  mutation: { kind?: unknown; payload?: unknown } | null | undefined,
+): boolean {
+  if (!mutation || typeof mutation !== 'object') return false
+  if (role === 'guest' || role === 'online') return true
+  if (role === 'host') {
+    return mutation.kind === 'object_grab' && (mutation.payload as { active?: unknown } | undefined)?.active === false
+  }
+  return false
+}
+
 /** Starts (and keeps up) the connection for the current session. Returns the stop. */
 export function startCollabPresence(options: CollabPresenceOptions): () => void {
   const session = useCollabSession.getState()
@@ -642,7 +661,7 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
         if (role === 'online') markCollabOnlineSnapshot()
       },
       onMutation: mutation => {
-        if (stopped || (role !== 'guest' && role !== 'online')) return
+        if (stopped || !shouldApplyCollabMutation(role, mutation)) return
         worldMutationBus.applyIncoming(mutation as unknown as WorldMutation)
       },
       onWorldMeta: (worldMeta, canEdit, canSpeak) => {

@@ -9,6 +9,7 @@
 // (lib/first-quests/state.ts); this only draws it. The words: lib/first-quests/copy.ts.
 
 import { KitChip, KitPanel, KitTileButton } from '@/components/ui-kit'
+import { forgedPlateBgCss } from '@/components/ui-kit/theme-tokens'
 import { keptWorld } from '@/lib/keep/keep-it'
 import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { SettingsContext } from '@/components/scene-lib'
@@ -26,10 +27,12 @@ import { useInputManager } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import { getAgentsListState, subscribeAgentsListState } from '@/lib/village/agents-list-state'
 import { CLOSING, TRACKER_WORDS, questCopy, type HintPart } from '@/lib/first-quests/copy'
+import { NewcomerMissionList } from './NewcomerMissionList'
 import {
   chooseWelcome,
   closeFirstQuests,
   getFirstQuests,
+  isWelcomeShoot,
   skipQuest,
   subscribeFirstQuests,
   welcomeConnectionsApply,
@@ -91,11 +94,23 @@ const WELCOME_CSS = `
   .oasis-intro .oasis-intro-eta { bottom: 7px; }
 }
 @media (max-width: 700px) and (orientation: portrait) {
-  .kq-welcome { padding-bottom: calc(env(safe-area-inset-bottom) + 59px); }
-  .oasis-intro .oasis-intro-eta { bottom: calc(env(safe-area-inset-bottom) + 24px); }
-  .kq-welcome-answers { grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 3px; }
-  .kq-welcome-answers > button { min-height: 44px; }
-  .kq-welcome-answers .kit-tile-pic::after { background: linear-gradient(180deg, rgba(0,0,0,0.2) 0%, rgba(0,0,0,0.78) 70%); }
+  .kq-welcome { padding-bottom: calc(env(safe-area-inset-bottom) + 86px); }
+  .oasis-intro .oasis-intro-eta { bottom: calc(env(safe-area-inset-bottom) + 62px); }
+  .kq-welcome-answers { grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 4px; }
+  .kq-welcome-answers > button { min-height: 60px; }
+  .kq-welcome-answers .kit-tile-text { padding: 6px 8px; gap: 2px; }
+  .kq-welcome-answers .kit-tile-pic::after { background: linear-gradient(180deg, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0.86) 68%); }
+  .kq-welcome-note { display: block; margin-top: 2px; font-size: 10.5px; line-height: 1.22; font-weight: 600; color: rgba(255,255,255,0.92); text-shadow: 0 1px 4px #000; }
+}
+@media (max-width: 380px) and (orientation: portrait) {
+  .kq-welcome { padding-left: 8px; padding-right: 8px; }
+  .kq-welcome-card { width: min(96vw, 660px); }
+  .kq-welcome-answers > button { min-height: 58px; }
+  .kq-welcome-answers .kit-tile-text { padding: 5px 7px; }
+  .kq-welcome-note { font-size: 9.8px; line-height: 1.18; }
+}
+@media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  .kq-welcome-note { display: block; margin-top: 1px; font-size: 9.5px; line-height: 1.15; font-weight: 600; color: rgba(255,255,255,0.9); text-shadow: 0 1px 4px #000; }
 }`
 
 /** Rays of light bursting out from the middle of its parent, once, in half a second. Never clickable. */
@@ -257,10 +272,14 @@ function Hint({ parts, codes, touch }: { parts: HintPart[]; codes: Record<string
 const KQ_CSS = `
 .kq-card[data-kit-style="forged"] { border-width: 24px 18px 18px 18px; border-image-width: 24px 18px 18px 18px; }
 .kq-card .kit-panel-body { padding: 0 2px 0; overflow: visible; }
-.kq-choice { border: 0; cursor: pointer; text-align: left; padding: 15px 30px 14px; color: #efe6d2; background: url(/ui/rail/plate-silver.png) center / 100% 100% no-repeat; filter: drop-shadow(0 3px 4px rgba(0,0,0,0.5)); transition: filter 140ms; }
-.kq-choice.kq-choice-low { padding: 10px 8px 9px; text-align: center; white-space: nowrap; }
+.kq-choice { border: 0; cursor: pointer; text-align: left; padding: 15px 30px 14px; color: #efe6d2; ${forgedPlateBgCss('silver')} filter: drop-shadow(0 3px 4px rgba(0,0,0,0.5)); transition: filter 140ms; }
+.kq-choice.kq-choice-low { min-width: 0; padding: 10px 14px 9px; text-align: center; white-space: nowrap; }
 .kq-choice:hover { filter: brightness(1.2) drop-shadow(0 0 7px rgba(245,201,106,0.7)); }
-@media (max-width: 700px) { .kq-choice { padding: 14px 26px 13px; } }
+@media (max-width: 700px) {
+  .kq-choice { padding: 14px 26px 13px; }
+  .kq-choice.kq-choice-low { padding: 8px 13px 7px; white-space: normal; text-wrap: balance; line-height: 1.18; }
+  .kq-choice.kq-choice-low > div { font-size: 11px; line-height: 1.18; }
+}
 @media (max-height: 480px) and (pointer: coarse) { .kq-choice { padding: 9px 24px 8px; } .kq-choice > div + div { display: none; } .kq-card .mt-2 { margin-top: 4px; } }
 `
 
@@ -330,6 +349,9 @@ export function QuestTracker() {
       const step = (event as CustomEvent<{ step?: BasicStep }>).detail?.step
       if (!step) return
       setPopped(step)
+      // When the 5-step newcomer stack (choice === 'steps') is active, NewcomerMissionList plays Gina's
+      // dedicated buzz-cracks-explosion sound — skip handleCoins.ogg so steps never double-chime.
+      if (getFirstQuests().choice === 'steps') return
       try { useAudioManager.getState().playUrl(QUEST_STEP_SOUND_URL, 0.7) } catch { /* a sound never breaks a quest */ }
     }
     const onPaid = (event: Event) => {
@@ -355,13 +377,17 @@ export function QuestTracker() {
     const before = lastCurrent.current
     lastCurrent.current = state.current
     if (!before || before === state.current || !state.done.includes(before)) return // skipped or unchanged: no tick
+    // On the 5-step newcomer stack (choice === 'steps'), NewcomerMissionList plays Gina's dedicated impact,
+    // confirmation, and finale audio — suppress the legacy "Objective Achieved" announcement so Talk to Anorak
+    // completing last never triggers extra audio. Older quest flows keep it unchanged.
+    if (state.choice === 'steps') return
     setJustDone(before)
     // Once per quest on this page, whatever moves the tracker again (the owner's install film, 4 Dec 05:49 to 06:09:
     // "Objective Achieved" three times for two quests, "what do you mean Objective Achieved").
     if (ANNOUNCED.has(before)) return
     ANNOUNCED.add(before)
     try { useAudioManager.getState().play('objectiveAchieved') } catch { /* a sound never breaks a quest */ }
-  }, [state.current, state.done])
+  }, [state.current, state.done, state.choice])
 
   // The tick's own timer, keyed on the quest it shows: any other state change in those 1.6 s (the next quest's hits,
   // the XP booking) used to re-run the effect above, clear its timer and leave "Done!" up for good (Battlemage, 30 Nov).
@@ -386,6 +412,16 @@ export function QuestTracker() {
   // Any menu or panel: each one registers here while it is open (useUILayer; the main menu in menu-store).
   const menuOpen = useInputManager(s => s._uiLayerStack.length > 0)
   const shown = justDone ?? state.current
+  // Shoot starts with a clear view. Show progress and Skip only after the
+  // player has actually fired, even if the first shot misses the dummy.
+  const shooting = isWelcomeShoot(state)
+  const [fired, setFired] = useState(false)
+  useEffect(() => {
+    if (!shooting) { setFired(false); return }
+    const onCast = () => setFired(true)
+    window.addEventListener('oasis:spell-cast', onCast, { once: true })
+    return () => window.removeEventListener('oasis:spell-cast', onCast)
+  }, [shooting])
 
   // Desktop: top right, left of the key hints column (Scene's DesktopKeyHints, ~140 px wide at the very edge; the
   // 30 Nov still had the tracker over it). Phone: top, in the space right of the button rail (~112 px), slim.
@@ -401,8 +437,15 @@ export function QuestTracker() {
   const asking = state.welcoming && !(welcomeConnectionsApply() && !handedOff) && welcomeChooserShows(state.welcoming, menuOpen)
   useEffect(() => (asking && walkable ? watchOutsidePress(startFreePlay) : undefined), [asking, walkable])
 
-  // The first arrival, before any quest: three answers. Buttons never keep focus, so W still walks.
-  if (state.welcoming && welcomeConnectionsApply() && !handedOff) return null
+  // On a fresh local install, WelcomeConnections ("What AI do you already use?") runs before the newcomer steps or choices.
+  if (welcomeConnectionsApply() && !handedOff) return null
+
+  // Newcomer 5-box mission list (MOVE / LOOK / RUN / JUMP / TALK TO ANORAK) — lands directly with no question screen first.
+  // The Build / Shoot / Random / Free Play question screen below stays 100% intact and reachable via openWelcomeQuestion() / ?quests=ask.
+  if (state.choice === 'steps') {
+    return <NewcomerMissionList />
+  }
+
   // The chooser waits under any open menu (it covered Character's Keys cards on the demo, and the main menu's lower
   // tiles on the stage): nothing is drawn, and the answer is still owed, so it comes back when the menu closes.
   if (state.welcoming && !welcomeChooserShows(state.welcoming, menuOpen)) return null
@@ -430,6 +473,7 @@ export function QuestTracker() {
                   key={answer.id}
                   picture={answer.picture}
                   label={<span className="text-[15px] font-black max-[700px]:text-[13px]">{answer.label}</span>}
+                  sub={touch ? <span className="kq-welcome-note" data-welcome-note={answer.id}>{answer.note}</span> : undefined}
                   accent={answer.accent}
                   tabIndex={-1}
                   title={answer.note}
@@ -486,6 +530,17 @@ export function QuestTracker() {
   }
 
   if (!state.active || !shown) return null
+  if (shooting && !justDone) {
+    if (!fired) return null
+    return (
+      <div className={`${frame} flex justify-end max-[700px]:mt-8 [@media(max-height:480px)_and_(pointer:coarse)]:mt-8`} data-first-quests={shown} role="status" aria-live="polite">
+        <div className="flex items-center gap-3 rounded-md bg-black/70 pl-3 text-xs font-bold">
+          {state.progress && <span style={{ color: CYAN }}>{TRACKER_WORDS.hits(state.progress.n, state.progress.of)}</span>}
+          <QuietButton onClick={startFreePlay} className="px-3 py-2 text-white/80 hover:text-white" data-first-quests-skip-all="">{TRACKER_WORDS.skipAll}</QuietButton>
+        </div>
+      </div>
+    )
+  }
   const copy = questCopy(shown, state.runtime, touch, install, agentsList, state.elsewhere ? (state.home?.name || 'the world you started in') : null, freeMouse, holding)
   const index = state.path.indexOf(shown)
   const total = state.path.length

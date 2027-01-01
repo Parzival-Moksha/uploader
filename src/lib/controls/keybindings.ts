@@ -36,7 +36,7 @@ export type ControlId =
   | 'use' | 'carry' | 'focus' | 'read' | 'room-talk' | 'next-agent' | 'picture-prev' | 'picture-next' | 'video-play' | 'video-back' | 'video-forward' | 'talk' | 'delete'
   | (typeof NEARBY_AGENT_CONTROLS)[number]
   | 'handle-move' | 'handle-turn' | 'handle-scale'
-  | 'menu' | 'map' | 'spellbook' | 'character' | 'quest-log' | 'rest'
+  | 'menu' | 'map' | 'spellbook' | 'character' | 'quest-log' | 'key-hints' | 'rest'
 
 export interface ControlDef {
   id: string
@@ -96,13 +96,14 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
   spellbook: { id: 'spellbook', group: 'menus', label: 'Spell book', code: 'KeyB' },
   character: { id: 'character', group: 'menus', label: 'Character', code: 'KeyK' },
   'quest-log': { id: 'quest-log', group: 'menus', label: 'Quest log', code: 'KeyJ' },
+  'key-hints': { id: 'key-hints', group: 'menus', label: 'Show / hide keyboard shortcuts', code: 'KeyI' },
   rest: { id: 'rest', group: 'menus', label: 'Rest (away); any key wakes', code: 'F8' },
 }
 
 /** The rest, as they are today (src/components/forge/HelpPanel.tsx lists the same). */
 export const FIXED_CONTROLS: ControlDef[] = [
   // The free-mouse view is everyone's default since 3 Dec (lib/camera-modes.ts); mouse-look is one Shift+C away.
-  { id: 'mouse-look', group: 'look', label: 'Look around', fixed: 'Hold the right button and move the mouse. In mouse-look (Shift+C): left click on the world, Esc gives the mouse back' },
+  { id: 'mouse-look', group: 'look', label: 'Look around', fixed: 'Drag on empty ground, or hold the right button and move the mouse. In mouse-look (Shift+C): left click on the world, Esc gives the mouse back' },
   { id: 'zoom', group: 'look', label: 'Camera nearer / farther', fixed: 'Mouse wheel (third person, free mouse: all the way in is first person)' },
   { id: 'select-object', group: 'select', label: 'Select an object and open its fields', fixed: 'Double click' },
   { id: 'agent-walk-to', group: 'select', label: 'The selected agent walks there', fixed: 'Right click on the ground' },
@@ -120,7 +121,7 @@ export const FIXED_CONTROLS: ControlDef[] = [
 /** On a phone or tablet (src/components/forge/MobileOasisControls.tsx). Not rebindable. */
 export const TOUCH_CONTROLS: Array<{ label: string; how: string }> = [
   { label: 'Walk', how: 'The joystick, bottom left' },
-  { label: 'Run', how: 'Hold DASH, above the joystick' },
+  { label: 'Run', how: 'Hold Run, above the joystick' },
   { label: 'Look around', how: 'Drag on the world' },
   { label: 'Place / fire / select', how: 'The big button, bottom right (its word changes with what you are doing)' },
   { label: 'Spell book, menu, world, character', how: 'The buttons down the left edge' },
@@ -194,7 +195,7 @@ export function controlCode(id: ControlId): string {
   if (saved[id] !== undefined) return saved[id]
   const code = REBINDABLE[id].code!
   // New defaults leave keys claimed by an older custom binding with the action the player chose.
-  if (id === 'map' || id === 'sit' || id === 'dance' || id === 'read' || id === 'room-talk' || NEARBY_AGENT_CONTROLS.some(control => control === id)) {
+  if (id === 'map' || id === 'sit' || id === 'dance' || id === 'read' || id === 'room-talk' || id === 'key-hints' || NEARBY_AGENT_CONTROLS.some(control => control === id)) {
     if (Object.values(saved).includes(code)) return ''
   }
   return code

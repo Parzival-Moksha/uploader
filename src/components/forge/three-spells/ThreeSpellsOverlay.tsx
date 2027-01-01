@@ -10,7 +10,8 @@
 // - The spell book opened, or "Free play": the round ends for this visit.
 // - Counted for the Innkeeper's daily line (fixed names, pool values only): offer, choose, cast, leave, free.
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { SettingsContext } from '@/components/scene-lib'
 
 import {
   CUE_MS,
@@ -227,7 +228,8 @@ export function ThreeSpellsOverlay() {
   const worldSky = useOasisStore(s => s.worldSkyBackground)
   const worldGround = useOasisStore(s => s.groundPresetId)
   // The selected object's tool plates hang in the top-right corner: a phone's small Three spells plate gives way while they are up (Hipster, 14 Dec).
-  const objectSelected = useOasisStore(s => Boolean(s.selectedObjectId) && !(s.isViewMode && !s.isViewModeEditable))
+  const { worldReadOnly } = useContext(SettingsContext)
+  const objectSelected = useOasisStore(s => Boolean(s.selectedObjectId)) && !worldReadOnly
   const kitLook = useKitStyle()
   // Only in an open world (first-quests questWorldKindNow): while a world is still arriving (a portal's held load shows
   // the old world's things; Merge Kid on cb56c2c1) and in a Google Form or slide-deck world (Anorakdev, 14 Dec) there is
@@ -490,7 +492,7 @@ export function ThreeSpellsOverlay() {
     // A phone's top row is the Menu row: the plate stands just left of the Fullscreen plate (8 px from the top like Menu), never in the middle of the
     // screen where it covered the selection plates. On a touch screen it gives way while an object is selected (BAR_CSS); a desktop keeps it.
     return (
-      <div data-three-spells-idle="" data-object-selected={objectSelected ? '' : undefined} className="pointer-events-none fixed inset-x-0 top-14 z-[calc(var(--z-hud)_+_12)] flex justify-center max-[700px]:top-2 max-[700px]:justify-end max-[700px]:pr-[136px] [@media(max-height:480px)_and_(pointer:coarse)]:top-2 [@media(max-height:480px)_and_(pointer:coarse)]:justify-end [@media(max-height:480px)_and_(pointer:coarse)]:pr-[136px]">
+      <div data-three-spells-idle="" data-phone-hud-chrome="" data-object-selected={objectSelected ? '' : undefined} className="pointer-events-none fixed inset-x-0 top-14 z-[calc(var(--z-hud)_+_12)] flex justify-center max-[700px]:top-2 max-[700px]:justify-end max-[700px]:pr-[136px] [@media(max-height:480px)_and_(pointer:coarse)]:top-2 [@media(max-height:480px)_and_(pointer:coarse)]:justify-end [@media(max-height:480px)_and_(pointer:coarse)]:pr-[136px]">
         <style>{BAR_CSS}</style>
         <div data-three-spells-bar="" data-kit-style={kitLook} className="rounded-full bg-black/45 px-1.5 py-0.5 backdrop-blur-sm data-[kit-style=forged]:p-1">
           <KitButton data-three-spells-again="" onClick={() => restartThreeSpells()} title="Three spells to choose from again" className="pointer-events-auto">Three spells</KitButton>

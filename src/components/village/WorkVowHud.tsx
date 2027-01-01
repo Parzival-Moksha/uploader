@@ -5,6 +5,7 @@
 // (work-vow-client ticks once a second), never per frame. A click opens the detail.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { KitCloseButton, useKitStyle } from '@/components/ui-kit'
 import { useMindcraftLook } from './mindcraft-look'
 import { MindcraftCounter } from './MindcraftCounter'
 import { layerZ } from '../../lib/ui-kit/layers'
@@ -30,12 +31,12 @@ const GREEN = '#34d399'
 const AMBER = '#fbbf24'
 const RED = '#f87171'
 
-function Ring({ share, color, size = 38 }: { share: number; color: string; size?: number }) {
+function Ring({ share, color, size = 32, track = 'rgba(255,255,255,0.14)' }: { share: number; color: string; size?: number; track?: string }) {
   const radius = size / 2 - 4
   const length = 2 * Math.PI * radius
   return (
     <svg width={size} height={size} className="shrink-0 -rotate-90">
-      <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth={4} />
+      <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke={track} strokeWidth={4} />
       <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke={color} strokeWidth={4} strokeLinecap="round" strokeDasharray={`${length * Math.min(1, share)} ${length}`} />
     </svg>
   )
@@ -63,6 +64,7 @@ export function WorkVowDetail({
   onClose: () => void
   initialTab?: 'stats' | 'daily'
 }) {
+  const kit = useKitStyle()
   // Clicking the bottom-left timer opens Stats directly with the chart greeting him first.
   // Today and Past are merged into the second tab ("Daily"); top & width stay fixed so tabs never jump.
   const [panelTab, setPanelTab] = useState<'stats' | 'daily'>(initialTab)
@@ -93,6 +95,7 @@ export function WorkVowDetail({
     <div
       data-ui-panel="village-work-vow"
       data-work-detail={panelTab}
+      data-kit-style={kit}
       onKeyDown={event => {
         if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement) event.stopPropagation()
       }}
@@ -102,66 +105,67 @@ export function WorkVowDetail({
         top: geometry.top,
         width: geometry.width,
         maxHeight: geometry.maxHeight,
-        ['--frame-k' as string]: 0.27,
       }}
-      className="mc-scope oasis-frame fixed z-[var(--z-place)] overflow-y-auto overflow-x-hidden rounded-[8px] p-3 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)]"
+      className="kit-panel fixed z-[var(--z-place)] overflow-hidden"
     >
-      <div className="sticky -top-3 z-10 -mx-3 -mt-3 mb-2 border-b border-white/10 bg-[#0b0c12]/95 px-3 pb-2 pt-3 backdrop-blur">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <div className="mc-title text-[17px]">Mindcraft · Stats</div>
-            {snapshot.vow && snapshot.targetSeconds !== null && (
-              <div className="mc-eyebrow">
-                {formatClock(snapshot.targetSeconds).replace(/:00$/, '')} hours a day, {snapshot.vow.from.slice(5)} to {snapshot.vow.to.slice(5)}
-              </div>
-            )}
+      <div className="mc-scope mc-stats-type min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3 text-white">
+        <div className="mc-work-head sticky -top-3 z-10 -mx-3 -mt-3 mb-2 px-3 pb-2 pt-3 backdrop-blur">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="mc-title mc-work-title text-[17px]">Mindcraft · Stats</div>
+              {snapshot.vow && snapshot.targetSeconds !== null && (
+                <div className="mc-eyebrow">
+                  {formatClock(snapshot.targetSeconds).replace(/:00$/, '')} hours a day, {snapshot.vow.from.slice(5)} to {snapshot.vow.to.slice(5)}
+                </div>
+              )}
+            </div>
+            <div className="ml-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                data-work-open="full"
+                onClick={() => { onClose(); openMindcraft() }}
+                className="mc-work-open"
+              >
+                Open Mindcraft
+              </button>
+              <KitCloseButton onClick={onClose} title="Close Stats" />
+            </div>
           </div>
-          <div className="ml-auto flex items-center gap-1.5">
+          {/* Running own mission stays visible on top regardless of tab so he never loses its controls. */}
+          {snapshot.active?.run && <div className="mt-1.5"><RunningMission snapshot={snapshot} /></div>}
+          <div className="mc-work-tabs mt-2 grid grid-cols-2 gap-1.5" role="tablist" aria-label="Stats window sections">
             <button
               type="button"
-              data-work-open="full"
-              onClick={() => { onClose(); openMindcraft() }}
-              className="rounded border border-emerald-300/45 bg-emerald-500/15 px-2.5 py-1 text-[12px] font-bold text-emerald-100 hover:bg-emerald-500/25"
+              role="tab"
+              data-work-tab="stats"
+              aria-selected={panelTab === 'stats'}
+              data-on={panelTab === 'stats' ? '1' : '0'}
+              onClick={() => setPanelTab('stats')}
+              className="mc-chip"
             >
-              Open Mindcraft
+              Stats
             </button>
-            <button type="button" aria-label="Close Stats" onClick={onClose} className="mc-close shrink-0">✕</button>
+            <button
+              type="button"
+              role="tab"
+              data-work-tab="daily"
+              aria-selected={panelTab === 'daily'}
+              data-on={panelTab === 'daily' ? '1' : '0'}
+              onClick={() => setPanelTab('daily')}
+              className="mc-chip"
+            >
+              Daily
+            </button>
           </div>
         </div>
-        {/* Running own mission stays visible on top regardless of tab so he never loses its controls. */}
-        {snapshot.active?.run && <div className="mt-1.5"><RunningMission snapshot={snapshot} /></div>}
-        <div className="mt-2 grid grid-cols-2 gap-1.5" role="tablist" aria-label="Stats window sections">
-          <button
-            type="button"
-            role="tab"
-            data-work-tab="stats"
-            aria-selected={panelTab === 'stats'}
-            data-on={panelTab === 'stats' ? '1' : '0'}
-            onClick={() => setPanelTab('stats')}
-            className="mc-chip"
-          >
-            Stats
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-work-tab="daily"
-            aria-selected={panelTab === 'daily'}
-            data-on={panelTab === 'daily' ? '1' : '0'}
-            onClick={() => setPanelTab('daily')}
-            className="mc-chip"
-          >
-            Daily
-          </button>
-        </div>
+        <StatsAgentOpened.Provider value={onClose}>
+          {panelTab === 'stats' ? (
+            <MindcraftStatsPanel snapshot={snapshot} today={snapshot.date} liveToday={{ carbon: liveSeconds, silicon: liveAgents, siliconByHour: liveAgentsByHour, siliconRunning: liveAgentsRunning, siliconEnded: liveAgentsEnded }} />
+          ) : (
+            <MindcraftDailyPanel snapshot={snapshot} liveSeconds={liveSeconds} />
+          )}
+        </StatsAgentOpened.Provider>
       </div>
-      <StatsAgentOpened.Provider value={onClose}>
-        {panelTab === 'stats' ? (
-          <MindcraftStatsPanel snapshot={snapshot} today={snapshot.date} liveToday={{ carbon: liveSeconds, silicon: liveAgents, siliconByHour: liveAgentsByHour, siliconRunning: liveAgentsRunning, siliconEnded: liveAgentsEnded }} />
-        ) : (
-          <MindcraftDailyPanel snapshot={snapshot} liveSeconds={liveSeconds} />
-        )}
-      </StatsAgentOpened.Provider>
     </div>
   )
 }
@@ -234,7 +238,7 @@ export function measureAlertOccupants(): AlertOccupied {
     rail: [...document.querySelectorAll('.orb, [data-rail-button]')].map(boxOf),
     // What else stands in the top half and must stay readable: the Three spells bars and the chooser's cards, the Spells nudge's "Cast a spell" pill,
     // and the engine-offline / connection cards (Citizens, 13 Dec: the pill and the cards sat over the bar's buttons).
-    top: [...document.querySelectorAll('[data-vitals-hud], [data-mobile-fullscreen], [data-mobile-transform-bar], [data-three-spells-bar], [data-connection-warning] [data-warning]')].map(boxOf),
+    top: [...document.querySelectorAll('[data-vitals-hud], [data-mobile-fullscreen], [data-mobile-map], [data-mobile-transform-bar], [data-three-spells-bar], [data-connection-warning] [data-warning]')].map(boxOf),
     soft: [...document.querySelectorAll('[data-three-spells-card], [data-three-spells-free], [data-spells-nudge] > div:last-child')].map(boxOf),
     bottom: [...document.querySelectorAll('[data-mobile-joystick], [data-mobile-stack] > *, [data-mobile-stack] button, [data-phone-dock-box]')].map(boxOf),
   }
@@ -242,6 +246,7 @@ export function measureAlertOccupants(): AlertOccupied {
 export function WorkVowHud() {
   const state = useSyncExternalStore(subscribeWorkVow, getWorkVowState, getWorkVowState)
   const [open, setOpen] = useState(false)
+  const kit = useKitStyle()
   useMindcraftLook() // textures and typefaces: mindcraft-look.tsx (the look is Hipster's, the content is ours)
   useEffect(() => startWorkVow(), [])
   const live = useLiveWork()
@@ -293,7 +298,7 @@ export function WorkVowHud() {
     return (
       <>
       <div className="mc-plates">
-      <div data-ui-panel="village-work-vow" data-work-vow="reading" className="fixed bottom-3 left-3 z-[calc(var(--z-hud)_+_10)] rounded-xl border border-white/20 bg-slate-950/80 px-3 py-2 text-[11px] text-white/70 max-[700px]:bottom-auto max-[700px]:left-2 max-[700px]:top-[64px]" style={GAME_HUD_TEXT}>
+      <div data-ui-panel="village-work-vow" data-work-vow="reading" data-kit-style={kit} className="mc-hud-reading fixed bottom-3 left-3 z-[calc(var(--z-hud)_+_10)] rounded-xl border border-white/20 bg-slate-950/80 px-3 py-2 text-[11px] text-white/70 max-[700px]:bottom-auto max-[700px]:left-2 max-[700px]:top-[64px]" style={kit === 'parchment' ? undefined : GAME_HUD_TEXT}>
         work counter: reading the book…
       </div>
       <MindcraftCounter />
@@ -344,6 +349,7 @@ export function WorkVowHud() {
         ref={counterRef}
         type="button"
         data-ui-panel="village-work-vow"
+        data-kit-style={kit}
         onClick={() => setOpen(value => !value)}
         title="Your time and your agents’ net work today. Click for Stats and Daily."
         data-done={done ? '1' : '0'}
@@ -353,33 +359,33 @@ export function WorkVowHud() {
         {/* A ring and its icon only while a countdown runs (the owner, 2026-11-25: "no play button unless a countdown"). */}
         {run && ringShare !== null && (
           <span className="relative flex shrink-0 items-center justify-center">
-            <Ring share={ringShare} color={color} />
-            <span className="absolute text-[11px] font-black" style={{ color }}>{run.paused ? '❙❙' : run.over ? '✓' : '▶'}</span>
+            <Ring share={ringShare} color={kit === 'parchment' ? (run.paused ? 'rgba(63,39,12,0.55)' : run.over ? '#14532d' : '#9a3a0a') : color} track={kit === 'parchment' ? 'rgba(63,39,12,0.22)' : 'rgba(255,255,255,0.14)'} />
+            <span className="absolute text-[11px] font-black" style={{ color: kit === 'parchment' ? (run.paused ? 'rgba(63,39,12,0.55)' : run.over ? '#14532d' : '#9a3a0a') : color }}>{run.paused ? '❙❙' : run.over ? '✓' : '▶'}</span>
           </span>
         )}
         {/* Only the clocks set the plate width. Long mission names and warnings truncate inside it. */}
         <span className="flex flex-auto flex-col gap-0.5">
           {run && (
             <span className="flex w-0 min-w-full items-baseline gap-1.5">
-              <span className="mc-clock text-[15px] font-bold leading-none tabular-nums" data-work-clock="mission" style={{ color }}>{formatClock(run.seconds)}</span>
-              <span className="min-w-0 truncate text-[12px] font-bold text-white" title={run.title}>{run.title}</span>
+              <span className="mc-clock text-[15px] font-bold leading-none tabular-nums" data-work-clock="mission" style={{ color: kit === 'parchment' ? (run.paused ? 'rgba(63,39,12,0.55)' : run.over ? '#14532d' : '#9a3a0a') : color }}>{formatClock(run.seconds)}</span>
+              <span className="mc-hud-mission-title min-w-0 truncate text-[12px] font-bold" title={run.title}>{run.title}</span>
             </span>
           )}
           {/* Two numbers, the same size: his (carbon) and the agents' (silicon), running. "Just the numbers." */}
           {/* A carbon half and a silicon half, each centered (the owner, 2026-11-25: "huge gaps"). */}
           <span className="grid grid-cols-[max-content_1px_max-content] items-center justify-center gap-1.5">
             <span className="flex min-w-0 flex-col items-center leading-none" title="Carbon: your time today">
-              <span className="text-[9px] uppercase tracking-[0.16em] text-amber-200/60">carbon</span>
-              <span className="mc-clock text-[17px] font-bold tabular-nums" data-work-clock="day" style={{ color: done ? GREEN : '#f1dca8' }}>{formatClock(liveSeconds)}</span>
+              <span className="mc-hud-label-carbon text-[9px] uppercase tracking-[0.16em]">carbon</span>
+              <span className="mc-clock mc-hud-clock-day text-[17px] font-bold tabular-nums" data-work-clock="day">{formatClock(liveSeconds)}</span>
             </span>
-            <span className="h-7 w-px bg-white/15" />
+            <span className="mc-hud-divider h-7 w-px" />
             <span className="flex min-w-0 flex-col items-center leading-none" title={net.title}>
-              <span className="text-[9px] uppercase tracking-[0.16em] text-violet-200/60">silicon</span>
+              <span className="mc-hud-label-silicon text-[9px] uppercase tracking-[0.16em]">silicon</span>
               <span className="flex items-baseline gap-1.5">
-                <span data-work-clock="silicon-net" className="mc-clock text-[17px] font-bold tabular-nums" style={{ color: '#d8b4fe' }}>{net.text}</span>
+                <span data-work-clock="silicon-net" className="mc-clock mc-hud-clock-silicon text-[17px] font-bold tabular-nums">{net.text}</span>
                 {/* How many work right now, as big as the time: a count, not a multiplier (the owner, 2026-11-25). */}
                 {live.working.length > 0 && (
-                  <span data-work-clock="working" className="mc-clock inline-flex items-center gap-0.5 whitespace-nowrap text-[17px] font-bold tabular-nums text-violet-100" title={`${live.working.length} ${live.working.length === 1 ? 'agent' : 'agents'} working right now`}>
+                  <span data-work-clock="working" className="mc-clock mc-hud-working inline-flex items-center gap-0.5 whitespace-nowrap text-[17px] font-bold tabular-nums" title={`${live.working.length} ${live.working.length === 1 ? 'agent' : 'agents'} working right now`}>
                     {live.working.length}
                     {/* A standing figure drawn as a shape (the owner, 2026-11-25: a number and a person, not an emoji). */}
                     <svg width="11" height="16" viewBox="0 0 11 16" aria-hidden="true" className="shrink-0">
@@ -392,10 +398,10 @@ export function WorkVowHud() {
             </span>
           </span>
           {target !== null && (
-            <span className="text-[10px] font-bold" style={{ color: done ? GREEN : '#fde68a' }} title={`The goal is ${formatClock(target)} a day`}>{timeToGo(liveSeconds, target)}</span>
+            <span className="mc-hud-goal text-[10px] font-bold" title={`The goal is ${formatClock(target)} a day`}>{timeToGo(liveSeconds, target)}</span>
           )}
           {/* Only when something is wrong (not saved, another tab, a test browser): no "counting" line otherwise. */}
-          {problem && <span className="mc-status w-0 min-w-full truncate text-[9.5px]" style={{ ...GAME_HUD_TEXT, color: state.unsaved ? RED : 'rgba(255,255,255,0.6)' }} title={problem}>{problem}</span>}
+          {problem && <span className="mc-status w-0 min-w-full truncate text-[9.5px]" data-unsaved={state.unsaved ? '1' : undefined} style={{ ...GAME_HUD_TEXT, color: state.unsaved ? RED : 'rgba(255,255,255,0.6)' }} title={problem}>{problem}</span>}
         </span>
       </button>
       <MindcraftCounter />

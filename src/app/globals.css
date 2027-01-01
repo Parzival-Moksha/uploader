@@ -214,3 +214,132 @@ details[open]::details-content { height: auto; }
 html[data-smooth-ui="off"] details::details-content { transition: none; }
 html[data-smooth-ui="off"] .oasis-unroll { animation: none; }
 html[data-smooth-ui="off"] [data-roll], html[data-smooth-ui="off"] [data-fold-anim], html[data-smooth-ui="off"] [class*="transition-[grid-template-rows"], html[data-smooth-ui="off"] .mc-roll { transition: none !important; }
+
+/* Shared phone panel rule (src/lib/phone-panel-lock.ts: usePhoneFullPanel):
+   while any large panel is open on a phone, every piece of screen furniture steps aside
+   until the panel closes (or closes itself, or the world changes). Desktop stays untouched.
+   New HUD controls (e.g. a Map button under Fullscreen) opt in via data-phone-hud-chrome="". */
+:root {
+  --oasis-sat: env(safe-area-inset-top, 0px);
+  --oasis-sab: env(safe-area-inset-bottom, 0px);
+  --oasis-sal: env(safe-area-inset-left, 0px);
+  --oasis-sar: env(safe-area-inset-right, 0px);
+}
+@media (max-width: 700px), (pointer: coarse) {
+  /* The minimised brush still owns input, so Map cannot open until the tool closes. */
+  body:has(> [data-ground-phone="mini"]) [data-mobile-map],
+  html[data-phone-panel-open]:not([data-phone-panel-open="sky"]) [data-ui-panel="village-agents"],
+  html[data-phone-panel-open="ground"] :is([data-rail], [data-demo-credits], [data-mobile-top-right], [data-mobile-map], [data-mobile-fullscreen], [data-testid="oasis-fps-display"]),
+  html[data-phone-panel-open="1"] [data-phone-hud-chrome],
+  html[data-phone-panel-open="1"] [data-village-coming],
+  html[data-phone-panel-open="1"] [data-ground-phone],
+  html[data-phone-panel-open="1"] [data-mobile-joystick],
+  html[data-phone-panel-open="1"] [data-mobile-stack],
+  html[data-phone-panel-open="1"] [data-mobile-esc],
+  html[data-phone-panel-open="1"] [data-mobile-top-right],
+  html[data-phone-panel-open="1"] [data-mobile-fullscreen],
+  html[data-phone-panel-open="1"] [data-mobile-talk],
+  html[data-phone-panel-open="1"] [data-mobile-transform-bar],
+  html[data-phone-panel-open="1"] [data-mobile-map],
+  html[data-phone-panel-open="1"] [data-world-map-button],
+  html[data-phone-panel-open="1"] [data-three-spells-idle],
+  html[data-phone-panel-open="1"] [data-three-spells-casting],
+  html[data-phone-panel-open="1"] [data-room-chip],
+  html[data-phone-panel-open="1"] [data-online-sign],
+  html[data-phone-panel-open="1"] [data-first-quests],
+  html[data-phone-panel-open="1"] [data-first-quests-joystick],
+  html[data-phone-panel-open="1"] [data-first-quests-button],
+  html[data-phone-panel-open="1"] [data-vitals-hud],
+  html[data-phone-panel-open="1"] [data-phone-dock-box],
+  html[data-phone-panel-open="1"] [data-oasis-crosshair],
+  html[data-phone-panel-open="1"] [data-testid="oasis-fps-display"],
+  html[data-phone-panel-open="1"] [data-demo-credits],
+  html[data-phone-panel-open="1"] [data-rail] .orb,
+  html[data-phone-panel-open="1"] [data-rail] [data-rail-plate],
+  html[data-phone-panel-open="1"] [data-rail] [data-spells-nudge],
+  html[data-phone-panel-open="1"] [data-rail] [data-controls-hint],
+  html[data-phone-panel-open="1"] [data-rail] [data-rail-button],
+  html[data-phone-panel-open="1"] [data-rail] [data-phone-placement-bar] {
+    display: none !important;
+  }
+}
+@media (max-width: 700px) and (orientation: portrait), (pointer: coarse) and (orientation: portrait) {
+  html[data-phone-panel-open="sky"] :is([data-rail], [data-demo-credits], [data-ui-panel="village-agents"]) {
+    display: none !important;
+  }
+}
+
+/* A slide deck is a presentation. Village panels that mount outside the rail stay off the picture. */
+html[data-slide-deck="1"] [data-vitals-hud],
+html[data-slide-deck="1"] [data-ui-panel="village-agents"],
+html[data-slide-deck="1"] [data-ui-panel="village-work-vow"],
+html[data-slide-deck="1"] [data-ui-panel="village-session"],
+html[data-slide-deck="1"] [data-oasis-crosshair],
+html[data-slide-deck="1"] [data-phone-dock-box] {
+  display: none !important;
+}
+
+/* Form worlds on upright phones: keep only MENU on the left rail so the 3D question
+   sign stays unobstructed; World, Character and Agents step aside. Everywhere else unchanged. */
+@media (max-width: 700px) and (orientation: portrait) {
+  html[data-form-world="1"] [data-rail] [data-rail-button="world"],
+  html[data-form-world="1"] [data-rail] [data-rail-button="character"],
+  html[data-form-world="1"] [data-ui-panel="village-agents"] {
+    display: none !important;
+  }
+}
+
+/* Phone terrain tools. Only the swatch strip scrolls, leaving the floor and movement controls live. */
+.kit-panel[data-compact][data-ground-phone] {
+  position: fixed;
+  z-index: calc(var(--z-place) + 50);
+  top: calc(var(--oasis-sat) + 4px);
+  inset-inline: calc(var(--oasis-sal) + 6px) calc(var(--oasis-sar) + 6px);
+  margin-inline: auto;
+  width: min(440px, 100vw - var(--oasis-sal) - var(--oasis-sar) - 12px);
+  padding: 2px 6px 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.kit-panel[data-compact][data-ground-phone][data-kit-style="forged"] {
+  border-width: 10px 9px 8px;
+  border-image-width: 10px 9px 8px;
+  background-size: calc(100% - 4px) calc(100% - 7px);
+  background-position: 2px 4px;
+}
+.kit-panel[data-compact][data-ground-phone="mini"] { width: fit-content; }
+.kit-panel[data-ground-phone] .kit-chip {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+  padding: 2px 5px;
+  font-size: 12px;
+  letter-spacing: .02em;
+}
+.kit-panel[data-ground-phone] .kit-chip:disabled { opacity: .48; }
+.kit-panel[data-ground-phone] .kit-panel-title { font-size: 14px; letter-spacing: .07em; }
+.kit-panel[data-ground-phone] .kit-panel-title ~ button { font: 24px/1 system-ui; }
+[data-ground-phone] [data-ground-gallery] { scrollbar-width: none; }
+[data-ground-phone] [data-ground-gallery]::-webkit-scrollbar { display: none; }
+[data-ground-phone] [data-ground-texture] { flex: 0 0 48px; height: 48px; }
+[data-ground-phone] [data-ground-window="elevation"] > div { margin-top: 4px; }
+[data-ground-phone] [data-ground-window="elevation"] button { height: 44px; flex-direction: row; font-size: 12px; }
+[data-ground-phone] [data-ground-window="elevation"] svg { width: 20px; }
+[data-ground-phone] .kit-slider { display: flex; align-items: center; gap: 12px; padding: 0; }
+[data-ground-phone] .kit-slider-row { flex: 0 0 38%; }
+[data-ground-phone] .kit-slider input[type="range"] { height: 44px; min-width: 0; }
+@media (max-width: 380px) {
+  .kit-panel[data-ground-phone] .kit-chip { padding-inline: 2px; }
+  [data-ground-phone="mini"] svg, [data-ground-phone] [data-ground-tool] svg { display: none; }
+}
+@media (orientation: landscape) and (min-width: 600px) {
+  .kit-panel[data-compact][data-ground-phone="open"] {
+    width: min(700px, 100vw - var(--oasis-sal) - var(--oasis-sar) - 12px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    gap: 4px 10px;
+  }
+  [data-ground-phone] [data-ground-window] { display: contents; }
+  [data-ground-phone] [data-ground-gallery] { grid-column: 1 / -1; }
+  [data-ground-phone] [data-ground-window="elevation"] .kit-hint { display: none; }
+}

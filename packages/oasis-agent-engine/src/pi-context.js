@@ -64,6 +64,64 @@ export function poolWindow(poolTokens, agentsOnPool = 1) {
   return Math.max(MIN_CONTEXT_TOKENS, n === 1 ? alone : Math.min(alone, Math.max(MIN_SHARED_WINDOW, Math.floor(poolTokens / n))));
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The Glimmer pool plan (Conrad, 31 Dec 2026; Anorakdev 1839). Measured on Muse-Glimmer-1.5-30B UD-IQ2_M, KV q4_0,
+// one -kvu pool of 262,144, two slots, effort low:
+// - Pi 1.8 sizes a summary request's output from its CHARACTERS (pi-ai simple-options.js clampMaxTokensToContext with
+//   estimate.js chars/3.5), because such a request carries no usage yet. Glimmer reads prose at about 5.6 characters a
+//   token (recorded: 5.30-5.62 bytes per prompt token), so Pi counts long prose 1.6 times too high. Three of three summaries
+//   of 90k real tokens of prose got max_tokens 1 on a 126,384 window and failed ("the summary is incomplete"), again and
+//   again; code (2.45 a token) got 16,384 and passed. A larger timeout cannot fix that.
+// - So the window Pi counts against is the slot itself (262,144: no request may be larger anyway), and Pi's own trigger
+//   sits at 150,000 (reserve 112,144): the 30k + 150k the owner asked for fits, and a summary at that 150,000 trigger
+//   still gets its 16,384 tokens for prose up to about 6.3 characters a token (recorded: 5.30-5.62; a large single-turn
+//   overshoot to ~170k real tokens of pure prose at 5.62 chars/token would still clamp to 1).
+//   Kept word for word: 12,000 by Pi's count (chars/4: about 8,500 tokens of prose, 19,600 of code).
+// - The pool coordinator compacts at 80 % of the pool (209,715): 52,429 tokens stay free for two live turns.
+// Only for an explicitly configured local Muse Glimmer pool of 262,144 (local/RFC1918 endpoint, Glimmer model id,
+// explicit sharedPoolTokens or local env pool = 262,144) and at most two agents on it: a server that does not say
+// "kv_unified" (llama.cpp b13505 never does) is not taken for a pool, and unrelated local or public models keep what they
+// had. A window set by hand stays; the compaction plan follows it, or Pi's defaults below 32k.
+export const GLIMMER_POOL_PLAN = Object.freeze({ poolTokens: 262144, contextWindow: 262144, reserveTokens: 112144, keepRecentTokens: 12000, safetyMargin: 0.2, maxAgents: 2 });
+
+/** True only for Muse Glimmer model ids (e.g. muse-glimmer-1.5, Muse-Glimmer-1.5-30B-UD-IQ2_M). */
+export function isGlimmerModel(model) {
+  return typeof model === 'string' && /(?:^|[/:\s_-])muse[-_.\s]?glimmer(?:$|[/:\s_.-])/i.test(model.trim());
+}
+
+/** The plan for an explicitly configured local Glimmer pool, or null. agentsOnPool: the village's Pi agents on this address, this one included. */
+export function piPoolPlan({ endpoint = null, explicitPool = null, agentsOnPool = 1 } = {}) {
+  const n = Number.isInteger(agentsOnPool) && agentsOnPool > 1 ? agentsOnPool : 1;
+  if (explicitPool !== GLIMMER_POOL_PLAN.poolTokens || n > GLIMMER_POOL_PLAN.maxAgents) return null;
+  if (!isLocalEndpoint(endpoint?.baseUrl) || !isGlimmerModel(endpoint?.model)) return null;
+  return GLIMMER_POOL_PLAN;
+}
+
+/** Pi's own compaction for a window on the plan: the plan's trigger share of it (150,000 of 262,144), or null (Pi's defaults) below 32,768. */
+export function piCompactionPlan(contextWindow, plan = GLIMMER_POOL_PLAN) {
+  const w = parseContextInt(contextWindow);
+  if (!w || w < 32768) return null;
+  const trigger = w === plan.contextWindow ? plan.contextWindow - plan.reserveTokens : Math.round((w * (plan.contextWindow - plan.reserveTokens)) / plan.contextWindow);
+  const reserveTokens = Math.max(16384, w - trigger);
+  const keepRecentTokens = Math.min(plan.keepRecentTokens, Math.floor((w - reserveTokens) / 4));
+  return { reserveTokens, keepRecentTokens };
+}
+
+/**
+ * The output limit Pi 1.8 gives a request (pi-ai simple-options.js clampMaxTokensToContext): inputTokens as Pi counts
+ * them, i.e. characters / 3.5 for a summary request (no usage yet), the last usage plus the rest for a turn.
+ */
+export function piClampedMaxTokens({ contextWindow, inputTokens, maxTokens = DEFAULT_PI_MAX_TOKENS }) {
+  if (!(contextWindow > 0)) return Math.max(1, maxTokens);
+  const margin = Math.max(4096, Math.ceil(inputTokens * 0.15));
+  let room = contextWindow - inputTokens - margin;
+  if (room < 32768) room = Math.min(32768, contextWindow - inputTokens - 4096);
+  return Math.min(maxTokens, Math.max(1, room));
+}
+
+/** How Pi 1.8 counts a request with no usage: characters / 3.5 (pi-ai estimate.js). */
+export const piEstimateTokens = (chars) => Math.ceil(chars / 3.5);
+
 /**
  * Resolve effective { contextWindow, maxTokens, sharedPoolTokens, source } for a Pi agent.
  * Priority: explicit endpoint settings > env pool override > probed llama-server /props+/slots > 128k fallback.
@@ -72,15 +130,21 @@ export function poolWindow(poolTokens, agentsOnPool = 1) {
  */
 export function resolvePiContextConfig({ endpoint = null, probed = null, envPoolTokens = null, agentsOnPool = 1 } = {}) {
   const explicitWindow = parseContextInt(endpoint?.contextWindow);
-  const explicitPool = parseContextInt(endpoint?.sharedPoolTokens) ?? parseContextInt(envPoolTokens);
+  // An engine-wide OASIS_PI_SHARED_POOL_TOKENS is for local shared-KV servers; never apply it to a public endpoint.
+  const localEnvPool = (!endpoint?.baseUrl || isLocalEndpoint(endpoint.baseUrl)) ? parseContextInt(envPoolTokens) : null;
+  const explicitPool = parseContextInt(endpoint?.sharedPoolTokens) ?? localEnvPool;
   const probedPool = probed && probed.unified && probed.totalSlots >= 2 ? parseContextInt(probed.nCtx) : null;
   const sharedPoolTokens = explicitPool ?? probedPool ?? null;
+  const plan = explicitPool ? piPoolPlan({ endpoint, explicitPool, agentsOnPool }) : null;
 
   let contextWindow;
   let source;
   if (explicitWindow) {
     contextWindow = explicitWindow;
     source = 'endpoint';
+  } else if (plan) {
+    contextWindow = plan.contextWindow;
+    source = 'pool-plan';
   } else if (sharedPoolTokens) {
     contextWindow = poolWindow(sharedPoolTokens, agentsOnPool);
     source = explicitPool ? 'pool-config' : 'probe-unified';
@@ -93,7 +157,9 @@ export function resolvePiContextConfig({ endpoint = null, probed = null, envPool
   }
 
   const maxTokens = Math.min(DEFAULT_PI_MAX_TOKENS, Math.max(1024, Math.floor(contextWindow / 4)));
-  return { contextWindow, maxTokens, sharedPoolTokens, source };
+  // Only on the plan's pool: Pi's own compaction for this window and the coordinator's margin (else nothing new here).
+  const compaction = plan ? piCompactionPlan(contextWindow, plan) : null;
+  return { contextWindow, maxTokens, sharedPoolTokens, source, ...(plan ? { compaction, poolSafetyMargin: plan.safetyMargin } : {}) };
 }
 
 /** Strip trailing /v1 so llama-server root endpoints (/props, /slots) can be probed from an OpenAI baseUrl. */

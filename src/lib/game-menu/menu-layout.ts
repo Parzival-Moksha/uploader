@@ -28,24 +28,40 @@ const MAX_ASPECT = 1.7 // widest a tile gets (w / h)
 const MIN_ASPECT = 0.85 // tallest
 const MAX_TILE_WIDTH = 460
 
+export interface MenuSafeInsets {
+  top?: number
+  bottom?: number
+  left?: number
+  right?: number
+  /** Explicit override when known (touch phone held sideways); defaults to `w > h && h <= 480 && w <= 1000`. */
+  sidewaysPhone?: boolean
+}
+
+const SIDEWAYS_MAX_ASPECT = 1.9
+
 /** `below`: the height of a button wanted under the tiles; they give up only what the margin under them cannot hold. */
-export function menuLayout(viewW: number, viewH: number, count: number, below = 0): MenuLayout {
+export function menuLayout(viewW: number, viewH: number, count: number, below = 0, insets?: MenuSafeInsets): MenuLayout {
   const w = Math.max(320, viewW)
   const h = Math.max(240, viewH)
   const gap = Math.round(Math.max(8, Math.min(28, Math.min(w, h) * 0.022)))
   const n = Math.max(1, count)
   const uprightPhone = w <= 700 && h > w
+  const sidewaysPhone = !uprightPhone && (insets?.sidewaysPhone ?? (w > h && h <= 480 && w <= 1000))
 
   if (uprightPhone) {
-    // Portrait phone (owner, 28 Dec): start right at the top — compact emblem clear of the top-right ✕,
-    // and generous 2-column tiles top-anchored immediately underneath instead of buried halfway down.
-    const topInset = 10
-    const titleH = Math.round(Math.max(58, Math.min(86, h * 0.11)))
+    // Portrait phone: stay strictly inside safe-area insets (notch & browser bar), keep the emblem
+    // compact clear of the top-right ✕, and let the 2-column cards fill the full remaining height
+    // with big thumb-sized pictures and titles (no empty bottom void, no scrolling).
+    const safeTop = Math.max(0, Math.round(insets?.top ?? 0))
+    const safeBottom = Math.max(0, Math.round(insets?.bottom ?? 0))
+    const usableH = Math.max(200, h - safeTop - safeBottom)
+    const topInset = safeTop + 10
+    const titleH = Math.round(Math.max(56, Math.min(82, usableH * 0.10)))
     const titleW = Math.max(160, w - 116)
     const title: MenuRect = { x: Math.round((w - titleW) / 2), y: topInset, w: titleW, h: titleH }
-    const padX = 14
+    const padX = w >= 380 ? 12 : 10
     const regionY = title.y + title.h + 10
-    const bottomReserve = below ? below + gap + 12 : 14
+    const bottomReserve = safeBottom + (below ? below + gap + 12 : 14)
     const regionH = Math.max(120, h - regionY - bottomReserve)
     const region: MenuRect = { x: padX, y: regionY, w: w - padX * 2, h: regionH }
 
@@ -53,11 +69,55 @@ export function menuLayout(viewW: number, viewH: number, count: number, below = 
     const rows = Math.ceil(n / cols)
     const rawTw = (region.w - gap * (cols - 1)) / cols
     const maxTh = (region.h - gap * (rows - 1)) / rows
-    // Keep tiles handsome and readable without stretching too tall on very long phones.
-    const th = Math.max(61, Math.min(maxTh, Math.round(rawTw * 0.92)))
+    // Fill the tall portrait height cleanly (up to a handsome vertical poster ratio on extra-long screens).
+    const th = Math.max(61, Math.min(maxTh, Math.round(rawTw * 1.45)))
     const tw = Math.min(rawTw, th * MAX_ASPECT)
     const gridH = rows * th + gap * (rows - 1)
-    const top = region.y
+    const top = region.y + Math.max(0, Math.round((region.h - gridH) / 2))
+    const tiles: MenuRect[] = []
+    for (let i = 0; i < n; i++) {
+      const row = Math.floor(i / cols)
+      const col = i % cols
+      const inRow = row === rows - 1 ? n - cols * (rows - 1) : cols
+      const rowW = inRow * tw + gap * (inRow - 1)
+      const left = region.x + (region.w - rowW) / 2
+      tiles.push({ x: left + col * (tw + gap), y: top + row * (th + gap), w: tw, h: th })
+    }
+    if (!below) return { cols, rows, gap, region, title, tiles }
+    const x = Math.min(...tiles.map(t => t.x))
+    const under = { x, y: top + gridH + gap, w: Math.max(...tiles.map(t => t.x + t.w)) - x, h: below }
+    return { cols, rows, gap, region, title, tiles, under }
+  }
+
+  if (sidewaysPhone) {
+    // Sideways phone (e.g. 740x360, 844x390, 915x412): compact header strip holds the emblem
+    // and top-right ✕ strictly above the cards, safe-area insets clear left/right notches and
+    // the home bar, and the 3x2 cards fill the remaining width and height without scrolling.
+    const safeTop = Math.max(0, Math.round(insets?.top ?? 0))
+    const safeBottom = Math.max(0, Math.round(insets?.bottom ?? 0))
+    const safeLeft = Math.max(0, Math.round(insets?.left ?? 0))
+    const safeRight = Math.max(0, Math.round(insets?.right ?? 0))
+    const usableH = Math.max(200, h - safeTop - safeBottom)
+    const topInset = safeTop + 6
+    const titleH = Math.round(Math.max(46, Math.min(54, usableH * 0.13)))
+    const leftEdge = safeLeft + 12
+    const rightEdge = Math.max(leftEdge + 200, w - safeRight - 12)
+    const regionW = rightEdge - leftEdge
+    const titleW = Math.max(140, regionW - 128)
+    const title: MenuRect = { x: Math.round(leftEdge + (regionW - titleW) / 2), y: topInset, w: titleW, h: titleH }
+    const regionY = title.y + title.h + 8
+    const bottomReserve = safeBottom + (below ? below + gap + 8 : 10)
+    const regionH = Math.max(120, h - regionY - bottomReserve)
+    const region: MenuRect = { x: leftEdge, y: regionY, w: regionW, h: regionH }
+
+    const cols = n >= 3 ? 3 : n
+    const rows = Math.ceil(n / cols)
+    const rawTw = (region.w - gap * (cols - 1)) / cols
+    const rawTh = (region.h - gap * (rows - 1)) / rows
+    const th = Math.max(61, rawTh)
+    const tw = Math.min(rawTw, th * SIDEWAYS_MAX_ASPECT)
+    const gridH = rows * th + gap * (rows - 1)
+    const top = region.y + Math.max(0, Math.round((region.h - gridH) / 2))
     const tiles: MenuRect[] = []
     for (let i = 0; i < n; i++) {
       const row = Math.floor(i / cols)

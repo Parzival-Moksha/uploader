@@ -25,7 +25,10 @@ import {
   REALTIME_VAD_MODES,
   REALTIME_VOICES,
   clampRealtimePanelSettings,
+  realtimeComposerPlaceholder,
+  realtimePanelNotice,
   type RealtimeLocalSession,
+  type RealtimePanelNotice,
   type RealtimePanelSize,
   type RealtimePanelSettings,
   type RealtimeSessionSettings,
@@ -53,6 +56,9 @@ import { createWLipSyncLegacyController } from '@/lib/wlipsync-driver'
 import { getNpcDefinition, type OasisNpcDefinition } from '@/lib/npcs'
 import { AvatarGallery } from './AvatarGallery'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { REALTIME_KEYCHAIN_ID } from '@/lib/feature-keys'
+import { openKeychain } from '@/components/village/keychain-store'
+import { KitButton } from '@/components/ui-kit'
 import { Roll } from '@/components/ui-kit/Roll'
 
 interface RealtimePanelProps {
@@ -489,6 +495,120 @@ function CallStatusBadge({ state, listening, speaking }: { state: ConnectionStat
   )
 }
 
+export function RealtimeComposerFooter({
+  panelNotice,
+  configError,
+  connectionState,
+  textInput,
+  onTextChange,
+  onSend,
+  onToggleCall,
+  startTalkingDisabled,
+  speakerName,
+  sectionFill,
+  fieldFill,
+  onOpenKeychain,
+}: {
+  panelNotice: RealtimePanelNotice | null
+  configError: string | null
+  connectionState: ConnectionState
+  textInput: string
+  onTextChange: (value: string) => void
+  onSend: () => void
+  onToggleCall: () => void
+  startTalkingDisabled: boolean
+  speakerName?: string | null
+  sectionFill: string
+  fieldFill: string
+  onOpenKeychain: () => void
+}) {
+  return (
+    <div className="border-t px-4 py-4" style={{ borderColor: 'rgba(168,85,247,0.12)', background: sectionFill, flexShrink: 0 }}>
+      {panelNotice && (
+        <div
+          data-realtime-notice
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px] leading-5"
+          style={{
+            borderColor: configError ? 'rgba(244,63,94,0.35)' : 'var(--oasis-accent-glow, rgba(251,191,36,0.34))',
+            background: configError ? 'rgba(136,19,55,0.22)' : 'var(--oasis-surface-alt, rgba(120,53,15,0.22))',
+            color: configError ? '#fecdd3' : '#fde68a',
+          }}
+        >
+          <span className="min-w-0 flex-1">{panelNotice.line}</span>
+          {panelNotice.action === 'open-keychain' && (
+            <KitButton
+              variant="primary"
+              data-realtime-add-key
+              onClick={onOpenKeychain}
+            >
+              {panelNotice.actionLabel || 'Add OpenAI key'}
+            </KitButton>
+          )}
+        </div>
+      )}
+      <div className="flex items-center gap-3">
+        <input
+          value={textInput}
+          onChange={event => onTextChange(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              onSend()
+            }
+          }}
+          disabled={connectionState !== 'connected'}
+          placeholder={realtimeComposerPlaceholder({
+            connected: connectionState === 'connected',
+            panelNotice,
+            speakerName,
+          })}
+          className="min-w-0 flex-1 rounded-xl border px-3 py-3 text-sm outline-none disabled:opacity-45"
+          style={{
+            borderColor: 'rgba(196,181,253,0.18)',
+            background: fieldFill,
+            color: '#f5f3ff',
+          }}
+        />
+        <button
+          type="button"
+          onClick={onSend}
+          disabled={connectionState !== 'connected' || !textInput.trim()}
+          title={panelNotice ? panelNotice.line : connectionState !== 'connected' ? 'Press Start Talking first' : undefined}
+          className="rounded-xl border px-3 py-3 text-xs font-mono uppercase tracking-[0.16em] disabled:opacity-40"
+          style={{ borderColor: 'rgba(34,211,238,0.24)', background: 'rgba(8,51,68,0.22)', color: '#a5f3fc' }}
+        >
+          send
+        </button>
+        <button
+          onClick={onToggleCall}
+          disabled={startTalkingDisabled}
+          title={panelNotice ? panelNotice.line : undefined}
+          className="rounded-xl border px-4 py-3 text-sm font-semibold transition disabled:opacity-40"
+          style={{
+            borderColor: connectionState === 'connected'
+              ? 'rgba(244,114,182,0.3)'
+              : connectionState === 'connecting'
+                ? 'rgba(250,204,21,0.32)'
+              : 'rgba(34,211,238,0.28)',
+            background: connectionState === 'connected'
+              ? 'rgba(131,24,67,0.18)'
+              : connectionState === 'connecting'
+                ? 'rgba(113,63,18,0.24)'
+              : 'linear-gradient(135deg, rgba(37,99,235,0.25), rgba(124,58,237,0.24))',
+            color: connectionState === 'connected'
+              ? '#fbcfe8'
+              : connectionState === 'connecting'
+                ? '#fde68a'
+                : '#e0f2fe',
+          }}
+        >
+          {connectionState === 'connected' ? 'Hang Up' : connectionState === 'connecting' ? 'Opening...' : 'Start Talking'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function RealtimePanel({
   isOpen,
   onClose,
@@ -847,7 +967,18 @@ export function RealtimePanel({
   // (the Innkeeper, 28 Nov: two refused requests and two console errors per demo visitor).
   const hostedOasis = useIsHostedOasis()
   useEffect(() => {
-    if (hostedOasis) return
+    if (hostedOasis) {
+      if (npcDefinition) {
+        setMessages(current => current.length > 0 ? current : [{
+          id: `npc-first-${npcDefinition.id}`,
+          role: 'assistant',
+          content: npcDefinition.firstLine,
+          status: 'done',
+          timestamp: Date.now(),
+        }])
+      }
+      return
+    }
     let cancelled = false
     async function loadConfig() {
       try {
@@ -868,7 +999,7 @@ export function RealtimePanel({
     return () => {
       cancelled = true
     }
-  }, [refreshSessionsFromStorage, hostedOasis])
+  }, [refreshSessionsFromStorage, hostedOasis, npcDefinition])
 
   useEffect(() => {
     const handler = (event: StorageEvent) => {
@@ -1859,6 +1990,13 @@ export function RealtimePanel({
   const sectionFill = `rgba(${r}, ${g}, ${b}, ${Math.max(0.08, panelSettings.opacity * 0.3)})`
   const fieldFill = `rgba(${Math.max(0, r - 10)}, ${Math.max(0, g - 8)}, ${Math.max(0, b - 8)}, ${Math.max(0.12, panelSettings.opacity * 0.44)})`
   const visibleMessages = messages.filter(message => message.role !== 'system')
+  const panelNotice = realtimePanelNotice({
+    hostedOasis,
+    config,
+    configError,
+    hasSessionSettings: Boolean(sessionSettings),
+    speakerName: npcDefinition?.name,
+  })
   const tabButton = (tab: RealtimePanelTab, label: string) => (
     <button
       type="button"
@@ -2156,15 +2294,6 @@ export function RealtimePanel({
           </div>
         )}
 
-        {activeTab === 'stream' && (configError || (config && !config.configured)) && (
-          <div className="px-4 py-3 border-b text-[12px]" style={{ borderColor: 'rgba(168,85,247,0.12)', color: '#ddd6fe', background: sectionFill, flexShrink: 0 }}>
-            {configError && <div className="text-rose-300">{configError}</div>}
-            {config && !config.configured && (
-              <div className="text-amber-300">OPENAI_API_KEY is missing on the server, so the voice line cannot open yet.</div>
-            )}
-          </div>
-        )}
-
         {activeTab === 'stream' && (
           <>
         <div
@@ -2287,68 +2416,27 @@ export function RealtimePanel({
           )}
         </div>
 
-        <div className="border-t px-4 py-4" style={{ borderColor: 'rgba(168,85,247,0.12)', background: sectionFill, flexShrink: 0 }}>
-          <div className="flex items-center gap-3">
-            <input
-              value={textInput}
-              onChange={event => setTextInput(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  sendTextPrompt()
-                }
-              }}
-              disabled={connectionState !== 'connected'}
-              placeholder={connectionState === 'connected' ? 'Type to the realtime wizard...' : 'Start talking to enable text'}
-              className="min-w-0 flex-1 rounded-xl border px-3 py-3 text-sm outline-none disabled:opacity-45"
-              style={{
-                borderColor: 'rgba(196,181,253,0.18)',
-                background: fieldFill,
-                color: '#f5f3ff',
-              }}
-            />
-            <button
-              type="button"
-              onClick={sendTextPrompt}
-              disabled={connectionState !== 'connected' || !textInput.trim()}
-              className="rounded-xl border px-3 py-3 text-xs font-mono uppercase tracking-[0.16em] disabled:opacity-40"
-              style={{ borderColor: 'rgba(34,211,238,0.24)', background: 'rgba(8,51,68,0.22)', color: '#a5f3fc' }}
-            >
-              send
-            </button>
-            <button
-              onClick={() => {
-                if (connectionState === 'connected') {
-                  disconnect()
-                  return
-                }
-                if (connectionState === 'connecting') return
-                void connect()
-              }}
-              disabled={!config || !config.configured || !sessionSettings}
-              className="rounded-xl border px-4 py-3 text-sm font-semibold transition disabled:opacity-40"
-              style={{
-                borderColor: connectionState === 'connected'
-                  ? 'rgba(244,114,182,0.3)'
-                  : connectionState === 'connecting'
-                    ? 'rgba(250,204,21,0.32)'
-                  : 'rgba(34,211,238,0.28)',
-                background: connectionState === 'connected'
-                  ? 'rgba(131,24,67,0.18)'
-                  : connectionState === 'connecting'
-                    ? 'rgba(113,63,18,0.24)'
-                  : 'linear-gradient(135deg, rgba(37,99,235,0.25), rgba(124,58,237,0.24))',
-                color: connectionState === 'connected'
-                  ? '#fbcfe8'
-                  : connectionState === 'connecting'
-                    ? '#fde68a'
-                    : '#e0f2fe',
-              }}
-            >
-              {connectionState === 'connected' ? 'Hang Up' : connectionState === 'connecting' ? 'Opening...' : 'Start Talking'}
-            </button>
-          </div>
-        </div>
+        <RealtimeComposerFooter
+          panelNotice={panelNotice}
+          configError={configError}
+          connectionState={connectionState}
+          textInput={textInput}
+          onTextChange={setTextInput}
+          onSend={sendTextPrompt}
+          onToggleCall={() => {
+            if (connectionState === 'connected') {
+              disconnect()
+              return
+            }
+            if (connectionState === 'connecting') return
+            void connect()
+          }}
+          startTalkingDisabled={!config || !config.configured || !sessionSettings}
+          speakerName={npcDefinition?.name}
+          sectionFill={sectionFill}
+          fieldFill={fieldFill}
+          onOpenKeychain={() => openKeychain(REALTIME_KEYCHAIN_ID)}
+        />
           </>
         )}
       </div>

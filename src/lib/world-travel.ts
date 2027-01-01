@@ -95,19 +95,31 @@ export function exitPortal(arrival: PlayerAvatarPose, worldId: string, id: strin
   }
 }
 
+export interface TravelWorldState {
+  activeWorldId: string | null
+  _worldReady: boolean
+  isViewMode?: boolean
+  viewingWorldId?: string | null
+  viewingWorldMeta?: { id?: string; name?: string; icon?: string } | null
+}
+
 /**
- * How a trip ended, once the switch was asked for (null: still loading). The store's switchWorld sets the target at
- * once; when the world doesn't load it puts the old one back, ready.
+ * How a trip ended, once the switch was asked for (null: still loading). Both `switchWorld`
+ * (`_worldReady` + `activeWorldId`) and hosted unlisted visits (`enterViewMode`, settled when
+ * `viewingWorldMeta.id === viewingWorldId`) resolve through the same settled-world check.
  */
 export function travelOutcome(
-  state: { activeWorldId: string | null; _worldReady: boolean },
+  state: TravelWorldState,
   target: string,
   origin: string,
   elapsedMs: number,
 ): TravelOutcome | null {
-  if (state._worldReady && state.activeWorldId === target) return 'arrived'
-  if (state._worldReady && state.activeWorldId === origin) return 'failed'
-  if (state._worldReady && state.activeWorldId) return 'elsewhere'
+  const settled = state.isViewMode && state.viewingWorldId
+    ? (state.viewingWorldMeta?.id === state.viewingWorldId ? state.viewingWorldId : null)
+    : (state._worldReady ? state.activeWorldId || null : null)
+  if (settled === target) return 'arrived'
+  if (settled === origin) return 'failed'
+  if (settled) return 'elsewhere'
   if (elapsedMs > TRAVEL.maxLoadMs) return 'timeout'
   return null
 }
@@ -117,7 +129,7 @@ export function travelOutcome(
  * once, whatever the load is doing (Merge Goat, 23 Nov). `read` and `wait` are the store and a timer (tests pass fakes).
  */
 export async function waitForTravelOutcome(args: {
-  read: () => { activeWorldId: string | null; _worldReady: boolean }
+  read: () => TravelWorldState
   target: string
   origin: string
   skipped: () => boolean

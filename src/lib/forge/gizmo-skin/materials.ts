@@ -63,13 +63,13 @@ const SURFACES: Record<MenuStyleId, { ball: () => THREE.DataTexture; detail: () 
     }),
     detail: () => detail(3, (u, v, n) => 0.7 + 0.22 * n(0, v, 1, SIZE) + 0.08 * n(u, v, SIZE, SIZE)),
   },
-  // Dry stone under an open sky: soft light, no shine. Pits and pale worn patches.
-  rune: {
+  // Matte anodized obsidian with fine CRT scanline etching for Terminal.
+  terminal: {
     ball: () => litBall((_x, y, z, key) => {
-      const light = 0.3 + key * 0.5 + smooth(-0.4, 1, y) * 0.16 - smooth(0.6, 1, 1 - z) * 0.1
-      return [light * 0.98, light * 0.99, light * 1.03]
+      const light = 0.28 + key * 0.48 + smooth(-0.4, 1, y) * 0.16 - smooth(0.6, 1, 1 - z) * 0.1
+      return [light * 0.88, light * 1.08, light * 0.92]
     }),
-    detail: () => detail(11, (u, v, n) => 0.6 + 0.24 * n(u, v, 6, 6) + 0.16 * n(u, v, 24, 24) + 0.1 * n(u, v, 64, 64) - 0.42 * smooth(0.76, 0.95, n(u, v, 32, 32))),
+    detail: () => detail(11, (u, v, n) => 0.72 + 0.16 * (0.5 + 0.5 * Math.sin(v * Math.PI * 32)) + 0.12 * n(u, v, 24, 24)),
   },
   // Waxed wood by candlelight: warm, a broad soft shine. Grain along the piece.
   parchment: {

@@ -7,7 +7,15 @@ export type MoveModeChoice = { mode: string; words: string }
 /** One app, as the engine answers it for this agent now. refused: no move without a pick (pick: one can be made). */
 export type MoveOffer = { mode?: string | null; lands?: string; words?: string; refused?: string; pick?: boolean; choices: Array<{ mode: string; lands: string; words: string }> }
 export type MoveOffers = { strict: boolean; offers: Record<string, MoveOffer> }
-export type MenuLine = { value: string; runtime: string; mode?: string; lands?: string; words?: string; label: string; disabled?: boolean }
+export type MenuLine = { value: string; runtime: string; model?: string; mode?: string; lands?: string; words?: string; label: string; disabled?: boolean }
+export const NEON_HIGH = 'gemini-4-neon-high'
+export const NEON_LABEL = 'Gemini 4 Neon High'
+
+/** Send the model with the move so the first queued turn uses the pick too. */
+export function runtimeMoveArgs(agentId: string, line: MenuLine) {
+  return { agentId, runtime: line.runtime, book: true, ...(line.model ? { model: line.model } : {}),
+    ...(line.mode ? { mode: line.mode } : {}), ...(line.lands ? { promised: line.lands } : {}) }
+}
 
 /** Per app: the modes a moved agent can start in, for a pick he saved and for an engine that cannot say what a move does. */
 export const MOVE_MODE_CHOICES: Record<string, readonly MoveModeChoice[]> = {
@@ -33,7 +41,7 @@ export const MOVE_MODE_CHOICES: Record<string, readonly MoveModeChoice[]> = {
  * saved(app): his "use my pick for every move" there: its line stands first, marked; pressing it is still the pick. With
  * Strict permissions on, a saved "asks nothing" does not stand first.
  */
-export function moveMenu(offers: MoveOffers | null | 'unknown', apps: ReadonlyArray<readonly [string, string]>, current: string, saved: (app: string) => string | null = () => null): MenuLine[] {
+export function moveMenu(offers: MoveOffers | null | 'unknown', apps: ReadonlyArray<readonly [string, string]>, current: string, saved: (app: string) => string | null = () => null, neonHigh = false): MenuLine[] {
   const lines: MenuLine[] = []
   for (const [runtime, label] of apps) {
     if (runtime === current) { lines.push({ value: runtime, runtime, label }); continue }
@@ -59,6 +67,9 @@ export function moveMenu(offers: MoveOffers | null | 'unknown', apps: ReadonlyAr
     const at = kept ? own.findIndex(l => l.mode === kept || (!l.mode && l.words === words)) : -1
     if (at >= 0 && !(offers !== 'unknown' && offers.strict && own[at].lands === 'nothing')) own.unshift({ ...own[at], label: `${own.splice(at, 1)[0].label} (your pick)` })
     lines.push(...own)
+    if (runtime === 'gemini' && neonHigh) {
+      for (const line of own) lines.push({ ...line, value: `${line.value}:${NEON_HIGH}`, model: NEON_HIGH, label: `${NEON_LABEL} · ${line.words}` })
+    }
   }
   return lines
 }

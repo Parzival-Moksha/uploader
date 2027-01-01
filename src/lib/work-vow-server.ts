@@ -12,7 +12,17 @@ import { completionMessage, completionSource, finishMissionText, missionFinished
 import { closingOwnerWords, dropOwnerWords, noteRunWords, splitRunWords } from './village/owner-words'
 
 import { missionsDir } from './oasis-settings'
-import { backupBeforeWrite, bookWriteRefusal, droppedDays } from './work-book-guard'
+import { writeFileCrashSafe } from './atomic-write'
+import {
+  backupBeforeWrite,
+  bookWriteRefusal,
+  diagnoseDamagedWorkBook,
+  droppedDays,
+  ensureKeptBookMarker,
+  hasKeptBookMarker,
+  parseValidWorkBookJson,
+  type WorkBookRecoveryNote,
+} from './work-book-guard'
 import { appendMissionLog } from './village/village-mission-edit'
 import { missionForAgent } from './village/mission-dispatch'
 import { isMissionFile, parseMission, type Mission } from './village/village-missions'
@@ -23,6 +33,7 @@ import { START_NOW_BONUS_PCT, appendRunLine, dateOf, addOwnNote, commitBonusPct,
 import { engine } from './village/carbon-server'
 import { appendOwnerLedgerSpan } from './village/ledger-stats-server'
 import { missionMultiplier } from './village/mission-xp'
+import { SleepClock, type SleepSpan } from './village/sleep-clock'
 import { lookedMission, activeIsMission, activeLane, type WorkLane,
   addManualTime,
   removeManualTime,
@@ -50,6 +61,7 @@ import { lookedMission, activeIsMission, activeLane, type WorkLane,
   extendRunInBook,
   finishRunInBook,
   recordRun,
+  recordSleepInBook,
   WORK_VALOR,
   workSnapshot,
   addQuestXp,
@@ -73,16 +85,70 @@ export function workVowPath(): string {
 /** His Sends from the page, by fingerprint (owner-words.ts); beside the book, so a test run's fence holds it too. */
 export const ownerWordsPath = () => path.join(path.dirname(workVowPath()), 'mission-owner-words.local.json')
 
-/** No file yet is an empty book. A file that cannot be read is an error: never overwrite days with nothing. */
+const recoveryHolder = globalThis as unknown as {
+  __oasisWorkBookRecoveryNote?: WorkBookRecoveryNote | null
+  __oasisWorkBookNotifiedIds?: Set<string>
+}
+
+/** Latest sticky notice produced when the work book is damaged (cleared automatically once valid again). */
+export function lastWorkBookRecoveryNote(): WorkBookRecoveryNote | null {
+  return recoveryHolder.__oasisWorkBookRecoveryNote ?? null
+}
+
+/** Reset cached damage notification state (for tests). */
+export function resetWorkBookRecoveryState(): void {
+  recoveryHolder.__oasisWorkBookRecoveryNote = null
+  recoveryHolder.__oasisWorkBookNotifiedIds?.clear()
+}
+
+function notifyOwnerOfDamagedBook(note: WorkBookRecoveryNote, logLine: string): void {
+  recoveryHolder.__oasisWorkBookRecoveryNote = note
+  const seen = (recoveryHolder.__oasisWorkBookNotifiedIds ||= new Set())
+  if (seen.has(note.id)) return
+  seen.add(note.id)
+  console.error(logLine)
+}
+
+function safeMissionsDir(): string | undefined {
+  try { return missionsDir() } catch { return undefined }
+}
+
+/** One shared rule for readBook and writeBook: a missing book is damaged only if THIS copy had one (`.kept` marker). */
+function isMissingBookDamaged(target: string): Promise<boolean> {
+  return hasKeptBookMarker(target)
+}
+
+/**
+ * No file yet (without a `.kept` marker) is a normal first start, whatever the machine's shared backup
+ * folders hold. A damaged book — or a missing book whose `.kept` marker shows this copy had one — leaves
+ * disk untouched, surfaces one sticky notice naming the newest valid backup by filename date, and throws
+ * until a valid file is restored by hand.
+ */
 async function readBook(): Promise<WorkFile> {
+  const target = workVowPath()
   let text: string
   try {
-    text = await fs.readFile(workVowPath(), 'utf8')
+    text = await fs.readFile(target, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyWorkFile()
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (!(await isMissingBookDamaged(target))) {
+        recoveryHolder.__oasisWorkBookRecoveryNote = null
+        return emptyWorkFile()
+      }
+      const diag = await diagnoseDamagedWorkBook(target, { env: process.env, cwd: process.cwd(), missions: safeMissionsDir(), missing: true })
+      notifyOwnerOfDamagedBook(diag.note, diag.logLine)
+      throw new Error(diag.error)
+    }
     throw error
   }
-  return parseWorkFile(JSON.parse(text.replace(/^\uFEFF/, '')))
+  const parsed = parseValidWorkBookJson(text)
+  if (!parsed) {
+    const diag = await diagnoseDamagedWorkBook(target, { env: process.env, cwd: process.cwd(), missions: safeMissionsDir() })
+    notifyOwnerOfDamagedBook(diag.note, diag.logLine)
+    throw new Error(diag.error)
+  }
+  recoveryHolder.__oasisWorkBookRecoveryNote = null
+  return parseWorkFile(parsed)
 }
 
 async function writeBook(file: WorkFile): Promise<void> {
@@ -94,24 +160,66 @@ async function writeBook(file: WorkFile): Promise<void> {
     console.error(`[work book] refused: ${refusal}`)
     throw new Error(refusal)
   }
-  // Never drop a day the file holds (the 24 Nov loss): such a write is refused and logged.
+  // Never drop a day the file holds (the 24 Nov loss) and never overwrite a damaged or unexpectedly missing book.
   let before: { days?: Record<string, unknown> } | null = null
-  try { before = JSON.parse((await fs.readFile(target, 'utf8')).replace(/^﻿/, '')) } catch { /* no file yet, or unreadable: readBook said so already */ }
+  try {
+    const existingText = await fs.readFile(target, 'utf8')
+    const valid = parseValidWorkBookJson(existingText)
+    if (!valid) {
+      const why = `existing work book (${target}) is damaged: refusing to overwrite`
+      console.error(`[work book] ${why}`)
+      throw new Error(why)
+    }
+    before = valid as { days?: Record<string, unknown> }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    if (await isMissingBookDamaged(target)) {
+      const why = `work book (${target}) is missing after a prior save: refusing to overwrite`
+      console.error(`[work book] ${why}`)
+      throw new Error(why)
+    }
+  }
   const lost = droppedDays(before, file)
   if (lost.length) {
     const why = `a write would drop ${lost.length} day(s) the book holds (${lost.slice(0, 5).join(', ')}${lost.length > 5 ? ', ...' : ''}): refused`
     console.error(`[work book] ${why}`)
     throw new Error(why)
   }
-  await backupBeforeWrite(target, process.env, process.cwd(), (() => { try { return missionsDir() } catch { return undefined } })())
-  await fs.mkdir(path.dirname(target), { recursive: true })
-  const temp = `${target}.${process.pid}.tmp`
-  await fs.writeFile(temp, `${JSON.stringify(file, null, 1)}\n`, 'utf8')
-  await fs.rename(temp, target)
+  await backupBeforeWrite(target, process.env, process.cwd(), safeMissionsDir())
+  await writeFileCrashSafe(target, `${JSON.stringify(file, null, 1)}\n`)
+  await ensureKeptBookMarker(target)
 }
 
 // One change at a time (the dev server is one process; hot reloads keep the chain on globalThis).
-const chainHolder = globalThis as unknown as { __oasisWorkVowChain?: Promise<unknown> }
+const chainHolder = globalThis as unknown as {
+  __oasisWorkVowChain?: Promise<unknown>
+  __oasisWorkSleepClock?: SleepClock
+}
+
+function serverSleepClock(): SleepClock {
+  if (!chainHolder.__oasisWorkSleepClock) {
+    chainHolder.__oasisWorkSleepClock = new SleepClock({
+      onSleep: span => {
+        // Persist detected sleep spans into the book so even a server restart after wake remembers them for an open run.
+        if (process.env.VITEST || process.env.VITEST_WORKER_ID || process.env.NODE_ENV === 'test') return
+        void serial(async () => {
+          const book = await readBook()
+          const next = recordSleepInBook(book, span)
+          if (next !== book) await writeBook(next)
+        }).catch(() => {})
+      },
+    })
+    if (!process.env.VITEST && !process.env.VITEST_WORKER_ID && process.env.NODE_ENV !== 'test') {
+      chainHolder.__oasisWorkSleepClock.start()
+    }
+  }
+  return chainHolder.__oasisWorkSleepClock
+}
+
+/** Recent PC sleep spans detected by the page server's clock-jump heartbeat. */
+export function serverSleeps(since = 0): SleepSpan[] {
+  return serverSleepClock().recent(since)
+}
 
 function serial<T>(job: () => Promise<T>): Promise<T> {
   const next = (chainHolder.__oasisWorkVowChain || Promise.resolve()).then(job, job)
@@ -132,7 +240,7 @@ function twinNames(): Set<string> {
     return new Set()
   }
 }
-const snapshotOf = (book: WorkFile, now: number): WorkSnapshot => workSnapshot(book, now, undefined, twinNames())
+const snapshotOf = (book: WorkFile, now: number): WorkSnapshot => workSnapshot(book, now, undefined, twinNames(), serverSleeps(now - 48 * 3600_000))
 
 /** A mission's title, priority and list (the folder it was found in; `lane` says where to look). Null: no such mission. */
 async function missionMeta(file: string, lane?: WorkLane, forTimer = false): Promise<{ file: string; title: string; priority: number; lane: WorkLane } | null> {
@@ -399,6 +507,25 @@ export function awardQuestXp(quest: { id: string; title: string; xp: number }, n
   })
 }
 
+/** Quest IDs already booked into the local work book (e.g. `first-step:move`), read-only without creating a book. */
+export async function claimedQuestIds(): Promise<Set<string>> {
+  try {
+    await fs.access(workVowPath())
+  } catch {
+    return new Set()
+  }
+  return serial(async () => {
+    const book = await readBook()
+    const ids = new Set<string>()
+    for (const day of Object.values(book.days)) {
+      for (const q of day.questXp || []) {
+        if (q?.id) ids.add(q.id)
+      }
+    }
+    return ids
+  })
+}
+
 /**
  * Book one batch of server-verified landed online-mission PR awards into the local work book, separate from
  * counted work time, enforcing per-mission/day/week caps inside `addOnlineMissionXp`.
@@ -550,7 +677,7 @@ export function reportWorkBeat(input: Omit<WorkBeat, 'focus'> & { release?: bool
       const found = await missionMeta(before.active.file)
       if (found) before.active.lane = found.lane
     }
-    const result = applyWorkBeat(before, beat, now)
+    const result = applyWorkBeat(before, beat, now, undefined, serverSleeps())
     // A closing page reports its last seconds and lets go.
     if (beat.release) result.file = releaseWorkHolder(result.file, beat.tab)
     if (result.file !== before) await writeBook(result.file)
@@ -666,7 +793,7 @@ const readText = async (target: string) => (await fs.readFile(target, 'utf8')).r
 function closeRun(book: WorkFile, now: number, startedAt?: number, onlyIfDue = false, done?: boolean): { book: WorkFile; result: RunResult | null; notify: string | null; forFile?: string } {
   const notify = book.active?.run?.notify ?? null
   const forFile = book.active?.run?.forFile
-  const ended = finishRunInBook(book, now, startedAt, onlyIfDue, done)
+  const ended = finishRunInBook(book, now, startedAt, onlyIfDue, done, serverSleeps())
   if (!ended) return { book, result: null, notify: null }
   const result: RunResult = { ...ended.result, told: '', line: runLine(ended.result) }
   return { book: recordRun(ended.file, result), result, notify, ...(forFile ? { forFile } : {}) }
@@ -1073,7 +1200,7 @@ export async function endOwnMission(startedAt?: number, now = Date.now(), onlyIf
 export function pauseOwnMission(paused: boolean, now = Date.now()): Promise<WorkSnapshot> {
   return serial(async () => {
     const book = await readBook()
-    const next = setRunPaused(book, paused, now)
+    const next = setRunPaused(book, paused, now, serverSleeps())
     if (next !== book) await writeBook(next)
     return snapshotOf(next, now)
   })
@@ -1083,7 +1210,7 @@ export function pauseOwnMission(paused: boolean, now = Date.now()): Promise<Work
 export function extendOwnMission(seconds: number, now = Date.now()): Promise<WorkSnapshot> {
   return serial(async () => {
     const book = await readBook()
-    const next = extendRunInBook(book, seconds, now)
+    const next = extendRunInBook(book, seconds, now, serverSleeps())
     if (next !== book) await writeBook(next)
     return snapshotOf(next, now)
   })

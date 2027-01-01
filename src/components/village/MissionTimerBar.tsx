@@ -25,7 +25,7 @@ export function MissionTimerBar({ mission, lane, valor = 1, onChange, className,
   const elsewhere = creditedElsewhere(active, mission.file, lane)
   // His own timed mission: its clock and its pause are the ones bottom left.
   const run = active?.run && activeIsMission(active, mission.file, lane) ? active.run : null
-  const left = run && active ? runClock(active.startedAt, run, Date.now()) : null
+  const left = run && active ? runClock(active.startedAt, run, Date.now(), work.snapshot?.sleeps || []) : null
   const paused = run ? run.pausedAt !== null : look.paused
   const pause = () => { if (run) void pauseOwnRun(run.pausedAt === null); else look.togglePause() }
   const xp = Math.round(xpForMinutes(spent / 60, mission.priority, valor) * 10) / 10

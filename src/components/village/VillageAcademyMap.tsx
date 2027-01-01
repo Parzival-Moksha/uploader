@@ -43,7 +43,7 @@ const GAMES_MENU_BG: Record<string, string> = {
   glass: 'rgba(12, 16, 28, 0.94)',
   forged: '#1c1710',
   parchment: '#f4ead0',
-  rune: '#1b130b',
+  terminal: '#050b07',
 }
 
 /** Crisp monochrome play triangle (avoids Windows emoji rendering of U+25B6 as a blue box). */
@@ -385,10 +385,12 @@ function LocalSkillMapBoard() {
   return (
     <div
       data-ui-panel="village-academy-map"
+      data-kit-style={kitStyle}
       className={`absolute inset-0 overflow-hidden text-white ${VILLAGE_TYPE_CLASS}`}
       style={{ fontFamily: VILLAGE_FONT_BODY }}
       onContextMenu={event => event.preventDefault()}
     >
+      <style>{ACADEMY_MAP_THEME_CSS}</style>
       <div ref={frame} className="absolute inset-0" onPointerDown={() => { setHintGone(true); setGamesOpen(false) }} onWheel={() => setHintGone(true)} />
 
       <div ref={overlay} className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-start gap-1.5 p-2.5 sm:gap-2 sm:p-4">
@@ -599,3 +601,41 @@ export function SkillMapBoard() {
   const hosted = useIsHostedOasis()
   return hosted ? <HostedAcademyPanel /> : <LocalSkillMapBoard />
 }
+
+const ACADEMY_MAP_THEME_CSS = `
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] { color: #241508; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] :is(.bg-slate-950\\/90, .bg-slate-950\\/85, [data-academy-agents], [data-academy-next], [data-academy-map-hint], [data-academy-phone-folded]) {
+  background: rgba(248, 238, 210, 0.94) !important;
+  border-color: rgba(107, 68, 35, 0.56) !important;
+  color: #241508 !important;
+  box-shadow: inset 0 1px 0 rgba(255,252,240,0.85), 0 8px 22px rgba(42,24,6,0.28) !important;
+}
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] :is(.text-white, [class*="text-white/"], .text-amber-100, .text-amber-50) { color: #241508 !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] .text-amber-300 { color: #7c2d12 !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] :is(.bg-white\\/5, .bg-black\\/50, select) { background: rgba(255,250,236,0.88) !important; border-color: rgba(107,68,35,0.48) !important; color: #241508 !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] select option { background: #f8ecd2; color: #241508; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] [data-academy-set][aria-checked="true"] { background: linear-gradient(180deg, #6e4418, #52310f) !important; color: #fff6df !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] [data-academy-set][aria-checked="false"] { background: rgba(255,250,236,0.72) !important; color: #4a2a0b !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] [data-academy-next-open] { background: linear-gradient(180deg, #6e4418, #52310f) !important; border-color: #3d2108 !important; color: #fff6df !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] [data-academy-agent] { background: rgba(255,250,236,0.76) !important; border-color: rgba(107,68,35,0.45) !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] [data-academy-agent][aria-pressed="true"] { background: rgba(110,68,24,0.16) !important; border-color: #5c3312 !important; box-shadow: none !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] [data-academy-agent] span { color: #241508 !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="parchment"] [class*="border-white/"] { border-color: rgba(107,68,35,0.42) !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="glass"] :is(.bg-slate-950\\/90, .bg-slate-950\\/85, [data-academy-agents], [data-academy-next], [data-academy-map-hint], [data-academy-phone-folded]) {
+  background: rgba(12, 20, 34, 0.64) !important;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border-color: rgba(210, 236, 255, 0.34) !important;
+}
+[data-ui-panel="village-academy-map"][data-kit-style="glass"] [data-academy-set][aria-checked="true"] { background: rgba(42,136,220,0.68) !important; color: #ffffff !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="glass"] [data-academy-next-open] { background: rgba(42,136,220,0.52) !important; border-color: rgba(143,211,255,0.82) !important; color: #ffffff !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="terminal"] :is(.bg-slate-950\\/90, .bg-slate-950\\/85, [data-academy-agents], [data-academy-next], [data-academy-map-hint], [data-academy-phone-folded]) {
+  background: #050b07 !important;
+  border-color: #22c55e !important;
+  border-radius: 0 !important;
+  color: #b8f8c8 !important;
+  font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace !important;
+}
+[data-ui-panel="village-academy-map"][data-kit-style="terminal"] [data-academy-set][aria-checked="true"] { background: #22c55e !important; color: #041108 !important; }
+[data-ui-panel="village-academy-map"][data-kit-style="terminal"] [data-academy-next-open] { background: #22c55e !important; border-color: #86efac !important; border-radius: 0 !important; color: #041108 !important; }
+`

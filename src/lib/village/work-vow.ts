@@ -8,7 +8,8 @@
 //   an agent earns its working minutes at 1 XP a minute.
 
 import { missionMultiplier } from './mission-xp'
-import { commitInWindow, commitStateAt, endRun, runIsDue, type Commitment, type RunResult, type RunState } from './own-mission'
+import { commitInWindow, commitStateAt, endRun, runElapsed, runIsDue, type Commitment, type RunResult, type RunState } from './own-mission'
+import { awakeIntervals, awakeMsBetween, mergeSleepSpans, SLEEP_KEEP_MS, SLEEP_MAX_SPANS, type SleepSpan } from './sleep-clock'
 
 export const WORK_VALOR = { mission: 1, agent: 1, mindcraft: 1, free: 0.7 }
 /** No key, mouse, walking or dictation for this long: the counter stops. */
@@ -259,6 +260,8 @@ export interface WorkFile {
   marks?: Record<string, number>
   /** Landed online-mission PR XP: separate from counted work time, capped locally, once ever per mission ID. */
   onlineMissionXp?: WorkOnlineMissionXp[]
+  /** Recent PC sleep / hibernation spans detected from wall-clock jumps: never counted as work or XP. */
+  sleeps?: SleepSpan[]
 }
 
 export function emptyWorkFile(): WorkFile {
@@ -386,6 +389,10 @@ export function parseWorkFile(value: unknown): WorkFile {
       seen.add(id)
       ;(file.onlineMissionXp ||= []).push({ id, num: mNum, prNumber: pr, xp, awardedAt, at: num(entry.at), date })
     }
+  }
+  if (Array.isArray(raw.sleeps)) {
+    const merged = mergeSleepSpans(raw.sleeps)
+    if (merged.length) file.sleeps = merged.slice(-SLEEP_MAX_SPANS)
   }
   if (raw.holder && typeof raw.holder.tab === 'string') file.holder = { tab: raw.holder.tab, seq: num(raw.holder.seq), at: num(raw.holder.at), ...(typeof raw.holder.client === 'string' ? { client: raw.holder.client } : {}) }
   return file
@@ -645,8 +652,19 @@ function addSeconds(file: WorkFile, date: string, seconds: number, focus?: WorkF
  * the clock moved since its last report, so a reload, a retry or a second tab cannot double-count.
  * Seconds that straddle the day's end (04:20 local) are split between the two days.
  */
-export function applyWorkBeat(input: WorkFile, beat: WorkBeat, now: number, offsetMinutes = localOffsetMinutes(now)): WorkBeatResult {
+/** Record a detected PC sleep span into the book (merged and bounded). */
+export function recordSleepInBook(input: WorkFile, span: SleepSpan, now = span.to): WorkFile {
+  if (!(span.to > span.from)) return input
+  const cutoff = now - SLEEP_KEEP_MS
+  const next = mergeSleepSpans([...(input.sleeps || []), span]).filter(s => s.to > cutoff).slice(-SLEEP_MAX_SPANS)
   const file: WorkFile = JSON.parse(JSON.stringify(input))
+  file.sleeps = next
+  return file
+}
+
+export function applyWorkBeat(input: WorkFile, beat: WorkBeat, now: number, offsetMinutes = localOffsetMinutes(now), sleeps: ReadonlyArray<SleepSpan> = []): WorkBeatResult {
+  const file: WorkFile = JSON.parse(JSON.stringify(input))
+  const allSleeps = mergeSleepSpans([...(input.sleeps || []), ...sleeps])
   const holder = file.holder
   const mine = holder?.tab === beat.tab
   if (holder && !mine && now - holder.at < WORK_HOLDER_STALE_MS) {
@@ -666,15 +684,20 @@ export function applyWorkBeat(input: WorkFile, beat: WorkBeat, now: number, offs
   }
   if (beat.seq <= holder.seq) return { file: input, counting: true, credited: 0 }
   // Rounded up: reports arrive a few ms early or late, and a second must not be lost on each.
-  const wall = Math.max(0, Math.ceil((now - holder.at) / 1000))
+  // PC sleep / hibernation between holder.at and now never counts toward the wall cap.
+  const wall = Math.max(0, Math.ceil(awakeMsBetween(holder.at, now, allSleeps) / 1000))
   const credited = Math.max(0, Math.min(Math.floor(beat.seconds) || 0, wall))
   if (credited > 0) {
-    // The credited seconds end now: what lies before local midnight belongs to yesterday.
+    // The credited seconds end now: only when this beat actually straddles 04:20 with awake time before it
+    // does any share go to yesterday; a same-day beat (even 1 ms early) keeps all credited seconds on today.
     const midnight = localMidnight(now, offsetMinutes)
-    const today = Math.min(credited, Math.floor((now - midnight) / 1000))
+    const awakeBefore = holder.at < midnight ? Math.floor(awakeMsBetween(holder.at, midnight, allSleeps) / 1000) : 0
+    const today = holder.at >= midnight || awakeBefore === 0
+      ? credited
+      : Math.min(credited, Math.max(0, Math.floor(awakeMsBetween(midnight, now, allSleeps) / 1000)))
     addSeconds(file, localDay(now, offsetMinutes), today, beat.focus)
     addSeconds(file, localDay(midnight - 1, offsetMinutes), credited - today, beat.focus)
-    addHourly(file, now, credited, 'c', offsetMinutes)
+    addHourly(file, now, credited, 'c', offsetMinutes, allSleeps)
     noteTab(file, localDay(now, offsetMinutes), beat, today, now)
     noteTab(file, localDay(midnight - 1, offsetMinutes), beat, credited - today, now)
   }
@@ -744,14 +767,15 @@ export function setWorkMission(input: WorkFile, mission: { file: string; title: 
 }
 
 /** Pause or go on with the running own mission (nothing running: unchanged). */
-export function setRunPaused(input: WorkFile, paused: boolean, now: number): WorkFile {
+export function setRunPaused(input: WorkFile, paused: boolean, now: number, sleeps: ReadonlyArray<SleepSpan> = []): WorkFile {
   const run = input.active?.run
   if (!run || (run.pausedAt !== null) === paused) return input
+  const allSleeps = mergeSleepSpans([...(input.sleeps || []), ...sleeps])
   const file: WorkFile = JSON.parse(JSON.stringify(input))
   const next = file.active!.run!
   if (paused) next.pausedAt = now
   else {
-    next.pausedMs += Math.max(0, now - (next.pausedAt || now))
+    next.pausedMs += awakeMsBetween(next.pausedAt || now, now, allSleeps)
     next.pausedAt = null
   }
   return file
@@ -761,12 +785,13 @@ export function setRunPaused(input: WorkFile, paused: boolean, now: number): Wor
  * More time on the running timed mission (the owner, 2026-11-23, from the old Mindcraft: "+5, +15" when it runs out):
  * from now if its time is already up, else on top of what is left. Open-ended or nothing running: unchanged.
  */
-export function extendRunInBook(input: WorkFile, seconds: number, now: number): WorkFile {
+export function extendRunInBook(input: WorkFile, seconds: number, now: number, sleeps: ReadonlyArray<SleepSpan> = []): WorkFile {
   const run = input.active?.run
   if (!run || run.plannedSeconds === null || !(seconds > 0)) return input
+  const allSleeps = mergeSleepSpans([...(input.sleeps || []), ...sleeps])
   const file: WorkFile = JSON.parse(JSON.stringify(input))
   const next = file.active!.run!
-  const elapsed = Math.max(0, ((next.pausedAt ?? now) - file.active!.startedAt - next.pausedMs) / 1000)
+  const elapsed = runElapsed(file.active!.startedAt, next, now, allSleeps)
   next.plannedSeconds = Math.round(Math.max(next.plannedSeconds!, elapsed) + Math.min(seconds, 8 * 3600))
   return file
 }
@@ -776,13 +801,14 @@ export function extendRunInBook(input: WorkFile, seconds: number, now: number): 
  * (marked, so he can take it back), and the mission stops being worked on. `startedAt` must match the running one
  * (a second page ending the same run at the same moment changes nothing). Null: nothing to end.
  */
-export function finishRunInBook(input: WorkFile, now: number, startedAt?: number, onlyIfDue = false, done?: boolean): { file: WorkFile; result: Omit<RunResult, 'told' | 'line'> } | null {
+export function finishRunInBook(input: WorkFile, now: number, startedAt?: number, onlyIfDue = false, done?: boolean, sleeps: ReadonlyArray<SleepSpan> = []): { file: WorkFile; result: Omit<RunResult, 'told' | 'line'> } | null {
   // (a committed mission's bonus: see below)
   const active = input.active
   if (!active?.run || (startedAt !== undefined && active.startedAt !== startedAt)) return null
+  const allSleeps = mergeSleepSpans([...(input.sleeps || []), ...sleeps])
   // A page's own clock asked for the end: only if the book agrees the time is up (a stale page must not end a paused run).
-  if (onlyIfDue && !runIsDue(active.startedAt, active.run, now)) return null
-  const ended = endRun({ file: active.file, title: active.title, priority: active.priority, startedAt: active.startedAt, run: active.run }, now, done)
+  if (onlyIfDue && !runIsDue(active.startedAt, active.run, now, allSleeps)) return null
+  const ended = endRun({ file: active.file, title: active.title, priority: active.priority, startedAt: active.startedAt, run: active.run }, now, done, allSleeps)
   let file = setWorkMission(input, null, now)
   // A committed mission: kept, it earns its bonus on its day; ended early, it is missed (what that costs is his to say).
   const commit = active.run.commit
@@ -799,12 +825,13 @@ export function finishRunInBook(input: WorkFile, now: number, startedAt?: number
     day.commitBonusXp = (day.commitBonusXp || 0) + bonusXp
   }
   if (result.away >= 60) {
-    // The outside time, spread over the run's wall time: a run across 04:20 gives each day its share, at the mission's multiplier.
+    // The outside time, spread over the run's awake time: a run across 04:20 gives each day its awake share, at the mission's multiplier.
     const reason = `${active.title}: time outside the Oasis tab (your own mission's timer)`
     const mult = missionMultiplier(active.priority)
     const boundary = localMidnight(result.endedAt, localOffsetMinutes(result.endedAt))
-    const span = Math.max(1, result.endedAt - result.startedAt)
-    const before = result.startedAt < boundary ? Math.round(result.away * Math.min(1, (boundary - result.startedAt) / span)) : 0
+    const totalAwake = Math.max(1, awakeMsBetween(result.startedAt, result.endedAt, allSleeps))
+    const beforeAwake = result.startedAt < boundary ? awakeMsBetween(result.startedAt, Math.min(boundary, result.endedAt), allSleeps) : 0
+    const before = result.startedAt < boundary ? Math.round(result.away * Math.min(1, beforeAwake / totalAwake)) : 0
     if (before >= 60) file = addManualTime(file, { date: localDay(boundary - 1, localOffsetMinutes(boundary - 1)), seconds: before, reason, multiplier: mult }, now)
     if (result.away - before >= 60) file = addManualTime(file, { date: localDay(result.endedAt, localOffsetMinutes(result.endedAt)), seconds: result.away - before, reason, multiplier: mult }, now)
   }
@@ -920,23 +947,45 @@ export function hourKey(ms: number, offsetMinutes = localOffsetMinutes(ms)): str
 
 /**
  * `seconds` of work that ended at `endMs`, into the clock hours it fell in (backwards from its end, so a beat or a
- * turn across the hour gives each hour its part). c: his, s: the agents'. Old hours drop off.
+ * turn across the hour gives each hour its part), skipping any recorded PC sleep intervals. c: his, s: the agents'.
  */
-export function addHourly(file: WorkFile, endMs: number, seconds: number, kind: 'c' | 's', offsetMinutes = localOffsetMinutes(endMs)): void {
+export function addHourly(file: WorkFile, endMs: number, seconds: number, kind: 'c' | 's', offsetMinutes = localOffsetMinutes(endMs), sleeps: ReadonlyArray<SleepSpan> = []): void {
   if (!(seconds > 0)) return
   const hourly = (file.hourly ||= {})
   if (!file.hourlySince) file.hourlySince = endMs - seconds * 1000
+  const merged = mergeSleepSpans(sleeps)
   let left = seconds
   let end = endMs
-  for (let guard = 0; left > 0 && guard < 48; guard += 1) {
+  for (let guard = 0; left > 0 && guard < 96; guard += 1) {
+    // If `end` sits inside or right at the wake edge of a sleep span, jump over the sleep before crediting.
+    let jumped = false
+    for (let i = merged.length - 1; i >= 0; i -= 1) {
+      const s = merged[i]
+      if (end > s.from && end <= s.to) {
+        end = s.from
+        jumped = true
+        break
+      }
+    }
+    if (jumped) continue
     const local = end + offsetMinutes * 60_000
-    const hourStart = Math.floor((local - 1) / 3600_000) * 3600_000 - offsetMinutes * 60_000
-    const part = Math.min(left, (end - hourStart) / 1000)
+    let floor = Math.floor((local - 1) / 3600_000) * 3600_000 - offsetMinutes * 60_000
+    // Never walk backwards into a sleep window inside this hour.
+    for (let i = merged.length - 1; i >= 0; i -= 1) {
+      const s = merged[i]
+      if (s.to <= end && s.to > floor) {
+        floor = s.to
+        break
+      }
+    }
+    const available = (end - floor) / 1000
+    if (!(available > 0)) { end = floor; continue }
+    const part = Math.min(left, available)
     const key = hourKey(end - 1, offsetMinutes)
     const bucket = hourly[key] || (hourly[key] = { c: 0, s: 0 })
     bucket[kind] += part
     left -= part
-    end = hourStart
+    end = floor
   }
   const oldest = hourKey(endMs - HOURLY_KEEP_DAYS * 86_400_000, offsetMinutes)
   for (const key of Object.keys(hourly)) if (key < oldest) delete hourly[key]
@@ -987,6 +1036,8 @@ export interface AgentWorkReport {
   kind: 'turn' | 'helper' | 'machine'
   /** turn: the agent's own time (ownTurnMs). helper: how long the helper ran. machine: how long its job ran. */
   ms: number
+  /** When a turn or helper spanned PC sleep, its awake sub-spans `[{ end, ms }]` so hours and days never bleed into sleep. */
+  segments?: Array<{ end: number; ms: number }>
   /** machine: the job's id (its status file), so each job is booked once. */
   job?: string
   /** The mission these minutes count on (the server looks it up from the missions' `who`). */
@@ -1003,31 +1054,52 @@ export function applyAgentWork(input: WorkFile, report: AgentWorkReport, offsetM
   ;(file.marks ||= {})[mark] = report.ts
   // A day at most: an event with a broken clock must not book a week.
   const seconds = Math.min(86_400, report.ms / 1000)
-  const date = localDay(report.ts, offsetMinutes)
-  const day = file.days[date] || (file.days[date] = { freeSeconds: 0, freeXp: 0, missions: {} })
-  const hours = (day.hours ||= {})[report.key] || (day.hours[report.key] = { name: report.name, ownSeconds: 0, helperSeconds: 0, turns: 0, helpers: 0, xp: 0 })
-  hours.name = report.name || hours.name
+  const ensureHours = (endTs: number) => {
+    const off = offsetMinutes ?? localOffsetMinutes(endTs)
+    const date = localDay(endTs, off)
+    const day = file.days[date] || (file.days[date] = { freeSeconds: 0, freeXp: 0, missions: {} })
+    const hours = (day.hours ||= {})[report.key] || (day.hours[report.key] = { name: report.name, ownSeconds: 0, helperSeconds: 0, turns: 0, helpers: 0, xp: 0 })
+    hours.name = report.name || hours.name
+    return { hours, off }
+  }
   if (report.kind === 'machine') {
+    const { hours } = ensureHours(report.ts)
     // Machine hours: shown apart, no XP and not in the hour chart (it counts minds at work).
     hours.machineSeconds = (hours.machineSeconds || 0) + seconds
     hours.machineJobs = (hours.machineJobs || 0) + 1
     return file
   }
-  // XP is time (the owner, 2026-11-20): 1 XP a minute, mission or not; the mission only says what the time went to.
-  hours.xp = (hours.xp || 0) + seconds / 60
-  if (report.mission) {
-    hours.mission = report.mission.title
-    hours.priority = Math.max(0, report.mission.priority)
-    if (report.mission.file) (hours.missions ||= {})[report.mission.file] = (hours.missions?.[report.mission.file] || 0) + seconds
-    if (report.mission.file) (hours.missionsAt ||= {})[report.mission.file] = Math.max(hours.missionsAt?.[report.mission.file] || 0, report.ts)
-  }
-  addHourly(file, report.ts, seconds, 's', offsetMinutes)
-  if (report.kind === 'turn') {
-    hours.ownSeconds += seconds
-    hours.turns += 1
-  } else {
-    hours.helperSeconds += seconds
-    hours.helpers += 1
+  const rawSegments = Array.isArray(report.segments)
+    ? report.segments.filter(s => s && typeof s.end === 'number' && Number.isFinite(s.end) && typeof s.ms === 'number' && Number.isFinite(s.ms) && s.ms > 0)
+    : []
+  const pieces = rawSegments.length
+    ? (() => {
+        let capLeft = 86_400
+        const out: Array<{ end: number; seconds: number }> = []
+        for (const s of rawSegments) {
+          const sec = Math.min(capLeft, s.ms / 1000)
+          if (sec > 0) { out.push({ end: s.end, seconds: sec }); capLeft -= sec }
+        }
+        return out
+      })()
+    : [{ end: report.ts, seconds }]
+  // Count the turn / helper once on the day it finished; distribute awake seconds, XP, missions, and hourly buckets to each awake segment's own day/hour.
+  const endHours = ensureHours(report.ts).hours
+  if (report.kind === 'turn') endHours.turns += 1
+  else endHours.helpers += 1
+  for (const piece of pieces) {
+    const { hours, off } = ensureHours(piece.end)
+    // XP is time (the owner, 2026-11-20): 1 XP a minute, mission or not; the mission only says what the time went to.
+    hours.xp = (hours.xp || 0) + piece.seconds / 60
+    if (report.mission) {
+      hours.mission = report.mission.title
+      hours.priority = Math.max(0, report.mission.priority)
+      if (report.mission.file) (hours.missions ||= {})[report.mission.file] = (hours.missions?.[report.mission.file] || 0) + piece.seconds
+      if (report.mission.file) (hours.missionsAt ||= {})[report.mission.file] = Math.max(hours.missionsAt?.[report.mission.file] || 0, piece.end)
+    }
+    addHourly(file, piece.end, piece.seconds, 's', off)
+    if (report.kind === 'turn') hours.ownSeconds += piece.seconds
+    else hours.helperSeconds += piece.seconds
   }
   return file
 }
@@ -1451,6 +1523,8 @@ export interface WorkSnapshot {
   commitments: CommitmentView[]
   /** Over the vow's days: XP from time, plus bonuses, minus penalties. */
   totals: { xp: number; bonusXp: number; penaltyXp: number; netXp: number }
+  /** Owner's all-time Mindcraft XP (counted work + quest XP + landed online missions): one truth with the level bar. */
+  ownerTotalXp?: number
   /** His time on every mission so far: the one number every screen shows for it. */
   spent?: MissionSpent
   /** The mission being worked on; null: just being in the Oasis. */
@@ -1470,10 +1544,14 @@ export interface WorkSnapshot {
   agentHoursFrom: 'engine' | 'page'
   /** Valor with nothing in focus (the owner's setting, 0.7 by default) and when a day ends. */
   settings: { freeValor: number; dayStartsAt: string }
+  /** Recent PC sleep / hibernation spans so browser live timers exclude them too. */
+  sleeps?: SleepSpan[]
+  /** One-time sticky notice when the work book on disk is damaged and needs manual restore. */
+  recoveryNote?: { id: string; text: string; tone: 'warn' | 'error'; at: number }
   rule: string
 }
 
-export function workSnapshot(file: WorkFile, now: number, offsetMinutes = localOffsetMinutes(now), twins?: ReadonlySet<string>): WorkSnapshot {
+export function workSnapshot(file: WorkFile, now: number, offsetMinutes = localOffsetMinutes(now), twins?: ReadonlySet<string>, extraSleeps: ReadonlyArray<SleepSpan> = []): WorkSnapshot {
   const date = localDay(now, offsetMinutes)
   // Only a vow that covers today sets a goal: once it has ended (or before it begins) the counter shows the time
   // with no goal, countdown or stakes, as for someone who made none. Its days keep their record in Mindcraft.
@@ -1492,6 +1570,7 @@ export function workSnapshot(file: WorkFile, now: number, offsetMinutes = localO
   const baseXp = round1(week.reduce((sum, d) => sum + d.xp, 0))
   const bonusXp = round1(commitments.reduce((sum, c) => sum + c.bonusXp, 0))
   const penaltyXp = round1(commitments.reduce((sum, c) => sum + c.penaltyXp, 0))
+  const ownerTotalXp = Math.max(0, Math.round(mindcraftBook(file, date).totals.owner.xp + onlineMissionXpSummary(file).xp))
   return {
     now,
     date,
@@ -1513,6 +1592,7 @@ export function workSnapshot(file: WorkFile, now: number, offsetMinutes = localO
     vow,
     commitments,
     totals: { xp: baseXp, bonusXp, penaltyXp, netXp: round1(baseXp + bonusXp - penaltyXp) },
+    ownerTotalXp,
     spent: missionSpent(file, twins),
     active: file.active,
     counting: Boolean(file.holder && now - file.holder.at < 60_000),
@@ -1530,6 +1610,7 @@ export function workSnapshot(file: WorkFile, now: number, offsetMinutes = localO
       const mark = agentHoursMark(today)
       return { today, yesterday: at(addDays(date, -1)), best, mark: mark.reached, next: mark.next }
     })(),
+    ...(mergeSleepSpans([...(file.sleeps || []), ...extraSleeps]).length ? { sleeps: mergeSleepSpans([...(file.sleeps || []), ...extraSleeps]).filter(s => s.to > now - 48 * 3600_000) } : {}),
     rule: vow ? WORK_RULE : WORK_RULE_NO_VOW,
   }
 }

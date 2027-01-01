@@ -2,7 +2,7 @@
 
 import { PartyTile } from './PartyTile'
 import { isCollabSite, isCollabWorldFenced, useCollabSession } from '@/lib/collab/collab-session'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { KitButton, KitCard, KitChip, KitTabs, KitToggle, useKitStyle } from '@/components/ui-kit'
 import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { useMindcraftLook } from '@/components/village/mindcraft-look'
@@ -10,17 +10,20 @@ import { useMindcraftLook } from '@/components/village/mindcraft-look'
 import { useOasisStore } from '@/store/oasisStore'
 import { useAudioManager } from '@/lib/audio-manager'
 import { useUILayer } from '@/lib/input-manager'
+import { usePhoneFullPanel } from '@/lib/phone-panel-lock'
 import { exportWorld, getWorldRegistry, importWorld, noteWorldCode, setWorldVisibility, type WorldMeta } from '@/lib/forge/world-persistence'
 import { normalizeWorldKind, visibilityBothAllow } from '@/lib/forge/world-access'
 import { addressBarCode } from '@/lib/world-code-format'
 import { worldQrImage } from '@/lib/collab/qr'
 import { newestWorldsFirst } from '@/lib/forge/world-list-order'
-import { SettingsContext } from '@/components/scene-lib'
 import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { ensureViewerCookie, VIEWER_IDENTITY_EVENT } from '@/lib/viewer-identity-bootstrap'
 import { useClientOasisMode, useIsHostedOasis, useOasisCapabilities } from '@/lib/oasis-mode-client'
 import { WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
+import { settledWorldId } from '@/lib/village/agent-selection'
 import { travelToWorld } from '@/lib/world-travel-exit'
+import { getPlayerAvatarPose, requestPlayerAvatarTeleport } from '@/lib/player-avatar-runtime'
+import { applyArrivalSpotFromPose, formatWorldSpawn, spawnPose, type WorldSpawn } from '@/lib/world-spawn'
 
 import { GameMenuButton } from './GameMenuButton'
 import { showNotice } from './GlobalNotice'
@@ -28,7 +31,16 @@ import { GoOnlinePanel } from './GoOnlinePanel'
 import { ONLINE_WORLDS_EVENT, useOnlineUI } from '../online/online-ui'
 import { WorldMenuContents } from '../online/OnlineWorlds'
 import { WorldGrid, WorldThumbnail, WORLD_MENU_CSS } from './WorldCard'
-import { WelcomeWorldsSection, orderPublicWorldsWithHomeFirst, pickNonEmptyWorldFilter } from './WelcomeWorldsSection'
+import {
+  WelcomeWorldsSection,
+  doorWorldsFromGates,
+  isDemoDoorTargetId,
+  mergeDoorWorlds,
+  orderPublicWorldsWithHomeFirst,
+  pickNonEmptyWorldFilter,
+  readRememberedDoorWorlds,
+  rememberDoorWorlds,
+} from './WelcomeWorldsSection'
 import { fetchCopies, useRoomChip, type CommonsCopyInfo, type WorldRoomInfo } from '@/lib/room-chip'
 import { roomHttpBase } from '@/lib/multiplayer-room-client'
 import { useLayer } from '@/lib/ui-kit/layers'
@@ -36,6 +48,7 @@ import { Roll } from '@/components/ui-kit/Roll'
 
 // A new world's picture is an emoji, never a letter: a plain 'O' read as the digit 0 on a phone (the owner's playtest, 14 Dec).
 const DEFAULT_WORLD_ICON = '🌍'
+const EMPTY_DOOR_WORLDS: WorldMeta[] = []
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -250,6 +263,67 @@ export function worldDeleteWarning(isCurrentWorld: boolean): string {
     : 'Deleting this world removes it for everyone who has the link, its snapshots too, and there is no way back.'
 }
 
+function WorldArrivalCard({
+  worldSpawn,
+  saving,
+  disabled,
+  onSetHere,
+  onGoThere,
+  onReset,
+}: {
+  worldSpawn: WorldSpawn | null
+  saving: boolean
+  disabled: boolean
+  onSetHere: () => void
+  onGoThere: () => void
+  onReset: () => void
+}) {
+  const controlsDisabled = disabled || saving
+  return (
+    <KitCard className="mt-2 !p-2.5" data-world-arrival="" data-world-arrival-saving={saving ? '1' : '0'}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="kit-label !mb-0">Arrival spot</span>
+        <span className="text-[11px] font-medium opacity-85" data-world-arrival-value="">
+          {saving ? 'Saving...' : formatWorldSpawn(worldSpawn)}
+        </span>
+      </div>
+      <div className="kit-hint !mt-0.5 text-[10px] leading-snug">
+        Where visitors land when they enter this world.
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <KitButton
+          variant="primary"
+          onClick={onSetHere}
+          disabled={controlsDisabled}
+          data-world-set-arrival=""
+        >
+          {saving ? 'Saving...' : 'Set arrival here'}
+        </KitButton>
+        {worldSpawn && (
+          <>
+            <KitChip
+              onClick={onGoThere}
+              disabled={controlsDisabled}
+              title="Teleport to the saved arrival spot"
+              data-world-go-arrival=""
+            >
+              Go there
+            </KitChip>
+            <KitChip
+              onClick={onReset}
+              disabled={controlsDisabled}
+              title="Clear the custom arrival spot back to default"
+              data-world-reset-arrival=""
+            >
+              Reset
+            </KitChip>
+          </>
+        )}
+      </div>
+    </KitCard>
+  )
+}
+
 /**
  * The World menu (the owner, 27 Nov). Local Oasis: a world selector at the top of the screen: New World big, Import
  * and Export (this world) small beside it, the list of his worlds; no stats, visibility, wizards or PvP (it is just
@@ -299,13 +373,12 @@ export function WorldMenu({
   // ░▒▓ 3-tab world menu: This World / My Worlds / Public Worlds ▓▒░
   // Multiplayer opens on Worlds (the owner, 28 Nov: World info "is not the one we need to show by default"); local ignores it.
   const [worldTab, setWorldTab] = useState<'this' | 'my' | 'public'>('public')
-  // Within Public Worlds, filter pills for visibility tier.
-  const [publicFilter, setPublicFilter] = useState<'public' | 'sandbox' | 'unlisted' | 'mine'>('sandbox')
-  const userPickedFilterRef = useRef(false)
+  // Within Public Worlds, filter pills for visibility tier. Null means auto-pick the first non-empty tab.
+  const [pickedFilter, setPickedFilter] = useState<'public' | 'sandbox' | 'unlisted' | 'mine' | null>(null)
   const choosePublicFilter = useCallback((next: 'public' | 'sandbox' | 'unlisted' | 'mine') => {
-    userPickedFilterRef.current = true
-    setPublicFilter(next)
+    setPickedFilter(next)
   }, [])
+  const [rememberedDoorWorlds, setRememberedDoorWorlds] = useState<WorldMeta[]>(EMPTY_DOOR_WORLDS)
   // Viewer identity may be corrected by /api/viewer/me after mount.
   // In local mode, stale viewer-* cookies collapse back to local-user.
   const [viewerUserId, setViewerUserId] = useState(() => getViewerUserIdClient())
@@ -335,15 +408,17 @@ export function WorldMenu({
   const menuRef = useRef<HTMLDivElement>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   useUILayer('world-menu', isOpen)
+  usePhoneFullPanel(isOpen, 'world-menu')
   const closeWorldMenu = useCallback(() => setIsOpen(false), [])
   useRailMenuExclusion('world', isOpen, closeWorldMenu)
   // The place layer (src/lib/ui-kit/layers.ts): Esc closes World when it is the topmost thing.
   useLayer('world-menu', 'place', isOpen, closeWorldMenu)
-  const { settings, updateSetting, rp1Locked } = useContext(SettingsContext)
   const playClick = () => useAudioManager.getState().play('buttonClick')
 
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const worldRegistry = useOasisStore(s => s.worldRegistry)
+  const settledWorld = useOasisStore(s => settledWorldId(s))
+  const portalGates = useOasisStore(s => s.portalGates)
   const isViewMode = useOasisStore(s => s.isViewMode)
   const viewingWorldId = useOasisStore(s => s.viewingWorldId)
   const viewingWorldMeta = useOasisStore(s => s.viewingWorldMeta)
@@ -352,6 +427,9 @@ export function WorldMenu({
   const loadWorldState = useOasisStore(s => s.loadWorldState)
   const switchWorld = useOasisStore(s => s.switchWorld)
   const createNewWorld = useOasisStore(s => s.createNewWorld)
+  const worldSpawn = useOasisStore(s => s.worldSpawn)
+  const worldSpawnPending = useOasisStore(s => s.worldSpawnPending)
+  const setWorldSpawn = useOasisStore(s => s.setWorldSpawn)
   const liveObjectCount = useOasisStore(s => countLiveObjects({
     worldConjuredAssetIds: s.worldConjuredAssetIds,
     placedCatalogAssets: s.placedCatalogAssets,
@@ -363,10 +441,51 @@ export function WorldMenu({
   }))
 
   const worldId = isViewMode && viewingWorldId ? viewingWorldId : activeWorldId
+  const prevWorldIdRef = useRef<string | null>(worldId || null)
+  useEffect(() => {
+    if (prevWorldIdRef.current && worldId && prevWorldIdRef.current !== worldId) {
+      setIsOpen(false)
+    }
+    if (worldId) prevWorldIdRef.current = worldId
+  }, [worldId])
   const activeCopy = useMemo(
     () => (demoCopies && worldId ? demoCopies.find(copy => copy.worldId === worldId) ?? null : null),
     [demoCopies, worldId],
   )
+
+  // Remember the first world's seeded doors in this tab so they stay browsable after stepping through a door.
+  useEffect(() => {
+    if (!multiplayer || collabSite) return
+    const saved = readRememberedDoorWorlds()
+    if (saved.length > 0) {
+      setRememberedDoorWorlds(prev => (prev.length > 0 ? prev : saved))
+    }
+  }, [multiplayer, collabSite])
+
+  const liveDoorWorlds = useMemo(
+    () => (multiplayer && !collabSite && settledWorld === worldId ? doorWorldsFromGates(portalGates, worldId, demoCopies) : EMPTY_DOOR_WORLDS),
+    [multiplayer, collabSite, settledWorld, portalGates, worldId, demoCopies],
+  )
+
+  useEffect(() => {
+    if (liveDoorWorlds.length === 0) return
+    rememberDoorWorlds(liveDoorWorlds)
+    setRememberedDoorWorlds(prev => (
+      prev.length === liveDoorWorlds.length && prev.every((w, i) => w.id === liveDoorWorlds[i].id && w.name === liveDoorWorlds[i].name)
+        ? prev
+        : liveDoorWorlds
+    ))
+  }, [liveDoorWorlds])
+
+  const firstWorldDoorWorlds = multiplayer && !collabSite
+    ? (liveDoorWorlds.length > 0 ? liveDoorWorlds : rememberedDoorWorlds)
+    : EMPTY_DOOR_WORLDS
+
+  const preferredPublicFilter = useMemo(
+    () => (multiplayer && !collabSite ? pickNonEmptyWorldFilter(worldRegistry, viewerUserId, demoCopies, firstWorldDoorWorlds) : 'sandbox'),
+    [multiplayer, collabSite, worldRegistry, viewerUserId, demoCopies, firstWorldDoorWorlds],
+  )
+  const publicFilter = pickedFilter ?? preferredPublicFilter
 
   // Welcome worlds & live head counts inside the World menu (replaces top-middle RoomChip on the hosted demo).
   useEffect(() => {
@@ -385,13 +504,6 @@ export function WorldMenu({
       window.clearInterval(timer)
     }
   }, [multiplayer, collabSite, isOpen])
-
-  // If Free for all is empty, default the Worlds list to the first tab that has worlds (until the user picks a pill).
-  useEffect(() => {
-    if (!multiplayer || collabSite || !isOpen || userPickedFilterRef.current || worldRegistry.length === 0) return
-    const next = pickNonEmptyWorldFilter(worldRegistry, viewerUserId, demoCopies)
-    setPublicFilter(prev => (prev === next ? prev : next))
-  }, [multiplayer, collabSite, isOpen, worldRegistry, viewerUserId, demoCopies])
 
   // Extra rooms for a non-copy world (only shown when > 1 room exists; cleared immediately on world change).
   useEffect(() => {
@@ -416,7 +528,8 @@ export function WorldMenu({
     return () => { cancelled = true }
   }, [multiplayer, collabSite, isOpen, activeCopy, worldId, roomChipWorldId, roomChipRoomId, roomChipSessionId])
   const ownedMeta = worldRegistry.find(world => world.id === activeWorldId)
-  const meta = isViewMode && viewingWorldMeta ? viewingWorldMeta : ownedMeta
+  const doorMeta = multiplayer && !collabSite ? firstWorldDoorWorlds.find(world => world.id === activeWorldId) : undefined
+  const meta = isViewMode && viewingWorldMeta ? viewingWorldMeta : (ownedMeta ?? doorMeta)
   const menuMessage = currentMenuMessage(feedback, isViewMode ? undefined : ownedMeta)
   const worldName = meta?.name || 'Current world'
   const displayWorldName = worldName.length > 100 ? `${worldName.slice(0, 100).trimEnd()}...` : worldName
@@ -469,12 +582,13 @@ export function WorldMenu({
     } else {
       setQrExpanded(false)
       setDeleteTarget(null)
+      setPickedFilter(null)
     }
   }, [isOpen, refreshWorldRegistry])
 
   useEffect(() => {
-    if (isOpen && !isViewMode && worldId && visibility) noteWorldCode({ id: worldId, visibility, shortCode })
-  }, [isOpen, isViewMode, worldId, visibility, shortCode])
+    if (isOpen && !isViewMode && ownedMeta && worldId && visibility) noteWorldCode({ id: worldId, visibility, shortCode })
+  }, [isOpen, isViewMode, ownedMeta, worldId, visibility, shortCode])
 
   useEffect(() => {
     if (!isOpen || tab !== 'this' || !worldId || !requestMissingCode || shortCode) return
@@ -635,6 +749,30 @@ export function WorldMenu({
     }
   }
 
+  const handleSetArrivalHere = () => {
+    if (!canEditSettings || worldSpawnPending) return
+    playClick()
+    const res = applyArrivalSpotFromPose(getPlayerAvatarPose(), next => setWorldSpawn(next, { notify: true }))
+    setMenuMessage(null)
+    if (!res.ok) showNotice(res.notice, res.tone)
+  }
+
+  const handleGoToArrival = () => {
+    if (!worldSpawn || worldSpawnPending) return
+    playClick()
+    setIsOpen(false)
+    requestPlayerAvatarTeleport(spawnPose(worldSpawn))
+  }
+
+  const handleResetArrival = () => {
+    if (!canEditSettings || !worldSpawn || worldSpawnPending) return
+    playClick()
+    setMenuMessage(null)
+    if (!setWorldSpawn(null, { notify: true })) {
+      showNotice('Could not set arrival spot here. Try again.', 'warn')
+    }
+  }
+
   const handlePvpToggle = async (enabled: boolean) => {
     if (!worldId || !canEditSettings) return
     setBusyLabel(enabled ? 'Enabling PvP' : 'Disabling PvP')
@@ -741,7 +879,11 @@ export function WorldMenu({
     if (!nextWorldId || nextWorldId === worldId) return
     playClick()
     if (isViewMode && nextWorldId === activeWorldId) useOasisStore.getState().exitViewMode()
-    else travelToWorld(nextWorldId, worldRegistry.find(world => world.id === nextWorldId)?.name)
+    else {
+      const nextName = worldRegistry.find(world => world.id === nextWorldId)?.name
+        ?? firstWorldDoorWorlds.find(world => world.id === nextWorldId)?.name
+      travelToWorld(nextWorldId, nextName)
+    }
     setIsOpen(false)
   }
 
@@ -809,6 +951,7 @@ export function WorldMenu({
           setIsOpen(open => !open)
         }}
         aria-label="World menu"
+        data-rail-button="world"
         data-oasis-tooltip="World"
         className="oasis-tooltip"
         label="World"
@@ -861,18 +1004,6 @@ export function WorldMenu({
                       Edit
                     </KitChip>
                   )}
-                  {!collabSite && !multiplayer && <div className={rp1Locked ? 'opacity-55' : undefined} title={rp1Locked ? undefined : settings.rp1Mode ? 'Play mode: switch to build' : 'Build mode: switch to play'}>
-                    <KitToggle
-                      checked={settings.rp1Mode}
-                      onChange={next => updateSetting('rp1Mode', next)}
-                      disabled={rp1Locked}
-                      name="Play mode"
-                      label="Play mode"
-                      hint={settings.rp1Mode ? 'playing' : 'building'}
-                      accent="#6ee7b7"
-                      data-world-mode-toggle={settings.rp1Mode ? 'play' : 'build'}
-                    />
-                  </div>}
                 </div>
               </div>
               {multiplayer && (
@@ -1101,6 +1232,16 @@ export function WorldMenu({
                   {busyLabel && <span className="kit-hint !mt-0">{busyLabel}…</span>}
                 </div>
                 {menuMessage && <div className="kit-hint mt-1">{menuMessage}</div>}
+                {!multiplayer && canEditSettings && (
+                  <WorldArrivalCard
+                    worldSpawn={worldSpawn}
+                    saving={worldSpawnPending}
+                    disabled={Boolean(busyLabel)}
+                    onSetHere={handleSetArrivalHere}
+                    onGoThere={handleGoToArrival}
+                    onReset={handleResetArrival}
+                  />
+                )}
                 {!multiplayer && snapshotsOpen && (
                   <div className="mt-2 space-y-1">
                     <div className="flex justify-end"><KitChip onClick={handleCreateSnapshot} disabled={Boolean(busyLabel)}>Save a snapshot now</KitChip></div>
@@ -1163,7 +1304,9 @@ export function WorldMenu({
               return false
             }
             const publicWorlds = newestWorldsFirst(worldRegistry.filter(w => filterVis(w)))
-            const orderedPublicWorlds = orderPublicWorldsWithHomeFirst(publicWorlds, demoCopies)
+            const orderedPublicWorlds = publicFilter === 'public' && multiplayer && !collabSite
+              ? mergeDoorWorlds(orderPublicWorldsWithHomeFirst(publicWorlds, demoCopies), firstWorldDoorWorlds, worldId)
+              : orderPublicWorldsWithHomeFirst(publicWorlds, demoCopies)
             const PILL = WORLD_PILLS
             return (
               <div className="mb-3 rounded-md border border-white/10 bg-white/5 p-2">
@@ -1176,8 +1319,11 @@ export function WorldMenu({
                 ) : (
                   <WorldGrid worlds={orderedPublicWorlds} current={worldId} viewer={viewerUserId} hosted={hostedOasis}
                     look={menuStyle} onVisit={handleSwitchWorld}
-                    details={world => (world.id === WELCOME_HUB_WORLD_ID ? 'Public' : formatVisibility(world.visibility))
-                      + (world.ownerName ? ' · ' + world.ownerName : '')} />
+                    details={world => {
+                      if (multiplayer && !collabSite && isDemoDoorTargetId(world.id, demoCopies)) return ''
+                      return (world.id === WELCOME_HUB_WORLD_ID ? 'Public' : formatVisibility(world.visibility))
+                        + (world.ownerName ? ' · ' + world.ownerName : '')
+                    }} />
                 )}
               </div>
             )
@@ -1244,6 +1390,14 @@ export function WorldMenu({
                 data-world-pvp={pvpEnabled ? '1' : '0'}
               />
             </div>
+            <WorldArrivalCard
+              worldSpawn={worldSpawn}
+              saving={worldSpawnPending}
+              disabled={!canEditSettings || Boolean(busyLabel)}
+              onSetHere={handleSetArrivalHere}
+              onGoThere={handleGoToArrival}
+              onReset={handleResetArrival}
+            />
           </div>
           )}
 

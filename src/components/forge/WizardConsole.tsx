@@ -943,15 +943,190 @@ function MediaTab({ cols, onRequestDelete }: { cols: number; onRequestDelete: (t
 
 // Note: settings has been moved to the global Config menu
 // (src/components/forge/config/ConfigMenu.tsx). Do not re-add 'settings' here.
-/** The console's inner controls in the kit's Forged look: fields, the hand-made buttons and their "on" colours (one scoped
- *  rule set, so each tab keeps its markup; the shell and the main actions are kit parts already). */
+/** The console's inner controls across all 4 kit looks (Forged, Terminal, Parchment, Glass): fields, hand-made buttons,
+ *  labels and visible keyboard focus (one scoped rule set, so each tab keeps its markup and layout). */
 const WIZARD_INNER_CSS = `
 [data-menu-portal="wizard-console"][data-kit-style="forged"] input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]):not(.kit-field input), [data-menu-portal="wizard-console"][data-kit-style="forged"] select:not(.kit-field select), [data-menu-portal="wizard-console"][data-kit-style="forged"] textarea:not(.kit-field textarea) { background: #0e0d10 !important; border: 1px solid #6b4a1e !important; border-radius: 3px !important; color: #efe6d2 !important; outline: 0; }
-[data-menu-portal="wizard-console"][data-kit-style="forged"] input:focus:not([type="range"]):not(.kit-field input), [data-menu-portal="wizard-console"][data-kit-style="forged"] select:focus:not(.kit-field select), [data-menu-portal="wizard-console"][data-kit-style="forged"] textarea:focus:not(.kit-field textarea) { border-color: #ecc978 !important; }
+[data-menu-portal="wizard-console"][data-kit-style="forged"] input:focus:not([type="range"]):not(.kit-field input), [data-menu-portal="wizard-console"][data-kit-style="forged"] select:focus:not(.kit-field select), [data-menu-portal="wizard-console"][data-kit-style="forged"] textarea:focus:not(.kit-field textarea) { border-color: #ecc978 !important; box-shadow: 0 0 0 2px rgba(236, 201, 120, 0.34) !important; }
 [data-menu-portal="wizard-console"][data-kit-style="forged"] input[type="range"]:not(.kit-slider input) { accent-color: #ecc978; }
 [data-menu-portal="wizard-console"][data-kit-style="forged"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]) { border: 1px solid #6b4a1e; border-radius: 3px; background: linear-gradient(180deg, #2b2a2e 0%, #17161a 55%, #0e0d10 100%); color: #e9cf8f; }
 [data-menu-portal="wizard-console"][data-kit-style="forged"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]):hover { border-color: #b98a3a; color: #fff3cf; filter: brightness(1.15); }
 [data-menu-portal="wizard-console"][data-kit-style="forged"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"])[aria-pressed="true"] { border-color: #ecc978; background: linear-gradient(180deg, #4a3a1c 0%, #2a1f0e 60%, #1a1309 100%); color: #fff3cf; box-shadow: inset 0 1px 0 rgba(255,236,190,0.3), 0 0 10px rgba(236,201,120,0.35); }
+[data-menu-portal="wizard-console"][data-kit-style="forged"] button:focus-visible { outline: 2px solid #f0d78a; outline-offset: 2px; }
+
+/* ── Terminal ─────────────────────────────────────────────────────────────────────────────── */
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]):not(.kit-field input), select:not(.kit-field select), textarea:not(.kit-field textarea)) {
+  background: #030805 !important;
+  border: 1px solid #22c55e !important;
+  border-radius: 0 !important;
+  color: #dcfce7 !important;
+  font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace !important;
+  outline: 0;
+}
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]), select, textarea)::placeholder { color: rgba(134, 239, 172, 0.56) !important; }
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]), select, textarea):is(:focus, :focus-visible) {
+  border-color: #fbbf24 !important;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.36) !important;
+  outline: none;
+}
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] input[type="range"]:not(.kit-slider input) { accent-color: #4ade80; }
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] button:focus-visible { outline-color: #fbbf24; }
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]) {
+  border: 1px solid rgba(34, 197, 94, 0.65);
+  border-radius: 0;
+  background: #07140c;
+  color: #b8f8c8;
+  font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace;
+}
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]):hover {
+  border-color: #86efac;
+  background: #0e2617;
+  color: #dcfce7;
+}
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"])[aria-pressed="true"] {
+  border-color: #86efac;
+  background: #22c55e;
+  color: #041108;
+}
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] :is([class*="bg-black/"], [class*="bg-gray-900"], [class*="bg-slate-900"]) {
+  background: rgba(5, 11, 7, 0.85) !important;
+  border-color: rgba(34, 197, 94, 0.36) !important;
+}
+
+/* ── Parchment ────────────────────────────────────────────────────────────────────────────── */
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]):not(.kit-field input), select:not(.kit-field select), textarea:not(.kit-field textarea)) {
+  background: #fbf4e3 !important;
+  border: 1px solid rgba(110, 74, 34, 0.56) !important;
+  border-radius: 5px !important;
+  color: #241608 !important;
+  caret-color: #241608 !important;
+  outline: 0;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]), select, textarea)::placeholder { color: #6e5232 !important; }
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]), select, textarea):is(:focus, :focus-visible) {
+  border-color: #9a3412 !important;
+  box-shadow: 0 0 0 2px rgba(154, 52, 18, 0.34) !important;
+  outline: none;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] input[type="range"]:not(.kit-slider input) { accent-color: #9a3412; }
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] button:focus-visible { outline-color: #9a3412; }
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([class*="bg-black/"], [class*="bg-gray-900"], [class*="bg-gray-800"], [class*="bg-slate-900"], [class*="bg-slate-800"], [class*="bg-white/"]) {
+  background: rgba(110, 74, 34, 0.09) !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([style*="rgba(20, 20, 20"], [style*="rgba(15, 15, 15"]) {
+  background: rgba(246, 238, 218, 0.92) !important;
+  border-color: rgba(110, 74, 34, 0.42) !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([style*="rgb(34, 197, 94)"], [style*="#22C55E"]) {
+  color: #065f46 !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([class*="border-gray-"], [class*="border-slate-"], [class*="border-white/"]) {
+  border-color: rgba(110, 74, 34, 0.34) !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([class*="text-white"], [class*="text-gray-100"], [class*="text-gray-200"], [class*="text-gray-300"], [class*="text-slate-100"], [class*="text-slate-200"], [class*="text-slate-300"]):not(.kit-btn):not([class*="bg-gradient-"]) {
+  color: #241608 !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([class*="text-gray-400"], [class*="text-gray-500"], [class*="text-slate-400"], [class*="text-slate-500"], [class*="text-white/4"], [class*="text-white/5"], [class*="text-white/6"], [class*="text-white/7"]) {
+  color: #4a3216 !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([class*="text-amber-"], [class*="text-yellow-"], [class*="text-orange-"]) {
+  color: #7c2d12 !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([class*="text-blue-"], [class*="text-sky-"], [class*="text-cyan-"]) {
+  color: #1e3a8a !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([class*="text-emerald-"], [class*="text-green-"]) {
+  color: #065f46 !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([class*="text-purple-"], [class*="text-violet-"], [class*="text-fuchsia-"], [class*="text-pink-"]) {
+  color: #581c87 !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is([class*="text-red-"], [class*="text-rose-"]) {
+  color: #9f1239 !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]) {
+  border: 1px solid rgba(110, 74, 34, 0.56) !important;
+  border-radius: 5px;
+  background: #f2e5c6 !important;
+  color: #241608 !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]):hover {
+  border-color: #9a3412 !important;
+  background: #faf1db !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"])[aria-pressed="true"] {
+  border-color: #7c2d12 !important;
+  background: rgba(154, 52, 18, 0.18) !important;
+  color: #451a03 !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] :is(button, label)[class*="border-amber-"], [data-menu-portal="wizard-console"][data-kit-style="parchment"] :is(button, label)[class*="border-blue-"] {
+  border-color: rgba(110, 74, 34, 0.55) !important;
+  background: rgba(242, 229, 198, 0.85) !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] .grid-cols-3 .kit-btn {
+  padding-left: 2px !important;
+  padding-right: 2px !important;
+  font-size: 8.5px !important;
+  letter-spacing: 0 !important;
+  line-height: 1.15 !important;
+  white-space: normal !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="parchment"] .kit-tile-label {
+  font-size: 10.5px !important;
+  letter-spacing: 0.02em !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="terminal"] .grid-cols-3 .kit-btn {
+  padding-left: 4px !important;
+  padding-right: 4px !important;
+  font-size: 10px !important;
+  letter-spacing: 0.01em !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="glass"] .grid-cols-3 .kit-btn {
+  padding-left: 4px !important;
+  padding-right: 4px !important;
+  font-size: 10px !important;
+  letter-spacing: 0.01em !important;
+}
+
+/* ── Glass ────────────────────────────────────────────────────────────────────────────────── */
+[data-menu-portal="wizard-console"][data-kit-style="glass"] {
+  background: rgba(12, 20, 32, 0.88) !important;
+  backdrop-filter: blur(14px) !important;
+  -webkit-backdrop-filter: blur(14px) !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="glass"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]):not(.kit-field input), select:not(.kit-field select), textarea:not(.kit-field textarea)) {
+  background: rgba(8, 15, 26, 0.82) !important;
+  border: 1px solid rgba(165, 220, 255, 0.38) !important;
+  border-radius: 6px !important;
+  color: #eef7ff !important;
+  outline: 0;
+}
+[data-menu-portal="wizard-console"][data-kit-style="glass"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]), select, textarea)::placeholder { color: rgba(200, 228, 250, 0.55) !important; }
+[data-menu-portal="wizard-console"][data-kit-style="glass"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]), select, textarea):is(:focus, :focus-visible) {
+  border-color: rgba(143, 211, 255, 0.92) !important;
+  box-shadow: 0 0 0 2px rgba(143, 211, 255, 0.36) !important;
+  outline: none;
+}
+[data-menu-portal="wizard-console"][data-kit-style="glass"] input[type="range"]:not(.kit-slider input) { accent-color: #8fd3ff; }
+[data-menu-portal="wizard-console"][data-kit-style="glass"] button:focus-visible { outline-color: #8fd3ff; }
+[data-menu-portal="wizard-console"][data-kit-style="glass"] :is([class*="text-gray-400"], [class*="text-gray-500"], [class*="text-slate-400"]) {
+  color: rgba(218, 236, 252, 0.86) !important;
+}
+[data-menu-portal="wizard-console"][data-kit-style="glass"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]) {
+  border: 1px solid rgba(165, 220, 255, 0.34);
+  border-radius: 6px;
+  background: rgba(18, 30, 46, 0.76);
+  color: #eef7ff;
+}
+[data-menu-portal="wizard-console"][data-kit-style="glass"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]):hover {
+  border-color: rgba(165, 220, 255, 0.65);
+  background: rgba(28, 46, 70, 0.86);
+}
+[data-menu-portal="wizard-console"][data-kit-style="glass"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"])[aria-pressed="true"] {
+  border-color: rgba(143, 211, 255, 0.85);
+  background: rgba(56, 132, 196, 0.34);
+  color: #f5fbff;
+}
 `
 
 export type WizardMode = 'conjure' | 'craft' | 'world' | 'assets' | 'placed' | 'agents' | 'media' | 'music' | 'video'

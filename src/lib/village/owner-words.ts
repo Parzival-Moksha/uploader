@@ -9,7 +9,7 @@
 // Anything missing or unreadable means "no words", and Done says what it always said.
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
-import path from 'node:path'
+import { writeFileCrashSafe } from '../atomic-write'
 import type { RunNotes } from './own-mission'
 import { OWNER, headerValue, parseThread, withoutThread } from '../../../packages/oasis-agent-engine/src/mission-thread.js'
 
@@ -44,10 +44,7 @@ function change(store: string, edit: (notes: Notes) => void): Promise<void> {
     const notes = await readNotes(store)
     edit(notes)
     for (const [key, entry] of Object.entries(notes)) if (!fresh(entry)) delete notes[key]
-    await fs.mkdir(path.dirname(store), { recursive: true })
-    const temp = `${store}.${process.pid}.tmp`
-    await fs.writeFile(temp, `${JSON.stringify(notes, null, 1)}\n`, 'utf8')
-    await fs.rename(temp, store)
+    await writeFileCrashSafe(store, `${JSON.stringify(notes, null, 1)}\n`)
   })
   chain.__oasisOwnerWords = next.catch(() => {})
   return next

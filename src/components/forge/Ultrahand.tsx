@@ -14,13 +14,32 @@ import { ndcFromEvent } from '../../lib/cursor-aim'
 import { objectRecord } from '../../lib/forge/object-record'
 import { precompileObject } from '../../lib/forge/scene-warmup'
 import { countGrab, createUltrahand, HINT_GRABS } from '../../lib/forge/ultrahand'
-import { setBeamHolding, setUltrahandToggle } from '../../lib/forge/ultrahand-bridge'
+import {
+  clearPeerGrabs,
+  getLocalGrabHolder,
+  getPeerGrabs,
+  LOCAL_GRAB_HOLDER,
+  setBeamCanGrab,
+  setBeamHolding,
+  setLocalGrabRevoker,
+  setUltrahandCancel,
+  setUltrahandControls,
+  setUltrahandToggle,
+  subscribePeerGrabs,
+  type PeerGrabFinal,
+  type UltrahandControl,
+} from '../../lib/forge/ultrahand-bridge'
+import { PLACE_AGAIN } from '../../lib/forge/object-grab'
 import { beamMaterial, beamShapeOnce, hint, medals, sheet } from '../../lib/forge/ultrahand-look'
 import { useInputManager } from '../../lib/input-manager'
+import { setLiveObjectTransform } from '../../lib/live-object-transforms'
+import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 import { getPlayerAvatarPose, LOCAL_PLAYER_OBJECT_NAME } from '../../lib/player-avatar-runtime'
 import { scheduleIdleWork } from '../../lib/schedule-idle-work'
+import { staticMatrixKeeper } from '../../lib/static-matrix'
 import { useMenuLook, type MenuStyleId } from '../../lib/ui-kit/menu-look'
 import { mediaWorldNow } from '../../lib/vr/vr-media-controls'
+import { worldMutationBus } from '../../lib/world-mutation-bus'
 import { isTypingTarget } from '../village/village-actions'
 import { castOrigin } from './bolts/aim'
 import { busyNow } from './CarryObject'
@@ -51,27 +70,53 @@ export function Ultrahand() {
   const camera = useThree(s => s.camera)
   const gl = useThree(s => s.gl)
   const { style } = useMenuLook()
-  const [held, setHeld] = useState<{ hints: boolean } | null>(null)
+  const [held, setHeld] = useState<{ hints: boolean; mobile: boolean; id: string; turns: boolean } | null>(null)
   const hand = useMemo(() => createUltrahand(), [])
   const cursor = useRef(new THREE.Vector2())
   const caster = useMemo(() => new THREE.Raycaster(), [])
-  const endRef = useRef<(keep: boolean, leaving?: boolean) => void>(() => {})
+  const endRef = useRef<(keep: boolean, leaving?: boolean, skipBroadcast?: boolean) => void>(() => {})
+  const activeWorldId = useOasisStore(s => s.activeWorldId)
+  const viewingWorldId = useOasisStore(s => s.viewingWorldId)
 
-  /** Where he aims: the cursor, also while the right button turns the view; the crosshair in mouse-look. */
+  /** Where he aims: screen centre on a phone or in mouse-look; the cursor on desktop. */
   const aimRay = useMemo(() => () => {
     camera.updateMatrixWorld()
-    const crosshair = document.pointerLockElement && !useInputManager.getState().freeMouse
+    const crosshair = isProbablyMobileDevice() || (Boolean(document.pointerLockElement) && !useInputManager.getState().freeMouse)
     caster.setFromCamera(crosshair ? new THREE.Vector2(0, 0) : cursor.current, camera)
     return caster.ray
   }, [camera, caster])
 
   useEffect(() => {
+    clearPeerGrabs()
+  }, [activeWorldId, viewingWorldId])
+
+  useEffect(() => {
     let selected: { id: string; world: string } | null = null
 
-    const end = (keep: boolean, leaving = false) => {
+    const holderId = () => getLocalGrabHolder() ?? LOCAL_GRAB_HOLDER
+
+    const broadcastGrabRelease = (id: string, final?: PeerGrabFinal | null) => {
+      worldMutationBus.broadcast({
+        kind: 'object_grab',
+        payload: {
+          id,
+          holder: holderId(),
+          active: false,
+          ...(final?.position ? { position: final.position } : {}),
+          ...(final?.rotation ? { rotation: final.rotation } : {}),
+          ...(final?.scale !== undefined ? { scale: final.scale } : {}),
+        },
+      })
+    }
+
+    const end = (keep: boolean, leaving = false, skipBroadcast = false) => {
       const s = useOasisStore.getState()
+      const prevId = hand.held?.id ?? null
+      const finalLive = keep ? hand.liveTransform() : null
       // The hold can be lost before (the thing was deleted or moved by somebody else): the keys and the beam go anyway.
       const saved = hand.held ? hand.release(keep && editableWorld(s) === hand.held.world) : false
+      if (prevId && !skipBroadcast) broadcastGrabRelease(prevId, saved ? finalLive : null)
+      hand.keys.left = hand.keys.right = hand.keys.pull = hand.keys.push = hand.keys.floor = false
       claimKeys([])
       setHeld(null)
       // Its handles come back if they were on it.
@@ -89,18 +134,47 @@ export function Ultrahand() {
       if (!s.canWriteCurrentWorld()) { showNotice('This world is read only: nothing in it can be moved.', 'warn', { hint: true }); return }
       const world = editableWorld(s)
       if (!world) return
+      const mobile = isProbablyMobileDevice()
       const pose = getPlayerAvatarPose()
       const taken = hand.take(scene, { ray: aimRay(), player: pose?.position ?? null, body: scene.getObjectByName(LOCAL_PLAYER_OBJECT_NAME) ?? null }, world)
       if (taken !== 'held') {
-        showNotice(taken === 'refused' ? 'That one cannot be moved.' : `Point at a thing and press ${keyShort(controlCode('carry'))} to grab it.`, 'info', { hint: true })
+        showNotice(
+          taken === 'refused'
+            ? 'Someone else is holding that, or it cannot be moved.'
+            : mobile
+              ? 'Look at something you can move and tap Grab.'
+              : `Point at a thing and press ${keyShort(controlCode('carry'))} to grab it.`,
+          'info',
+          { hint: true },
+        )
         return
+      }
+      const live = hand.liveTransform()
+      if (live) {
+        worldMutationBus.broadcast({
+          kind: 'object_grab',
+          payload: { id: live.id, holder: holderId(), active: true, position: live.position, rotation: live.rotation, scale: live.scale },
+        })
       }
       claimKeys(['KeyQ', 'KeyE', ...controlCodes('carry')])
       // The handles would stand in the way of the beam.
       if (s.selectedObjectId === hand.held!.id) { selected = { id: s.selectedObjectId, world }; s.selectObject(null) }
-      setHeld({ hints: countGrab(browserStorage()) })
+      setBeamCanGrab(false)
+      setHeld({ hints: !mobile && countGrab(browserStorage()), mobile, id: hand.held!.id, turns: hand.turns })
     }
     setUltrahandToggle(toggle)
+    setUltrahandCancel(() => { if (hand.held) end(false) })
+    setLocalGrabRevoker((id: string) => { if (hand.held?.id === id) end(false, false, true) })
+    setUltrahandControls(
+      (control: UltrahandControl, active: boolean) => {
+        if (!hand.held) return
+        hand.keys[control] = active
+        if (active && (control === 'pull' || control === 'push')) {
+          hand.scroll(control === 'push' ? -80 : 80, false)
+        }
+      },
+      () => { hand.keys.left = hand.keys.right = hand.keys.pull = hand.keys.push = hand.keys.floor = false },
+    )
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!hand.held || isTypingTarget(event.target)) return
@@ -121,7 +195,7 @@ export function Ultrahand() {
       if (event.code === 'KeyE') hand.keys.right = false
       if (event.key === 'Shift') hand.keys.floor = false
     }
-    const onBlur = () => { hand.keys.left = hand.keys.right = hand.keys.floor = false }
+    const onBlur = () => { hand.keys.left = hand.keys.right = hand.keys.pull = hand.keys.push = hand.keys.floor = false }
     const onWheel = (event: WheelEvent) => {
       if (!hand.held || (event.target as HTMLElement | null)?.closest?.('[data-ui-panel]')) return
       event.preventDefault()
@@ -131,7 +205,7 @@ export function Ultrahand() {
       hand.scroll((event.deltaY || event.deltaX) * unit, event.ctrlKey || event.metaKey)
     }
     const onMove = (event: PointerEvent) => {
-      if (document.pointerLockElement || event.target !== gl.domElement) return
+      if (document.pointerLockElement || event.target !== gl.domElement || isProbablyMobileDevice()) return
       const at = ndcFromEvent(event, gl.domElement.getBoundingClientRect())
       cursor.current.set(at.x, at.y)
     }
@@ -143,6 +217,11 @@ export function Ultrahand() {
     return () => {
       end(true)
       setUltrahandToggle(null)
+      setUltrahandCancel(null)
+      setLocalGrabRevoker(null)
+      setUltrahandControls(null, null)
+      setBeamCanGrab(false)
+      clearPeerGrabs()
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keyup', onKeyUp, true)
       window.removeEventListener('blur', onBlur)
@@ -153,11 +232,162 @@ export function Ultrahand() {
 
   useEffect(() => prepareLooks(style), [style])
   useEffect(() => {
-    setBeamHolding(held !== null)
+    setBeamHolding(held !== null, held?.id ?? null, held?.turns ?? false)
     return () => setBeamHolding(false)
   }, [held])
 
-  return held ? <Held hand={hand} style={style} hints={held.hints} aimRay={aimRay} endRef={endRef} /> : null
+  return (
+    <>
+      <UltrahandWatcher scene={scene} hand={hand} aimRay={aimRay} />
+      {held ? <Held hand={hand} style={style} hints={held.hints} mobile={held.mobile} aimRay={aimRay} endRef={endRef} /> : null}
+    </>
+  )
+}
+
+/** Watches mobile grabbable target availability (for the context Grab button) and smoothly applies live peer grabs. */
+function UltrahandWatcher({ scene, hand, aimRay }: { scene: THREE.Scene; hand: Hand; aimRay: () => THREE.Ray }) {
+  const probeAt = useRef(0)
+  const peerNodes = useRef(new Map<string, {
+    node: THREE.Object3D
+    releaseStatic: () => void
+    startPos: THREE.Vector3
+    startRot: THREE.Euler
+    startScale: THREE.Vector3
+  }>())
+
+  const releasePeerNode = (id: string, final?: PeerGrabFinal) => {
+    const held = peerNodes.current.get(id)
+    if (!held) return
+    peerNodes.current.delete(id)
+    const { node, releaseStatic, startPos, startRot, startScale } = held
+    releaseStatic()
+    const s = useOasisStore.getState()
+    const record = objectRecord(s, id)
+    if (!record) return
+    const isLight = s.worldLights.some(l => l.id === id)
+    const own = (record && typeof record === 'object' ? record : {}) as {
+      position?: [number, number, number]
+      rotation?: [number, number, number]
+      scale?: [number, number, number] | number
+    }
+    const current = isLight ? undefined : s.transforms[id]
+    const position = final?.position ?? current?.position ?? own.position
+    const rotation = final?.rotation ?? current?.rotation ?? own.rotation
+    const scale = final?.scale ?? current?.scale ?? own.scale
+    if (position) node.position.set(...position)
+    else node.position.copy(startPos)
+    if (rotation) node.rotation.set(...rotation)
+    else node.rotation.copy(startRot)
+    if (typeof scale === 'number' && Number.isFinite(scale) && scale > 0) node.scale.setScalar(scale)
+    else if (Array.isArray(scale) && scale.length === 3) node.scale.set(...scale)
+    else node.scale.copy(startScale)
+    node.updateMatrixWorld(true)
+    setLiveObjectTransform(id, {
+      position: [node.position.x, node.position.y, node.position.z],
+      rotation: [node.rotation.x, node.rotation.y, node.rotation.z],
+      scale: [node.scale.x, node.scale.y, node.scale.z],
+    })
+    node.dispatchEvent({ type: PLACE_AGAIN } as never)
+  }
+
+  useEffect(() => {
+    const unsub = subscribePeerGrabs((releasedIds, finals) => {
+      for (const id of releasedIds) releasePeerNode(id, finals.get(id))
+    })
+    return () => {
+      unsub()
+      for (const id of [...peerNodes.current.keys()]) releasePeerNode(id)
+    }
+  }, [])
+
+  const findSceneNode = (id: string): THREE.Object3D | null => {
+    let found: THREE.Object3D | null = null
+    scene.traverseVisible(node => {
+      if (!found && node.userData.oasisObjectId === id) found = node
+    })
+    return found
+  }
+
+  useFrame((_state, delta) => {
+    const now = performance.now()
+    // 1. Mobile context Grab button: poll at ~6 Hz only on mobile when not holding and in a writable world.
+    if (now - probeAt.current >= 160) {
+      probeAt.current = now
+      if (!isProbablyMobileDevice() || hand.held) {
+        setBeamCanGrab(false)
+      } else {
+        const s = useOasisStore.getState()
+        const canEdit = !busyNow() && editableWorld(s) !== null
+        if (!canEdit) {
+          setBeamCanGrab(false)
+        } else {
+          const pose = getPlayerAvatarPose()
+          const targetId = hand.canTake(scene, {
+            ray: aimRay(),
+            player: pose?.position ?? null,
+            body: scene.getObjectByName(LOCAL_PLAYER_OBJECT_NAME) ?? null,
+          })
+          setBeamCanGrab(targetId !== null)
+        }
+      }
+    }
+
+    // 2. Smoothly follow any objects currently held by remote visitors in this room.
+    const activePeers = getPeerGrabs()
+    if (activePeers.length === 0) {
+      if (peerNodes.current.size > 0) {
+        for (const id of [...peerNodes.current.keys()]) releasePeerNode(id)
+      }
+      return
+    }
+    const activeIds = new Set(activePeers.map(p => p.id))
+    for (const id of [...peerNodes.current.keys()]) {
+      if (!activeIds.has(id)) releasePeerNode(id)
+    }
+    const dt = Math.min(delta, 0.1)
+    const alpha = 1 - Math.exp(-18 * dt)
+    for (const peer of activePeers) {
+      if (hand.held?.id === peer.id) continue
+      let tracked = peerNodes.current.get(peer.id)
+      if (!tracked || !tracked.node.parent) {
+        if (tracked) releasePeerNode(peer.id)
+        const node = findSceneNode(peer.id)
+        if (!node) continue
+        tracked = {
+          node,
+          releaseStatic: staticMatrixKeeper.hold(node),
+          startPos: node.position.clone(),
+          startRot: node.rotation.clone(),
+          startScale: node.scale.clone(),
+        }
+        peerNodes.current.set(peer.id, tracked)
+      }
+      const { node } = tracked
+      if (peer.position) {
+        node.position.set(
+          THREE.MathUtils.lerp(node.position.x, peer.position[0], alpha),
+          THREE.MathUtils.lerp(node.position.y, peer.position[1], alpha),
+          THREE.MathUtils.lerp(node.position.z, peer.position[2], alpha),
+        )
+      }
+      if (peer.rotation) {
+        node.rotation.set(peer.rotation[0], peer.rotation[1], peer.rotation[2])
+      }
+      if (typeof peer.scale === 'number' && Number.isFinite(peer.scale) && peer.scale > 0) {
+        node.scale.setScalar(peer.scale)
+      } else if (Array.isArray(peer.scale) && peer.scale.length === 3) {
+        node.scale.set(peer.scale[0], peer.scale[1], peer.scale[2])
+      }
+      node.updateMatrixWorld(true)
+      setLiveObjectTransform(peer.id, {
+        position: [node.position.x, node.position.y, node.position.z],
+        rotation: [node.rotation.x, node.rotation.y, node.rotation.z],
+        scale: [node.scale.x, node.scale.y, node.scale.z],
+      })
+    }
+  })
+
+  return null
 }
 
 /** Shapes, pictures and shaders of the style, made in quiet moments, so the first grab does not hold the picture up. */
@@ -191,7 +421,7 @@ function railEdge(canvas: HTMLCanvasElement): number {
   return edge < 0 ? Math.max(-1, edge) : -1
 }
 
-function Held({ hand, style, hints, aimRay, endRef }: { hand: Hand; style: MenuStyleId; hints: boolean; aimRay: () => THREE.Ray; endRef: { current: (keep: boolean, leaving?: boolean) => void } }) {
+function Held({ hand, style, hints, mobile, aimRay, endRef }: { hand: Hand; style: MenuStyleId; hints: boolean; mobile: boolean; aimRay: () => THREE.Ray; endRef: { current: (keep: boolean, leaving?: boolean, skipBroadcast?: boolean) => void } }) {
   const board = useRef<THREE.Group>(null)
   const left = useRef<THREE.Group>(null)
   const right = useRef<THREE.Group>(null)
@@ -201,6 +431,7 @@ function Held({ hand, style, hints, aimRay, endRef }: { hand: Hand; style: MenuS
   const edge = useMemo(() => railEdge(canvas), [canvas, size]) // eslint-disable-line react-hooks/exhaustive-deps
   const age = useRef(0)
   const lit = useRef([0, 0])
+  const lastSync = useRef({ at: 0, sig: '' })
   const { Q, E } = medals(style)
   const beam = beamMaterial(style)
   const plates = useMemo(() => hints ? hintTexts().map(text => hint(style, text)) : [], [hints, style])
@@ -214,9 +445,24 @@ function Held({ hand, style, hints, aimRay, endRef }: { hand: Hand; style: MenuS
     if (busy) { endRef.current(true, busy === 'busy'); return }
     if (!hand.held || editableWorld(s) !== hand.held.world) { endRef.current(false); return }
     const ray = aimRay()
-    if (!hand.step(ray, delta)) { endRef.current(false); return }
+    if (!hand.step(ray, delta)) { endRef.current(false, false, true); return }
     const dt = Math.min(delta, 0.1)
     age.current += dt
+
+    // Broadcast live transform to peers (throttled ~12 Hz on motion, 600 ms keepalive while still).
+    const live = hand.liveTransform()
+    if (live) {
+      const now = performance.now()
+      const sig = `${live.position.map(n => n.toFixed(3)).join(',')}|${live.rotation.map(n => n.toFixed(3)).join(',')}|${Array.isArray(live.scale) ? live.scale.map(n => n.toFixed(3)).join(',') : live.scale.toFixed(3)}`
+      const elapsed = now - lastSync.current.at
+      if ((sig !== lastSync.current.sig && elapsed >= 80) || elapsed >= 600) {
+        lastSync.current = { at: now, sig }
+        worldMutationBus.broadcast({
+          kind: 'object_grab',
+          payload: { id: live.id, holder: getLocalGrabHolder() ?? LOCAL_GRAB_HOLDER, active: true, position: live.position, rotation: live.rotation, scale: live.scale },
+        })
+      }
+    }
 
     // The beam: from his hand, leaving the way he looks, bending to the thing as it trails behind.
     const u = beam.uniforms
@@ -263,7 +509,7 @@ function Held({ hand, style, hints, aimRay, endRef }: { hand: Hand; style: MenuS
       const glow = lit.current[i] = THREE.MathUtils.damp(lit.current[i], pressed ? 1 : 0, 14, dt)
       const pop = 1 - Math.pow(1 - Math.min(1, age.current / 0.22), 3)
       at.scale.setScalar(medal * tall * HANG * pop * (1 + 0.14 * glow))
-      at.visible = hand.turns
+      at.visible = !mobile && hand.turns
       sign.metal.color.setScalar(0.62 + 0.3 * glow)
       sign.arrowMetal.color.setScalar(0.62 + 0.75 * glow)
       const arrow = at.children[at.children.length - 1].children[0]

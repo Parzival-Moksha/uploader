@@ -69,3 +69,96 @@ export function spawnWorldIdFor(s: {
   }
   return s.worldReady ? s.activeWorldId : null
 }
+
+/** Build a clean saved WorldSpawn from the player's current avatar pose (rounded to centimetres). */
+export function spawnFromAvatarPose(
+  pose: { position: readonly [number, number, number]; yaw: number } | null | undefined,
+): WorldSpawn | null {
+  if (!pose) return null
+  const r2 = (n: number) => {
+    const v = Math.round(n * 100) / 100
+    return Object.is(v, -0) ? 0 : v
+  }
+  const rawYaw = typeof pose.yaw === 'number' && Number.isFinite(pose.yaw)
+    ? Math.round(Math.atan2(Math.sin(pose.yaw), Math.cos(pose.yaw)) * 1000) / 1000
+    : 0
+  const yaw = Object.is(rawYaw, -0) ? 0 : rawYaw
+  return readWorldSpawn({
+    position: [r2(pose.position[0]), r2(pose.position[1]), r2(pose.position[2])],
+    yaw,
+  })
+}
+
+/** Value equality for two optional WorldSpawn entries (used by undo/redo to avoid clobbering unrelated changes). */
+export function sameWorldSpawn(a: WorldSpawn | null | undefined, b: WorldSpawn | null | undefined): boolean {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  const yawDiff = Math.abs(Math.atan2(Math.sin(a.yaw - b.yaw), Math.cos(a.yaw - b.yaw)))
+  return (
+    Math.abs(a.position[0] - b.position[0]) < 1e-4
+    && Math.abs(a.position[1] - b.position[1]) < 1e-4
+    && Math.abs(a.position[2] - b.position[2]) < 1e-4
+    && yawDiff < 1e-3
+  )
+}
+
+/** Short human label of a world's arrival spot for WorldMenu (plain words, no raw coordinates). */
+export function formatWorldSpawn(spawn: WorldSpawn | null | undefined): string {
+  return spawn ? 'Your own spot' : 'Default'
+}
+
+/** Whether the player is actually standing on solid ground/floor and may save this spot as the world's arrival.
+ *  Rejects flying/noclip/orbit (`avatarFrame === 'terrain'`), jumping, falling, rolling, sky-leap, or hanging over a hole. */
+export function canStandForArrival(s: {
+  avatarFrame: 'walk' | 'hold' | 'terrain'
+  bodyY: number
+  bodyVy: number
+  groundY: number
+  supported: boolean
+  rolling?: boolean
+  powerjumpAirborne?: boolean
+}): boolean {
+  if (s.avatarFrame === 'terrain') return false
+  if (s.rolling || s.powerjumpAirborne) return false
+  if (!s.supported) return false
+  if (!Number.isFinite(s.bodyY) || !Number.isFinite(s.bodyVy) || !Number.isFinite(s.groundY)) return false
+  if (Math.abs(s.bodyVy) > 1e-4) return false
+  if (Math.abs(s.bodyY - s.groundY) > 0.05) return false
+  return true
+}
+
+/** Validate the player's current pose and submit it as the world's arrival spot.
+ *  When accepted immediately (local world) or via room ack, the store emits "Visitors now arrive where you stand.". */
+export function applyArrivalSpotFromPose(
+  pose: { position: readonly [number, number, number]; yaw: number; grounded?: boolean } | null | undefined,
+  save: (spawn: WorldSpawn) => boolean,
+): { ok: true } | { ok: false; notice: string; tone: 'warn' } {
+  if (!pose || pose.grounded !== true) {
+    return { ok: false, notice: 'Stand on the ground first.', tone: 'warn' }
+  }
+  const next = spawnFromAvatarPose(pose)
+  if (!next) {
+    return { ok: false, notice: 'Stand on the ground first.', tone: 'warn' }
+  }
+  if (!save(next)) {
+    return { ok: false, notice: 'Could not set arrival spot here.', tone: 'warn' }
+  }
+  return { ok: true }
+}
+
+// When the player sets or resets the arrival spot while already standing inside a world, do not
+// immediately re-run the initial-arrival teleport and jerk the camera. Cleared as soon as they
+// leave that world (or reload), so returning lands cleanly at the new spot.
+let suppressedSpawnWorldId: string | null = null
+
+export function suppressSpawnTeleportForWorld(worldId: string | null | undefined): void {
+  suppressedSpawnWorldId = worldId || null
+}
+
+export function isSpawnTeleportSuppressed(worldId: string | null | undefined): boolean {
+  return Boolean(worldId && suppressedSpawnWorldId === worldId)
+}
+
+export function clearSuppressedSpawnTeleport(worldId?: string): void {
+  if (!worldId || suppressedSpawnWorldId === worldId) suppressedSpawnWorldId = null
+}

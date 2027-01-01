@@ -1,4 +1,4 @@
-import type { EngineAgentStatus } from '../../lib/agent-engine-types'
+import { runtimeWord, type EngineAgentStatus } from '../../lib/agent-engine-types'
 import { effectiveStatus, hasOpenDecision, isClaudeParked, runningSubagentCount, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { permissionSign } from '../../lib/village/village-decisions'
 import { watchSign } from '../../lib/village/watch-video'
@@ -39,7 +39,7 @@ export function statusColor(status: string | null | undefined): string {
  */
 export function statusLabel(agent: Pick<EngineAgentState, 'status' | 'unseen'> & { parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; runtime?: EngineAgentState['runtime']; statusReason?: string | null; decisions?: EngineAgentState['decisions']; lastTurn?: { forOwner?: boolean } | null }): string {
   if (agent.offline) return 'waiting for the internet'
-  if (isClaudeParked(agent)) return 'waiting for usage'
+  if (isClaudeParked(agent)) return agent.parked?.movingTo ? `moving to ${runtimeWord(agent.parked.movingTo)}` : 'waiting for usage'
   if (agent.status === 'needs-decision' && agent.statusReason === 'question-text' && !(agent.decisions || []).length && agent.lastTurn?.forOwner === false) return 'idle'
   return VILLAGE_STATUS_LABEL[agent.status] || agent.status
 }

@@ -42,7 +42,7 @@ export function startOnlineCombat(sid: string, send: (message: unknown, optional
   const sender: PvpSender = {
     localSessionId: sid,
     get pvpEnabled() { return pvp && !stopped },
-    sendCast: c => { if (pvp) send({ t: 'cast', id: c.clientPredictionId, spell: c.spell, design: c.design, o: [c.ox, c.oy, c.oz], d: [c.dx, c.dy, c.dz], speed: c.speed, seed: c.seed }) },
+    sendCast: c => { if (pvp) send({ t: 'cast', id: c.clientPredictionId, spell: c.spell, design: c.design, o: [c.ox, c.oy, c.oz], d: [c.dx, c.dy, c.dz], speed: c.speed, seed: c.seed, ...(Number.isFinite(c.hx) && Number.isFinite(c.hy) && Number.isFinite(c.hz) ? { h: [c.hx, c.hy, c.hz] } : {}) }) },
     sendReportHit: h => { if (pvp) send({ t: 'hit', bolt: h.boltId, sid: h.victimSessionId, at: [h.x, h.y, h.z] }) },
     sendShot: s => { if (pvp) send({ t: 'shot', sid: s.victimSessionId, at: [s.x, s.y, s.z] }, true) },
     sendStandUp: () => send({ t: 'stand-up' }),
@@ -99,12 +99,13 @@ export function startOnlineCombat(sid: string, send: (message: unknown, optional
       if (msg.t === 'bolt') {
         const origin = vec(msg.o)
         const direction = vec(msg.d)
+        const hand = vec(msg.h)
         const { spell } = msg
         if (msg.from === sid || !origin || !direction || Math.hypot(...direction) < 0.01 || typeof msg.id !== 'string' || !ID.test(msg.id)
           || (spell !== 'firebolt' && spell !== 'lightning-bolt' && spell !== 'ice-bolt')) return true
         notifyRemoteBolt({
           id: msg.id, casterSessionId: msg.from, spell, design: typeof msg.design === 'string' && /^[A-D]$/.test(msg.design) ? msg.design : 'A',
-          origin, direction, speed: num(msg.speed, 1, 100, 24), damage: 0, seed: num(msg.seed, 0, 0xffffffff, 0),
+          origin, ...(hand ? { hand } : {}), direction, speed: num(msg.speed, 1, 100, 24), damage: 0, seed: num(msg.seed, 0, 0xffffffff, 0),
         })
         return true
       }

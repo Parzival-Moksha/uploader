@@ -21,6 +21,9 @@ export interface QuestPlaces {
   /** Quest 4: the summon circle, where the first agent's desk stands (village seat 0). */
   summon: Vec3
   summonRadius: number
+  /** Welcome Anorak NPC: standing ahead of landing with enough distance to walk, look, run, and jump on the way. */
+  anorak: Vec3
+  anorakYaw: number
 }
 
 /** `spawn`: the world's own landing spot, when it has one (the Sun's Keyhole lands at 0,0 facing -z); the light and the
@@ -42,11 +45,25 @@ export function firstQuestPlaces(spawn?: { position: readonly number[]; yaw: num
     forward: [fx, 0, fz],
     summon: [seat0[0], 0, seat0[2]],
     summonRadius: 1.6,
+    anorak: at(15, 0),
+    anorakYaw: yaw + Math.PI,
   }
 }
 
+/** A phone's welcome shot needs room right of both the button rail and the player's shoulder.
+ * The room can seat visitors several metres apart. Anchor to this visitor's feet and camera
+ * orbit (azimuth points back towards the camera), once, so turning doesn't move the target. */
+export function phoneShootPlace([x, y, z]: Vec3, azimuth: number): Pick<QuestPlaces, 'dummyFrom' | 'forward'> {
+  const fx = -Math.sin(azimuth)
+  const fz = -Math.cos(azimuth)
+  // Keep the post between the player and the next arrival to their right.
+  const right = 1.15
+  const ahead = 1.5
+  return { dummyFrom: [x + fx * ahead - fz * right, y, z + fz * ahead + fx * right], forward: [fx, 0, fz] }
+}
+
 /** The dummy's spot, as startFirstMinute will put it (DUMMY_DISTANCE_M ahead of dummyFrom). */
-export function dummySpot(places: QuestPlaces, distance: number): Vec3 {
+export function dummySpot(places: Pick<QuestPlaces, 'dummyFrom' | 'forward'>, distance: number): Vec3 {
   return [places.dummyFrom[0] + places.forward[0] * distance, places.dummyFrom[1], places.dummyFrom[2] + places.forward[2] * distance]
 }
 

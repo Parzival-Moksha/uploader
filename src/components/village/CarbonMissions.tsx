@@ -9,7 +9,8 @@
 // Time with Mindcraft open is counted work at valor 1 (work-vow), so answering counts.
 
 import { dayShort } from './CarbonRow'
-import { MissionList } from './MissionList'
+import { MissionList, type MissionDoneSectionProps } from './MissionList'
+import { useDoneMissions } from './useDoneMissions'
 import { MissionReopened, MissionThread, withoutMissionThread } from './MissionThread'
 import { MissionSplitPane } from './MissionSplitPane'
 import { WatchRows } from './WatchRows'
@@ -194,6 +195,7 @@ export const CarbonMissions = memo(CarbonMissionsList)
 
 function CarbonMissionsList({ initialFile = null }: { initialFile?: string | null } = {}) {
   const [missions, setMissions] = useState<CarbonMission[] | null>(null)
+  const [directMission, setDirectMission] = useState<CarbonMission | null>(null)
   const [error, setError] = useState('')
   const [openSort, setOpenSort] = useState<CarbonSort>('priority')
   // The answered list keeps its own order: newest done first, his ship log.
@@ -204,20 +206,31 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
   const setSort = filter === 'answered' ? setDoneSort : setOpenSort
   const loadVersion = useRef(0)
   const asks = useOwnerAsks()
+  const doneOrder: 'newest' | 'oldest' = filter === 'answered' && doneSort === 'oldest' ? 'oldest' : 'newest'
+  const useLazyDone = filter === 'open' || (filter === 'answered' && (doneSort === 'newest' || doneSort === 'oldest'))
+  const done = useDoneMissions<CarbonMission>('/api/village/questions', doneOrder)
+  const syncDoneTotal = done.syncTotal
+  const refreshLoadedDone = done.refreshLoaded
+  const needsAll = filter === 'all' || filter === 'mine' || (filter === 'answered' && !useLazyDone)
 
   const load = useCallback(async () => {
     const version = ++loadVersion.current
     try {
-      const response = await fetch('/api/village/questions', { cache: 'no-store' })
-      const data = await response.json() as { missions?: CarbonMission[]; error?: string }
+      const url = needsAll ? '/api/village/questions' : '/api/village/questions?scope=open'
+      const response = await fetch(url, { cache: 'no-store' })
+      const data = await response.json() as { missions?: CarbonMission[]; doneCount?: number; error?: string }
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
       if (version !== loadVersion.current) return
-      setMissions(data.missions || [])
+      const next = data.missions || []
+      setMissions(next)
+      if (typeof data.doneCount === 'number') syncDoneTotal(data.doneCount)
+      else syncDoneTotal(next.filter(m => m.state === 'answered').length)
       setError(data.error || '')
+      void refreshLoadedDone()
     } catch (problem) {
       if (version === loadVersion.current) setError(problem instanceof Error ? problem.message : String(problem))
     }
-  }, [])
+  }, [needsAll, syncDoneTotal, refreshLoadedDone])
   useEffect(() => {
     void load()
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load() }, 30_000)
@@ -226,10 +239,51 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
     return () => { loadVersion.current++; window.clearInterval(timer); window.removeEventListener(NOW_CHANGED, reload) }
   }, [load])
 
-  const shown = useMemo(() => sortCarbon((missions || []).filter(m => filter === 'all' || (filter === 'mine' ? m.by.trim().toLowerCase() === 'owner' : m.state === filter)), sort), [missions, filter, sort])
+  // Deep-link fallback: if opened directly on an old answered mission before scrolling into DONE, fetch that single file.
+  useEffect(() => {
+    if (!selected || !missions) { setDirectMission(null); return }
+    if (missions.some(m => m.file === selected) || done.items.some(m => m.file === selected)) {
+      setDirectMission(null)
+      return
+    }
+    let live = true
+    void fetch(`/api/village/questions?file=${encodeURIComponent(selected)}`, { cache: 'no-store' })
+      .then(r => r.ok ? r.json() as Promise<{ mission?: CarbonMission }> : null)
+      .then(data => { if (live && data?.mission) setDirectMission(data.mission) })
+      .catch(() => {})
+    return () => { live = false }
+  }, [selected, missions, done.items])
+
+  // Switching Show -> answered (date-ordered) loads the first 35 finished missions immediately.
+  useEffect(() => {
+    if (filter === 'answered' && useLazyDone && !done.initialized) void done.loadMore()
+  }, [filter, useLazyDone, done.initialized, done.loadMore])
+
+  const shown = useMemo(() => {
+    if (filter === 'answered' && useLazyDone) return []
+    return sortCarbon((missions || []).filter(m => filter === 'all' || (filter === 'mine' ? m.by.trim().toLowerCase() === 'owner' : m.state === filter)), sort)
+  }, [missions, filter, useLazyDone, sort])
   const open = (missions || []).filter(m => m.state === 'open' && m.holder !== 'silicon')
   const rows = useMemo(() => shown.map(carbonListItem), [shown])
-  const current = selected ? (missions || []).find(m => m.file === selected) || null : null
+  const doneRows = useMemo(() => done.items.map(carbonListItem), [done.items])
+  const doneSection: MissionDoneSectionProps | null = useLazyDone
+    ? {
+        items: doneRows,
+        total: done.total,
+        hasMore: done.hasMore,
+        loading: done.loading,
+        error: done.error,
+        initialized: done.initialized,
+        onLoadMore: () => { void done.loadMore() },
+        headingOnly: filter === 'answered',
+        orderLabel: doneOrder === 'oldest' ? 'Oldest finished first' : 'Newest finished first',
+      }
+    : null
+  const current = selected
+    ? (missions || []).find(m => m.file === selected)
+      || done.items.find(m => m.file === selected)
+      || (directMission?.file === selected ? directMission : null)
+    : null
   const missionChanged = (holder?: MissionHolder) => {
     if (holder && current) setMissions(list => (list || []).map(m => m.file === current.file ? { ...m, holder } : m))
     void load()
@@ -251,7 +305,7 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
     </div>
     <OwnerAskRows />
     {filter === 'open' && <WatchRows />}
-    <MissionList items={rows} lane="carbon" selected={selected} onOpen={setSelected} />
+    <MissionList items={rows} lane="carbon" selected={selected} onOpen={setSelected} doneSection={doneSection} />
   </div>
   return <div data-mindcraft="carbon" className="flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
     <MissionSplitPane lane="carbon" list={list} detail={current ? <CarbonMissionView key={current.file} mission={current} onBack={() => setSelected(null)} onAnswered={missionChanged} onSent={missionChanged} onMission={next => {

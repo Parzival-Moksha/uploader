@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { splitSpan } from './mission-credit.js';
+import { awakeSegments, SleepClock, subtractSleepsFromPieces } from './sleep-clock.js';
 
 /**
  * A helper's tokens: Claude's task notice gives { total_tokens, tool_uses, duration_ms } (no input/output split), ACP
@@ -57,7 +58,7 @@ export class AgentHours {
    * @param {{ webUrl?: string, headers?: () => Record<string,string>, fetch?: typeof fetch, flushMs?: number,
    *           heartbeatMs?: number, log?: (...a: any[]) => void, enabled?: boolean,
    *           ledger?: { credit: (line: any) => any } | null, missions?: { get: (agentId: string) => ({ mission: string, how: string } | null) } | null,
-   *           spoolFile?: string | null }} o
+   *           spoolFile?: string | null, sleepClock?: SleepClock | null }} o
    */
   constructor(o = {}) {
     this.webUrl = (o.webUrl || process.env.OASIS_WEB_URL || 'http://127.0.0.1:4516').replace(/\/+$/, '');
@@ -70,6 +71,9 @@ export class AgentHours {
     /** The mission credit (mission-credit.js): `ledger` writes the lines, `missions.get(agentId)` says what an agent is on. Both optional. */
     this.ledger = o.ledger || null;
     this.missions = o.missions || null;
+    /** Clock-jump sleep detector: time while the PC sleeps or hibernates counts for nobody. */
+    this.ownsSleepClock = o.sleepClock === undefined;
+    this.sleepClock = o.sleepClock === undefined ? new SleepClock() : o.sleepClock;
     /** agentId -> Map(helper id -> { start, end }) */
     this.spans = new Map();
     /** agentId -> Map(permission request id -> { start, end, helper }): waits on the owner's answer; helper = whose */
@@ -124,6 +128,7 @@ export class AgentHours {
 
   start() {
     if (!this.enabled || this.beat) return;
+    if (this.ownsSleepClock) this.sleepClock?.start();
     this.unspill();
     // An empty report now and then tells the Oasis the engine is booking, so open pages stop relaying.
     this.beat = setInterval(() => this.flush(true), this.heartbeatMs);
@@ -132,10 +137,40 @@ export class AgentHours {
   }
 
   stop() {
+    if (this.ownsSleepClock) this.sleepClock?.stop();
     if (this.beat) clearInterval(this.beat);
     if (this.timer) clearTimeout(this.timer);
     this.beat = null;
     this.timer = null;
+  }
+
+  /** Sleep intervals overlapping `[from, to]` (samples the clock first so an immediate wake event catches the jump). */
+  sleepsIn(from, to) {
+    if (!this.sleepClock || !(to > from)) return [];
+    return this.sleepClock.recent(from).filter((s) => s.from < to && s.to > from);
+  }
+
+  /**
+   * When a span crossed one or more PC sleep windows, split its awake `ms` across the intervals that
+   * remain after cutting out all non-work spans (owner waits, foreground helpers, and PC sleeps) so
+   * hours, days, and missions never credit time to a pre-sleep wait or sleeping hour.
+   */
+  awakeSegmentsFor(start, end, ms, excluded) {
+    if (!excluded.length || !(ms > 0) || !(end > start)) return null;
+    const parts = awakeSegments(start, end, excluded);
+    if (!parts.length) return [];
+    const totalAwake = parts.reduce((sum, p) => sum + (p.to - p.from), 0);
+    if (!(totalAwake > 0)) return [];
+    let left = Math.round(ms);
+    const out = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const p = parts[i];
+      const last = i === parts.length - 1;
+      const partMs = last ? left : Math.max(0, Math.min(left, Math.round(ms * ((p.to - p.from) / totalAwake))));
+      left -= partMs;
+      if (partMs > 0) out.push({ end: p.to, ms: partMs });
+    }
+    return out;
   }
 
   /** Every event the engine emits; `agent` is the agent it belongs to (for its session and name). */
@@ -193,29 +228,51 @@ export class AgentHours {
       for (const [id, s] of spans) if (s === span) spanId = id;
       if (!span || span.end !== null) return;
       span.end = ts;
-      // A helper counts in full, less any time it stood still on the owner's answer to its own tool.
+      // A helper counts in full, less any time it stood still on the owner's answer to its own tool or PC sleep.
       const own = [...waits.values()].filter((w) => w.helper && (w.helper === spanId || w.helper === span.other || ids.includes(w.helper)));
-      const helperMs = ownTurnMs(ts - span.start, ts, own);
-      this.push({ ...who, ts, kind: 'helper', ms: helperMs });
-      this.creditSpan(agent, agentId, { start: span.start, end: ts, kind: 'helper', ms: helperMs, tokens: helperTokens(event.usage) });
+      const sleeps = this.sleepsIn(span.start, ts);
+      const sleepIntervals = sleeps.map((s) => ({ start: s.from, end: s.to }));
+      const helperNonWork = [...own, ...sleepIntervals];
+      const helperMs = ownTurnMs(ts - span.start, ts, helperNonWork);
+      const excluded = sleeps.length ? helperNonWork.map((x) => ({ from: x.start, to: x.end ?? ts })) : [];
+      const segments = this.awakeSegmentsFor(span.start, ts, helperMs, excluded);
+      this.push({ ...who, ts, kind: 'helper', ms: helperMs, ...(segments ? { segments } : {}) });
+      this.creditSpan(agent, agentId, { start: span.start, end: ts, kind: 'helper', ms: helperMs, tokens: helperTokens(event.usage), excluded });
       for (const [id, w] of waits) if (own.includes(w) && w.end !== null) waits.delete(id);
       const tools = this.helperTools.get(agentId);
       if (tools) for (const [tool, parent] of tools) if (parent === spanId || ids.includes(parent)) tools.delete(tool);
       return;
     }
     if (!(event.durationMs > 0)) return;
-    const turnReport = { ...who, ts, kind: 'turn', ms: ownTurnMs(event.durationMs, ts, [...[...spans.values()].filter((s) => !s.background), ...[...waits.values()].filter((w) => !w.helper)]) };
+    const turnStart = ts - event.durationMs;
+    const sleeps = this.sleepsIn(turnStart, ts);
+    const sleepIntervals = sleeps.map((s) => ({ start: s.from, end: s.to }));
+    const nonWork = [
+      ...[...spans.values()].filter((s) => !s.background),
+      ...[...waits.values()].filter((w) => !w.helper),
+      ...sleepIntervals,
+    ];
+    const own = ownTurnMs(event.durationMs, ts, nonWork);
+    // When a turn crossed sleep, cut ALL non-work intervals (waits, foreground helpers, and sleeps) before splitting
+    // across days/hours/missions so a pre-sleep wait never steals credit from post-wake work.
+    const excluded = sleeps.length ? nonWork.map((x) => ({ from: x.start, to: x.end ?? ts })) : [];
+    const segments = this.awakeSegmentsFor(turnStart, ts, own, excluded);
+    const turnReport = { ...who, ts, kind: 'turn', ms: own, ...(segments ? { segments } : {}) };
     this.push(turnReport);
     // Net inference time (the owner, 7 Dec: model time apart from total work time, every runtime). Claude's result
     // carries the CLI's duration_api_ms: exact. The others send none (ACP has no such figure), so it is estimated as the
-    // agent's own turn time less its own tool calls, and marked estimated.
-    const own = this.queue[this.queue.length - 1].ms;
+    // agent's own turn time less its own tool calls, and marked estimated. Taking the union of non-work spans (helpers,
+    // owner waits, PC sleep) and tool spans inside `[turnStart, ts]` prevents double-subtracting a tool that straddled sleep.
     const t = this.tools.get(agentId);
     let ms; let estimated = false;
     if (event.durationApiMs > 0) ms = Math.min(event.durationApiMs, own);
-    else { estimated = true; ms = ownTurnMs(own, ts, t ? t.done.map(([start, end]) => ({ start, end })) : []); }
+    else {
+      estimated = true;
+      const toolSpans = t ? t.done.map(([start, end]) => ({ start, end })) : [];
+      ms = ownTurnMs(event.durationMs, ts, [...nonWork, ...toolSpans]);
+    }
     this.push({ ...who, ts, kind: 'inference', ms, ...(estimated ? { estimated: true } : {}) });
-    this.creditSpan(agent, agentId, { start: ts - event.durationMs, end: ts, kind: 'turn', ms: turnReport.ms, inferMs: ms, inferEstimated: estimated, tokens: event.usage ? { in: event.usage.input ?? null, out: event.usage.output ?? null, cacheRead: event.usage.cacheRead ?? null, cacheWrite: event.usage.cacheCreation ?? null } : null, calls: Array.isArray(event.calls) && !event.callsCut ? event.calls : null });
+    this.creditSpan(agent, agentId, { start: turnStart, end: ts, kind: 'turn', ms: turnReport.ms, inferMs: ms, inferEstimated: estimated, tokens: event.usage ? { in: event.usage.input ?? null, out: event.usage.output ?? null, cacheRead: event.usage.cacheRead ?? null, cacheWrite: event.usage.cacheCreation ?? null } : null, calls: Array.isArray(event.calls) && !event.callsCut ? event.calls : null, excluded });
     if (t) t.done = t.done.filter(([, end]) => end > ts);
     // Helpers and waits that finished before this turn ended are done with.
     for (const [id, span] of spans) if (span.end !== null && span.end <= ts) spans.delete(id);
@@ -231,14 +288,40 @@ export class AgentHours {
     if (!this.ledger) return;
     try {
       // `calls`: the turn's own API calls with exact tokens (Claude's stream), for the split only; never in a line.
-      const { start, calls, ...line } = span;
+      const { start, calls, excluded, ...line } = span;
       const me = { who: agentId, name: agent?.name || agentId, runtime: agent?.runtime || 'claude' };
       const m = this.missions;
-      if (line.kind === 'turn' && typeof start === 'number' && start < line.end && typeof m?.between === 'function') {
-        const pieces = m.between(agentId, start, line.end);
+      if (line.kind === 'turn' && typeof start === 'number' && start < line.end) {
+        const between = typeof m?.between === 'function' ? m.between(agentId, start, line.end) : [];
+        const now = m?.get(agentId);
+        const basePieces = between.length > 1
+          ? between
+          : [{ mission: now?.mission || null, how: now?.how || 'none', from: start, to: line.end }];
+        const pieces = Array.isArray(excluded) && excluded.length ? subtractSleepsFromPieces(basePieces, excluded) : basePieces;
+        if (!pieces.length) {
+          // Zero awake time left, but preserve reported token usage in a zero-ms ledger line instead of dropping it.
+          if (line.tokens) {
+            this.ledger.credit({ ...line, ms: 0, ...(line.inferMs != null ? { inferMs: 0 } : {}), end: line.end, ...me, mission: now?.mission || null, how: now?.how || 'none' });
+          }
+          return;
+        }
         if (pieces.length > 1) { for (const p of splitSpan(line, pieces, calls)) this.ledger.credit({ ...p, ...me }); return; }
+        this.ledger.credit({ ...line, end: pieces[0].to, ...me, mission: pieces[0].mission || null, how: pieces[0].how || 'none' });
+        return;
       }
       const on = (line.kind === 'helper' && typeof start === 'number' && typeof m?.at === 'function' ? m.at(agentId, start) : m?.get(agentId)) || null;
+      if (line.kind === 'helper' && typeof start === 'number' && start < line.end && Array.isArray(excluded) && excluded.length) {
+        const pieces = subtractSleepsFromPieces([{ mission: on?.mission || null, how: on?.how || 'none', from: start, to: line.end }], excluded);
+        if (!pieces.length) {
+          if (line.tokens) {
+            this.ledger.credit({ ...line, ms: 0, end: line.end, ...me, mission: on?.mission || null, how: on?.how || 'none' });
+          }
+          return;
+        }
+        if (pieces.length > 1) { for (const p of splitSpan(line, pieces, null)) this.ledger.credit({ ...p, ...me }); return; }
+        this.ledger.credit({ ...line, end: pieces[0].to, ...me, mission: pieces[0].mission || null, how: pieces[0].how || 'none' });
+        return;
+      }
       this.ledger.credit({ ...line, ...me, mission: on?.mission || null, how: on?.how || 'none' });
     } catch { /* the books never break a turn */ }
   }
@@ -246,10 +329,16 @@ export class AgentHours {
   /**
    * Machine hours (Anorak, 1 Dec): a job the agent started and watched (scripts/detach.mjs) ran `ms`; booked under
    * the agent's identity as kind 'machine', once per job id. Shown apart in Mindcraft, no XP.
+   * @param {any} agent
+   * @param {{ ms: number, ts?: number, job: string, start?: number }} info
    */
-  bookMachine(agent, { ms, ts, job }) {
+  bookMachine(agent, { ms, ts, job, start = undefined }) {
     if (!this.enabled || !agent || !(ms >= 0) || typeof job !== 'string' || !job) return false;
-    this.push({ key: agent.identity || agent.sessionId || agent.id, name: agent.name || agent.id, ts: typeof ts === 'number' ? ts : Date.now(), kind: 'machine', ms, job: job.slice(0, 160) });
+    const endTs = typeof ts === 'number' ? ts : Date.now();
+    const startTs = typeof start === 'number' ? start : endTs - ms;
+    const sleeps = this.sleepsIn(startTs, endTs);
+    const awakeMs = sleeps.length ? Math.min(ms, ownTurnMs(Math.max(0, endTs - startTs), endTs, sleeps.map((s) => ({ start: s.from, end: s.to })))) : ms;
+    this.push({ key: agent.identity || agent.sessionId || agent.id, name: agent.name || agent.id, ts: endTs, kind: 'machine', ms: awakeMs, job: job.slice(0, 160) });
     return true;
   }
 

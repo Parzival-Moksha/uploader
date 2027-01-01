@@ -1,5 +1,6 @@
 import type { WorldCommandEnvelope, WorldCommandKind } from './types'
 import { ambienceId } from '@/lib/ambience'
+import { readWorldSpawn } from '@/lib/world-spawn'
 
 export const WORLD_COMMAND_MAX_BYTES = 16 * 1024
 
@@ -30,6 +31,7 @@ const WORLD_COMMAND_KINDS: ReadonlySet<WorldCommandKind> = new Set([
   'light.remove',
   'sky.set',
   'ambience.set',
+  'spawn.set',
   'stroke.start',
   'stroke.point',
   'stroke.end',
@@ -46,6 +48,7 @@ const WORLD_COMMAND_KINDS: ReadonlySet<WorldCommandKind> = new Set([
   'agent.avatar.remove',
   'media.playback.set',
   'placement.vfx',
+  'object.grab',
 ])
 
 const WORLD_LIGHT_TYPES = new Set(['point', 'spot', 'directional', 'ambient', 'hemisphere', 'environment'])
@@ -190,6 +193,9 @@ export function validateWorldCommandPayloadShape(kind: WorldCommandKind, payload
     case 'ambience.set':
       // only the four names (Merge Goat: an unchecked string would be saved into the world and sent to the room)
       return hasString(payload, 'ambience') && ambienceId(payload.ambience) === payload.ambience ? null : 'ambience.set: ambience must be off, wind, birds or drone'
+    case 'spawn.set':
+      if (!('spawn' in payload)) return 'spawn.set missing spawn'
+      return payload.spawn === null || readWorldSpawn(payload.spawn) !== null ? null : 'spawn.set invalid spawn'
     case 'stroke.start':
       if (!hasString(payload, 'strokeId') || !hasString(payload, 'authorId')) return 'stroke.start missing id/author'
       return isRecord(payload.style) ? null : 'stroke.start missing style'
@@ -211,6 +217,14 @@ export function validateWorldCommandPayloadShape(kind: WorldCommandKind, payload
       return payload.state === 'playing' || payload.state === 'paused' || payload.state === 'stopped' ? null : 'media.playback.set invalid state'
     case 'placement.vfx':
       return isVec3(payload.position) ? null : 'placement.vfx invalid position'
+    case 'object.grab':
+      if (!hasString(payload, 'id')) return 'object.grab missing id'
+      if (payload.holder !== undefined && !hasString(payload, 'holder')) return 'object.grab invalid holder'
+      if (typeof payload.active !== 'boolean') return 'object.grab invalid active'
+      if (payload.position !== undefined && !isVec3(payload.position)) return 'object.grab invalid position'
+      if (payload.rotation !== undefined && !isVec3(payload.rotation)) return 'object.grab invalid rotation'
+      if (payload.scale !== undefined && !isPositiveScale(payload.scale)) return 'object.grab invalid scale'
+      return null
     default:
       return null
   }

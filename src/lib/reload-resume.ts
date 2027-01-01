@@ -10,6 +10,7 @@
 // (components/village/thread-anchor.ts). Pure: components/forge/ReloadResume.tsx feeds it what the page sees.
 
 import type { InputState } from './input-manager'
+import { placeMode, type SlidePlace } from './slide-place'
 
 export const RESUME_KEY = 'oasis.resume.v1'
 /** Set on the page once its reload's resume is done (ReloadResume); a world's spawn waits for it (lib/world-spawn.ts). */
@@ -125,6 +126,29 @@ export function readResume(raw: string | null | undefined, now: number, worldId:
       ? { agentId: panel.agentId, view: panel.view }
       : null,
   }
+}
+
+/**
+ * A full slide-places deck reopens on slide 1. The saved feet are the slide he left, and putting them
+ * back after the landing has closed leaves him there while the counter says 1 / N.
+ * A gallery, a deck that is still missing a place, and any other world keep the saved feet.
+ */
+export function resumeRestoresFeet(slideIds: readonly string[], places: readonly SlidePlace[]): boolean {
+  return !placeMode(slideIds, places)
+}
+
+/**
+ * What a reload may apply. `placed` stops a late spawn from moving him, and only when a body was saved.
+ * `feet` is that saved walk. `camera` is the saved flying camera, including when no body was saved.
+ * A full slide-places deck skips both, so slide 1 can land. Any other world keeps both.
+ */
+export function resumeApply(
+  slideIds: readonly string[],
+  places: readonly SlidePlace[],
+  hasPlayer: boolean,
+): { placed: boolean; feet: boolean; camera: boolean } {
+  const restore = resumeRestoresFeet(slideIds, places)
+  return { placed: hasPlayer, feet: hasPlayer && restore, camera: restore }
 }
 
 /** Inside the world: not under the floor, not hundreds of metres out (the walker has no fall: his height is the ground's). */

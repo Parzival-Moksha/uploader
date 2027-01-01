@@ -9,6 +9,7 @@ import { type ControlId } from '@/lib/controls/keybindings'
 import { useControlKey } from '@/lib/controls/use-keybindings'
 import { useSyncExternalStore, type ReactNode } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
+import { isGoogleFormWorldObjects } from '../../lib/spatial-web'
 import { isInVillagePlaza, subscribeVillagePlaza } from './village-actions'
 import { VillageAgentsMenu } from './VillageAgentsMenu'
 import { AccountsWatch } from './AccountsWatch'
@@ -52,12 +53,13 @@ export function KeyPrompt({ k, control, label, accent, primary = false, classNam
 export function VillageHud() {
   const focusedId = useOasisStore(s => s.agentEngine.focusedAgentId)
   const nearbyId = useOasisStore(s => s.agentEngine.nearbyAgentId)
+  const isFormWorld = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
   const inPlaza = useSyncExternalStore(subscribeVillagePlaza, isInVillagePlaza, () => false)
 
   return (
     <>
-      {/* The roster lives in the Agents menu on the left: full names, status, model and thinking. */}
-      <VillageAgentsMenu />
+      {/* The roster lives in the Agents menu on the left: hidden in Google Form worlds so forms stay bare. */}
+      {!isFormWorld && <VillageAgentsMenu />}
       {/* A notice when a Claude account runs out or comes back (engine accounts.js). */}
       <AccountsWatch />
       {/* "Offline since 19:26", large, while this PC has no internet (engine network.js). */}

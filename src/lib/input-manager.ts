@@ -14,6 +14,7 @@ import { installPointerRelease, keepKeysThroughUnlock, keepLockThroughEscape, lo
 import { SPIKE_START, filterLookEvent, isSpaceTap, settleSpike, shouldGiveLookBack, spaceTargetIsWorld, wasLooking, type SpikeState } from './look-keys'
 import { baseCameraOf, DEFAULT_CONTROL_MODE, isFreeMouseMode, type ControlMode } from './camera-modes'
 import { installFreeMouseTurn } from './free-mouse-turn'
+import { beamHolding } from './forge/ultrahand-bridge'
 
 interface MouseLookDebugState {
   droppedSampleCount: number
@@ -722,13 +723,20 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     // No pointer lock in this browser: drag to look (lib/drag-look.ts), through the touch-look queue.
     const uninstallDragLook = installDragLook(pushMouseLookDelta, () =>
       !get().freeMouse && (!firefox || !get().pointerLocked) && get().can().mouseLook, firefox)
-    // A right-button drag on the world turns. Paint uses its right button to erase, and touch has its own look gesture.
+    // A right-button drag on the world turns; a left-button drag on empty ground also turns (Mac trackpad friendly)
+    // while clicks on agents, objects, and gizmo handles still select/drag normally.
     const uninstallFreeMouseTurn = installFreeMouseTurn({
       dragOnly: firefox,
       active: () => {
         const s = get()
         if (!s.freeMouse || s._uiLayerStack.length > 0) return false
         return s.inputState === 'third-person' || s.inputState === 'placement'
+      },
+      leftActive: () => {
+        const s = get()
+        if (!s.freeMouse || s._uiLayerStack.length > 0) return false
+        if (s.inputState !== 'third-person') return false
+        return !beamHolding()
       },
       onWorld: target => {
         const canvas = document.querySelector('#uploader-canvas canvas')

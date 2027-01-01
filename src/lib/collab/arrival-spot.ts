@@ -11,7 +11,7 @@
  */
 import type { WorldSpawn } from '../world-spawn'
 import { bodyCylinder, withBodySolids } from '../forge/body-solids'
-import { HEAD, STEP, floorAt, standingClear, walkSurfaceAt, type SolidQuery } from '../forge/solids'
+import { HEAD, STEP, standingClear, supportFloorAt, walkSurfaceAt, type SolidQuery } from '../forge/solids'
 
 type Place = readonly [number, number, number]
 
@@ -44,15 +44,18 @@ const nearGate = (gates: readonly Place[] | undefined, x: number, y: number, z: 
 
 /** The height to stand at (x, z) from feet at `feetY`, or null: no floor within a step, or no room. */
 function standAt({ shapes, withBodies, terrainYAt }: ArrivalGround, x: number, z: number, feetY: number): number | null {
-  // A world without a ground still has a terrain, lowered or at 0: it is no floor there.
-  if (shapes.groundless && floorAt(shapes, x, z, feetY) === null) return null
-  const y = walkSurfaceAt(shapes, x, z, feetY, terrainYAt(x, z))
+  // A world without a ground still has a terrain, lowered or at 0: only painted tiles or sculpted relief carry there.
+  const terrainY = terrainYAt(x, z)
+  if (shapes.groundless && supportFloorAt(shapes, x, z, feetY, terrainY) === null) return null
+  const y = walkSurfaceAt(shapes, x, z, feetY, terrainY)
   return Math.abs(y - feetY) <= STEP && standingClear(withBodies, x, z, y) ? y : null
 }
 
 /** Whether these feet are on the ground, not still on the way down to it or waiting for a floor to load. */
-const stands = ({ shapes, terrainYAt }: ArrivalGround, [x, y, z]: Place) =>
-  (!shapes.groundless || floorAt(shapes, x, z, y) !== null) && Math.abs(walkSurfaceAt(shapes, x, z, y, terrainYAt(x, z)) - y) <= STEP
+const stands = ({ shapes, terrainYAt }: ArrivalGround, [x, y, z]: Place) => {
+  const terrainY = terrainYAt(x, z)
+  return (!shapes.groundless || supportFloorAt(shapes, x, z, y, terrainY) !== null) && Math.abs(walkSurfaceAt(shapes, x, z, y, terrainY) - y) <= STEP
+}
 
 const isFree = (others: readonly Place[], [px, py, pz]: Place) => others.every(([ox, oy, oz]) => Math.abs(oy - py) >= HEAD || Math.hypot(ox - px, oz - pz) >= CLEAR)
 

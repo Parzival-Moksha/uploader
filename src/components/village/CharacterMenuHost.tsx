@@ -9,6 +9,7 @@ import { useEffect } from 'react'
 import { matchesControl } from '@/lib/controls/keybindings'
 import { persistCachedJson } from '@/lib/cached-json'
 import { useInputManager, useUILayer } from '@/lib/input-manager'
+import { usePhoneFullPanel } from '@/lib/phone-panel-lock'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { topmostLayer, useLayer } from '@/lib/ui-kit/layers'
 import { characterKeyAction } from '@/lib/village/character-menu'
@@ -47,6 +48,7 @@ export function CharacterMenuHost() {
   const focusedAgentId = useOasisStore((s) => s.agentEngine.focusedAgentId)
 
   useUILayer(CHARACTER_MENU_LAYER, open)
+  usePhoneFullPanel(open, 'character-menu')
   useRailMenuExclusion('character', open, closeCharacter)
   useLayer('character-menu', 'place', open, () => {
     if (isHostedSkillSheetOpen()) closeHostedSkillSheet()

@@ -7,15 +7,17 @@
 // Nothing where this Oasis has no credits (local, another hosted one).
 import { KitCredits } from '@/components/ui-kit'
 import { creditsComeBackLine, useDemoCredits } from '@/lib/demo-credits'
+import { isPowerpointSite } from '@/lib/powerpoint-host'
 import { openCharacter } from '@/components/village/character-store'
 
 export function DemoCreditsChip() {
   const credits = useDemoCredits()
-  if (!credits) return null
+  if (isPowerpointSite() || !credits) return null
   const out = credits.creditsLeft <= 0
   return (
     <div
       data-demo-credits=""
+      data-phone-hud-chrome=""
       className="pointer-events-none select-none"
       title={out ? creditsComeBackLine(credits) : `Paid spells (Text to Pic, Craft) spend credits; each shows its price. ${credits.perVisitor} new every day.`}
     >

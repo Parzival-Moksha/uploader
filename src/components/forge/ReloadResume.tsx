@@ -13,7 +13,9 @@ import { useOasisStore } from '../../store/oasisStore'
 import { isCollabWorldFenced } from '../../lib/collab/collab-session'
 import { useInputManager } from '../../lib/input-manager'
 import { getPlayerAvatarPose, getPlayerCameraOrbit, requestPlayerAvatarTeleport } from '../../lib/player-avatar-runtime'
-import { RESUME_DONE_FLAG, RESUME_KEY, RESUME_PLACED_FLAG, captureResume, readResume, type ResumeState } from '../../lib/reload-resume'
+import { slideDeckSlides } from '../../lib/presentation-mode'
+import { RESUME_DONE_FLAG, RESUME_KEY, RESUME_PLACED_FLAG, captureResume, readResume, resumeApply, type ResumeState } from '../../lib/reload-resume'
+import { yawForward } from '../../lib/slide-place'
 import { currentVillageView, restoreVillageView } from '../village/village-actions'
 import { isVillageAgentHere } from '../village/village-worlds'
 
@@ -119,17 +121,26 @@ export function ReloadResume() {
     }
 
     const restorePlace = (state: ResumeState) => {
+      const store = useOasisStore.getState()
+      const apply = resumeApply(
+        slideDeckSlides(store.placedCatalogAssets).map(slide => slide.id),
+        store.slidePlaces,
+        Boolean(state.player),
+      )
       // This world's own spawn must not move him again while he stays here (lib/world-spawn.ts spawnApplies).
-      if (state.player) pageFlags[RESUME_PLACED_FLAG] = state.worldId
-      if (state.player) {
+      // A slide-places deck still sets that flag, and does not put the saved feet or the old camera back.
+      // An ordinary world still puts a flying camera back when no body was saved.
+      if (apply.placed) pageFlags[RESUME_PLACED_FLAG] = state.worldId
+      if (apply.feet && state.player) {
         const { position, yaw } = state.player
         requestPlayerAvatarTeleport({
           position,
           yaw,
-          forward: [Math.sin(yaw), 0, Math.cos(yaw)],
+          forward: yawForward(yaw),
           ...(state.mode === 'third-person' && state.orbit ? { camera: state.orbit } : {}),
         })
       }
+      if (!apply.camera) return
       placeCamera(state)
       timers.push(setTimeout(() => placeCamera(state), 150))
     }

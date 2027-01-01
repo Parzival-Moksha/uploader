@@ -14,8 +14,38 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useOasisStore } from '@/store/oasisStore'
 import { GROUND_PRESETS, getTextureUrls, type GroundPreset } from '@/lib/forge/ground-textures'
-import { SpellTabFrame } from './spelltabs/SpellTabFrame'
-import { KitButton, KitSlider, KitToggle } from '../ui-kit'
+import { groundPresetIdWithScale } from '@/lib/forge/painted-ground'
+import { GROUND_PANEL, usePhoneFullPanel } from '@/lib/phone-panel-lock'
+import { SpellTabFrame, type SpellTabFrameProps } from './spelltabs/SpellTabFrame'
+import { KitChip, KitButton, KitSlider, KitToggle, useKitStyle } from '../ui-kit'
+
+function PhoneGroundFrame({ spellId, title, onClose, children }: Pick<SpellTabFrameProps, 'spellId' | 'title' | 'onClose' | 'children'>) {
+  const kit = useKitStyle()
+  const [minimized, minimize] = useState(false)
+  usePhoneFullPanel(!minimized, GROUND_PANEL)
+
+  return (
+    <div data-ui-panel data-menu-portal={`spelltab-${spellId}`} data-kit-style={kit} data-compact
+      className="kit-panel" data-ground-phone={minimized ? 'mini' : 'open'}
+      onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
+      {minimized ? (
+        <KitChip aria-label={`Restore ${title}`} onClick={() => minimize(false)}>
+          <ToolPicture id={spellId === 'ground-texture' ? 'paintbrush' : 'raise'} size={18} />
+          {spellId === 'ground-texture' ? 'Texture' : 'Elevation'}
+        </KitChip>
+      ) : (
+        <>
+          <div className="flex items-center gap-1">
+            <div className="kit-panel-title">{title}</div>
+            <KitChip aria-label={`Minimize ${title}`} onClick={() => minimize(true)}>−</KitChip>
+            <KitChip aria-label={`Close ${title}`} onClick={onClose}>×</KitChip>
+          </div>
+          {children}
+        </>
+      )}
+    </div>
+  )
+}
 
 const PHONE_PX = 700
 
@@ -59,23 +89,45 @@ function BrushGrid({ n }: { n: number }) {
   )
 }
 
+/** High-contrast parchment ink pairs for ground tool cards (bright neon accents wash out on tan parchment). */
+export const PARCHMENT_GROUND_TOOL_COLORS: Record<string, { border: string; chosenBg: string; chosenInk: string; idleBorder: string; idleBg: string; idleInk: string }> = {
+  raise: { border: '#15803d', chosenBg: 'rgba(21, 128, 61, 0.22)', chosenInk: '#052e16', idleBorder: 'rgba(21, 128, 61, 0.72)', idleBg: 'rgba(21, 128, 61, 0.06)', idleInk: '#0f4c24' },
+  lower: { border: '#b45309', chosenBg: 'rgba(180, 83, 9, 0.22)', chosenInk: '#451a03', idleBorder: 'rgba(180, 83, 9, 0.72)', idleBg: 'rgba(180, 83, 9, 0.06)', idleInk: '#6b250b' },
+  paintbrush: { border: '#0e7490', chosenBg: 'rgba(14, 116, 144, 0.22)', chosenInk: '#083344', idleBorder: 'rgba(14, 116, 144, 0.72)', idleBg: 'rgba(14, 116, 144, 0.06)', idleInk: '#0c4a5e' },
+  fullpaint: { border: '#a16207', chosenBg: 'rgba(161, 98, 7, 0.22)', chosenInk: '#422006', idleBorder: 'rgba(161, 98, 7, 0.72)', idleBg: 'rgba(161, 98, 7, 0.06)', idleInk: '#5c310a' },
+}
+
 /** One of the two big tool cards: the chosen one filled with its colour, the other outlined, so they never look alike. */
 function ToolCard({ id, label, color, chosen, onPick, compact }: { id: string; label: string; icon?: string; color: string; chosen: boolean; onPick: () => void; compact: boolean }) {
+  const kit = useKitStyle()
+  const parchment = kit === 'parchment' ? (PARCHMENT_GROUND_TOOL_COLORS[id] ?? { border: '#6e4a22', chosenBg: 'rgba(110, 74, 34, 0.2)', chosenInk: '#241608', idleBorder: 'rgba(110, 74, 34, 0.65)', idleBg: 'rgba(110, 74, 34, 0.05)', idleInk: '#4a3216' }) : null
+  const style = parchment
+    ? (chosen
+      ? { borderColor: parchment.border, background: parchment.chosenBg, color: parchment.chosenInk, boxShadow: `0 0 0 1px ${parchment.border}55` }
+      : { borderColor: parchment.idleBorder, background: parchment.idleBg, color: parchment.idleInk })
+    : (chosen
+      ? { borderColor: color, background: `${color}33`, color: '#fff', boxShadow: `0 0 18px ${color}55` }
+      : { borderColor: `${color}88`, background: 'transparent', color })
   return (
     <button
       type="button"
       data-ground-tool={id}
       aria-pressed={chosen}
       onClick={onPick}
-      className={`flex flex-1 flex-col items-center justify-center rounded-lg border-2 font-black uppercase tracking-[0.14em] transition ${compact ? 'gap-0.5 py-1.5 text-[11px]' : 'gap-1 py-3 text-[13px]'}`}
-      style={chosen
-        ? { borderColor: color, background: `${color}33`, color: '#fff', boxShadow: `0 0 18px ${color}55` }
-        : { borderColor: `${color}88`, background: 'transparent', color }}
+      className={`flex flex-1 flex-col items-center justify-center rounded-lg border-2 font-black uppercase tracking-[0.14em] transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${compact ? 'gap-0.5 py-1.5 text-[11px]' : 'gap-1 py-3 text-[13px]'}`}
+      style={style}
     >
       <ToolPicture id={id} size={compact ? 22 : 34} />
       <span>{label}</span>
     </button>
   )
+}
+
+/** Paints the base ground with the chosen texture at the active scale (used by Full paint button and swatch tap). */
+export function applyFullGroundTexture(presetId: string | null | undefined, scale: number): boolean {
+  if (!presetId || presetId === 'none') return false
+  useOasisStore.getState().setGroundPreset(groundPresetIdWithScale(presetId, scale))
+  return true
 }
 
 export function GroundTextureWindow() {
@@ -94,6 +146,8 @@ export function GroundTextureWindow() {
   const enterPaintMode = useOasisStore(s => s.enterPaintMode)
   const groundTiles = useOasisStore(s => s.groundTiles)
   const clearAllGroundTiles = useOasisStore(s => s.clearAllGroundTiles)
+  const undoCount = useOasisStore(s => s.undoStack.length)
+  const undo = useOasisStore(s => s.undo)
   const customGroundPresets = useOasisStore(s => s.customGroundPresets)
   const phone = useIsPhone()
 
@@ -101,40 +155,92 @@ export function GroundTextureWindow() {
   const chosen = paintMode ? presets.find(p => p.id === paintBrushPresetId) : undefined
   const painted = Object.keys(groundTiles).length
   const hint = !chosen
-    ? 'Choose a texture first.'
+    ? (groundTool === 'fullpaint' ? 'Choose a texture to paint the whole ground.' : 'Choose a texture first.')
     : groundTool === 'fullpaint'
-      ? 'Click the ground: it fills from there.'
+      ? 'Paints the whole ground with your chosen texture.'
       : groundErase ? 'Click or drag on the ground to erase painted tiles.' : 'Click or drag on the ground to paint. Right-click erases.'
 
+  const handlePickFullPaint = () => {
+    setGroundTool('fullpaint')
+    applyFullGroundTexture(chosen?.id, paintBrushStretch)
+  }
+
+  const handlePickTexture = (presetId: string) => {
+    enterPaintMode(presetId)
+    if (groundTool === 'fullpaint') {
+      applyFullGroundTexture(presetId, paintBrushStretch)
+    }
+  }
+
+  const swatches = presets.map(preset => {
+    const picture = presetPicture(preset)
+    const selected = chosen?.id === preset.id
+    return (
+      <button
+        key={preset.id}
+        type="button"
+        title={preset.name}
+        aria-label={preset.name}
+        data-ground-texture={preset.id}
+        aria-pressed={selected}
+        onClick={() => handlePickTexture(preset.id)}
+        className={`relative aspect-square overflow-hidden rounded-md border-2 transition hover:scale-[1.04] ${selected ? 'border-amber-300 shadow-[0_0_14px_rgba(251,191,36,0.55)]' : 'border-white/10 hover:border-white/30'}`}
+        style={{ backgroundColor: preset.color, backgroundImage: picture ? `url(${picture})` : undefined, backgroundSize: 'cover', backgroundPosition: 'center' }}
+      >
+        {!picture && <span className="text-xl">{preset.icon}</span>}
+        {selected && <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-amber-300 text-[11px] font-black text-black">✓</span>}
+      </button>
+    )
+  })
+
   return (
-    <SpellTabFrame isOpen={open} title="Ground texture" spellId="ground-texture" accentColor="#34d399" onClose={() => setOpen(false)} layoutKey="ground-texture-v1" defaultLayout={groundLayout}>
+    <SpellTabFrame isOpen={open} title="Ground texture" spellId="ground-texture" accentColor="#34d399" onClose={() => setOpen(false)} layoutKey="ground-texture-v1" defaultLayout={groundLayout}
+      renderPhone={props => (
+        <PhoneGroundFrame {...props}>
+          <div className="grid gap-1" data-ground-window="texture">
+            <div className="flex gap-1">
+              <KitChip className="!flex-1" data-ground-tool="paintbrush" pressed={groundTool === 'paintbrush'} onClick={() => setGroundTool('paintbrush')}>
+                <ToolPicture id="paintbrush" size={16} /> Brush
+              </KitChip>
+              <KitChip className="!flex-1" data-ground-tool="fullpaint" pressed={groundTool === 'fullpaint'} onClick={handlePickFullPaint}>
+                <ToolPicture id="fullpaint" size={16} /> Full paint
+              </KitChip>
+              <KitChip data-ground-undo disabled={!undoCount} onClick={undo}>Undo</KitChip>
+              <KitChip data-ground-clear tone="danger" aria-label="Clear painted ground" disabled={!painted} onClick={clearAllGroundTiles}>Clear</KitChip>
+            </div>
+            <div data-ground-gallery className="flex min-w-0 gap-1 overflow-x-auto overscroll-contain touch-pan-x">
+              {swatches}
+            </div>
+            {groundTool === 'paintbrush' && (
+              <div className="grid grid-cols-[auto_1fr_1fr_1fr_1.5fr] items-center gap-1">
+                <span>Size</span>
+                {[1, 3, 5].map(size => (
+                  <KitChip key={size} pressed={paintBrushSize === size} data-ground-brush-size={size} onClick={() => setPaintBrushSize(size)}>
+                    {size}×{size}
+                  </KitChip>
+                ))}
+                <KitChip data-ground-erase={groundErase ? '1' : '0'} pressed={groundErase} onClick={() => setGroundErase(!groundErase)}>Erase</KitChip>
+              </div>
+            )}
+            <div className="grid grid-cols-[auto_repeat(4,1fr)] items-center gap-1" data-ground-scale={paintBrushStretch}>
+              <span>Scale</span>
+              {[1, 2, 4, 8].map(scale => (
+                <KitChip key={scale} pressed={paintBrushStretch === scale} onClick={() => setPaintBrushStretch(scale)}>{scale}×</KitChip>
+              ))}
+            </div>
+          </div>
+        </PhoneGroundFrame>
+      )}
+    >
       <div className="space-y-3" data-ground-window="texture">
         <div className="flex gap-2">
           <ToolCard id="paintbrush" label="Paintbrush" icon="🖌️" color="#22d3ee" chosen={groundTool === 'paintbrush'} onPick={() => setGroundTool('paintbrush')} compact={phone} />
-          <ToolCard id="fullpaint" label="Full paint" icon="🪣" color="#fbbf24" chosen={groundTool === 'fullpaint'} onPick={() => setGroundTool('fullpaint')} compact={phone} />
+          <ToolCard id="fullpaint" label="Full paint" icon="🪣" color="#fbbf24" chosen={groundTool === 'fullpaint'} onPick={handlePickFullPaint} compact={phone} />
         </div>
 
         <div data-ground-gallery className="overflow-y-auto pr-1" style={{ maxHeight: phone ? '28dvh' : 'min(40vh, 300px)' }}>
           <div className={`grid gap-2 ${phone ? 'grid-cols-3' : 'grid-cols-4'}`}>
-            {presets.map(preset => {
-              const picture = presetPicture(preset)
-              const selected = chosen?.id === preset.id
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  title={preset.name}
-                  data-ground-texture={preset.id}
-                  aria-pressed={selected}
-                  onClick={() => enterPaintMode(preset.id)}
-                  className={`relative aspect-square overflow-hidden rounded-md border-2 transition hover:scale-[1.04] ${selected ? 'border-amber-300 shadow-[0_0_14px_rgba(251,191,36,0.55)]' : 'border-white/10 hover:border-white/30'}`}
-                  style={{ backgroundColor: preset.color, backgroundImage: picture ? `url(${picture})` : undefined, backgroundSize: 'cover', backgroundPosition: 'center' }}
-                >
-                  {!picture && <span className="text-xl">{preset.icon}</span>}
-                  {selected && <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-amber-300 text-[11px] font-black text-black">✓</span>}
-                </button>
-              )
-            })}
+            {swatches}
           </div>
         </div>
 
@@ -161,13 +267,20 @@ export function GroundTextureWindow() {
           ))}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2">
-          {!phone && <span className="kit-hint !text-[12.5px]">{hint}</span>}
-          {painted > 0 && (
-            <KitButton variant="danger" data-ground-clear onClick={clearAllGroundTiles} className="ml-auto text-[12px]" title={`${painted} painted tiles`}>
-              Clear painted ground
-            </KitButton>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+          {(!phone || !chosen) && <span className="kit-hint !text-[12.5px]">{hint}</span>}
+          <div className="ml-auto flex items-center gap-2">
+            {undoCount > 0 && (
+              <KitButton variant="plain" data-ground-undo onClick={undo} className="text-[12px]" title="Undo (Ctrl+Z)">
+                Undo
+              </KitButton>
+            )}
+            {painted > 0 && (
+              <KitButton variant="danger" data-ground-clear onClick={clearAllGroundTiles} className="text-[12px]" title={`${painted} painted tiles`}>
+                Clear painted ground
+              </KitButton>
+            )}
+          </div>
         </div>
       </div>
     </SpellTabFrame>
@@ -186,7 +299,7 @@ export function GroundElevationWindow() {
   const phone = useIsPhone()
 
   return (
-    <SpellTabFrame isOpen={open} title="Ground elevation" spellId="ground-elevation" accentColor="#fbbf24" onClose={() => setOpen(false)} layoutKey="ground-elevation-v1" defaultLayout={() => ({ ...groundLayout(), height: 380 })}>
+    <SpellTabFrame isOpen={open} title="Ground elevation" spellId="ground-elevation" renderPhone={props => <PhoneGroundFrame {...props} />} accentColor="#fbbf24" onClose={() => setOpen(false)} layoutKey="ground-elevation-v1" defaultLayout={() => ({ ...groundLayout(), height: 380 })}>
       <div className="space-y-3" data-ground-window="elevation">
         <div className="flex gap-2">
           <ToolCard id="raise" label="Raise" icon="⬆️" color="#4ade80" chosen={direction === 'up'} onPick={() => setDirection('up')} compact={phone} />

@@ -3,7 +3,7 @@
 // ░▒▓ THE OASIS UI KIT ▓▒░  (owner: Hipster; the how-to is this header)
 //
 // Every menu, popup, bubble, and window in the Oasis is built from these (standing rule, owner 23 Dec), so one setting
-// restyles all of them: Settings (top right) switches Glass, Forged, Parchment, and Rune (plus Glass see-through, blur,
+// restyles all of them: Settings (top right) switches Glass, Forged, Parchment, and Terminal (plus Glass see-through, blur,
 // and colour). Never ship hardcoded slate/black default bubbles or panels — always use the kit or `useKitStyle()` +
 // `data-kit-style` with rules for all four themes. Each element carries data-kit-style; its look lives in kit-css.ts.
 //
@@ -28,6 +28,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { KIT_CSS } from './kit-css'
+import { FORGED_PLATE_SLICE_URLS, PARCHMENT_BTN_URLS, PARCHMENT_SHEET_URL } from './theme-tokens'
 import { MENU_BLUR_MAX, MENU_STYLES, MENU_SWATCHES, DEFAULT_MENU_LOOK, setMenuLook, useMenuLook, type MenuStyleId, type ToggleLookId } from '@/lib/ui-kit/menu-look'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { CURSOR_SETS, type CursorSetId } from '@/lib/ui-kit/cursors'
@@ -73,6 +74,7 @@ export function KitPanel({ title, icon, onClose, headerExtra, children, classNam
     <div {...rest} data-kit-style={kit} className={cx('kit-panel', className)} style={style}>
       {(title || onClose || headerExtra) && (
         <div className="kit-panel-head">
+          {kit === 'terminal' && <span className="kit-panel-rain" aria-hidden="true">01 ﾊ 7A ﾐ 04 51 5 ﾈ 10 ｷ 9F ﾘ{'\n'}10 ﾑ 4E ﾋ 11 00 8 ｹ 01 ﾎ 3C ﾅ</span>}
           {icon}
           <div className="kit-panel-title">{title}</div>
           {headerExtra}
@@ -440,7 +442,11 @@ export function KitDialog({ open, title, children, actions, onClose, danger, wid
   return createPortal(
     <div className="kit-dialog-backdrop" style={{ zIndex: z }} data-kit-dialog onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
       <div ref={boxRef} role="dialog" aria-modal="true" aria-labelledby={titleId} data-kit-style={kit} data-danger={danger ? '1' : '0'} data-wide={wide ? '1' : undefined} className="kit-dialog kit-panel" onKeyDown={trapTab}>
-        <div className="kit-panel-head"><div id={titleId} className="kit-panel-title">{title}</div><KitCloseButton onClick={onClose} /></div>
+        <div className="kit-panel-head">
+          {kit === 'terminal' && <span className="kit-panel-rain" aria-hidden="true">01 ﾊ 7A ﾐ 04 51 5 ﾈ 10 ｷ 9F ﾘ{'\n'}10 ﾑ 4E ﾋ 11 00 8 ｹ 01 ﾎ 3C ﾅ</span>}
+          <div id={titleId} className="kit-panel-title">{title}</div>
+          <KitCloseButton onClick={onClose} />
+        </div>
         <div className="kit-dialog-body">{children}</div>
         {actions && <div className="kit-dialog-actions">{actions}</div>}
       </div>
@@ -498,7 +504,12 @@ export function kitPrompt(options: { title: ReactNode; body?: ReactNode; label?:
 
 /** Mounted once (Scene.tsx); shows what kitConfirm, kitAlert and kitPrompt ask. */
 /** Every picture the kit's styles draw (public/ui/rail). */
-const KIT_PICTURES = ['banner', 'divider-1', 'divider-2', 'divider-3', 'divider-4', 'frame-9', 'frame-large', 'frame-ornament-bottom', 'frame-ornament-top', 'parchment-gold', 'parchment-slate', 'parchment-stone', 'parchment-vine', 'parchment-wood', 'plate-blue', 'plate-ember', 'plate-gold', 'plate-green', 'plate-red', 'plate-silver', 'plate-violet'].map(name => `/ui/rail/${name}.png`)
+const KIT_PICTURES = [
+  ...['banner', 'divider-1', 'divider-2', 'divider-3', 'divider-4', 'frame-9', 'frame-large', 'frame-ornament-bottom', 'frame-ornament-top', 'parchment-gold', 'parchment-slate', 'parchment-stone', 'parchment-vine', 'parchment-wood', 'plate-blue', 'plate-ember', 'plate-gold', 'plate-green', 'plate-red', 'plate-silver', 'plate-violet'].map(name => `/ui/rail/${name}.png`),
+  ...FORGED_PLATE_SLICE_URLS,
+  PARCHMENT_SHEET_URL,
+  ...PARCHMENT_BTN_URLS,
+]
 
 export function KitConfirmHost() {
   const request = useSyncExternalStore(fn => { confirmListeners.add(fn); return () => { confirmListeners.delete(fn) } }, () => pending, () => null)
@@ -571,12 +582,20 @@ export function KitLookControls({ showStyle = true }: { showStyle?: boolean }) {
     return () => window.removeEventListener('pointerdown', onDown, { capture: true })
   }, [open])
   const label = 'mb-0.5 text-[9px] font-bold uppercase tracking-[0.12em] opacity-60'
+  const selectCls =
+    look.style === 'parchment'
+      ? 'h-[22px] rounded border border-[#6b4423] bg-[#faf1db] px-1.5 text-[11px] text-[#241508]'
+      : look.style === 'terminal'
+        ? 'h-[22px] rounded-none border border-[#22c55e] bg-[#030805] px-1.5 font-mono text-[11px] text-[#dcfce7]'
+        : look.style === 'glass'
+          ? 'h-[22px] rounded border border-sky-200/40 bg-[#0c1626]/70 px-1.5 text-[11px] text-[#f8fcff]'
+          : 'h-[20px] rounded border border-white/25 bg-black/50 px-1 text-[11px] text-white'
   return (
     <div className="ml-auto flex shrink-0 items-end gap-3 [@media(max-width:700px)_and_(min-height:481px)]:order-4 [@media(max-width:700px)_and_(min-height:481px)]:ml-0 [@media(max-height:480px)_and_(pointer:coarse)]:hidden" data-kit-look-controls data-settings-look-controls>
       {showStyle && (
         <label className="flex flex-col" data-settings-look="style">
           <span className={label}>Menus</span>
-          <select value={look.style} onChange={event => setMenuLook({ style: event.target.value as MenuStyleId })} className="h-[20px] rounded border border-white/25 bg-black/50 px-1 text-[11px] text-white" title="One style for every menu">
+          <select value={look.style} onChange={event => setMenuLook({ style: event.target.value as MenuStyleId })} className={selectCls} title="One style for every menu">
             {MENU_STYLES.map(style => <option key={style.id} value={style.id}>{style.label}</option>)}
           </select>
         </label>
@@ -584,19 +603,19 @@ export function KitLookControls({ showStyle = true }: { showStyle?: boolean }) {
       {/* Not on a touch screen: there is no mouse cursor to pick (Hipster, 14 Dec). */}
       <label className="flex flex-col [@media(pointer:coarse)]:hidden" data-settings-look="cursor">
         <span className={label}>Cursor</span>
-        <select value={look.cursor} onChange={event => setMenuLook({ cursor: event.target.value as CursorSetId })} className="h-[20px] rounded border border-white/25 bg-black/50 px-1 text-[11px] text-white" title="The mouse cursors (all of them side by side in Experiments)">
+        <select value={look.cursor} onChange={event => setMenuLook({ cursor: event.target.value as CursorSetId })} className={selectCls} title="The mouse cursors (all of them side by side in Experiments)">
           {CURSOR_SETS.map(set => <option key={set.id} value={set.id}>{set.label}</option>)}
         </select>
       </label>
       {look.style === 'glass' && (
-        <div className="flex items-end gap-3 max-[700px]:hidden" data-settings-look-glass>
+        <div className="flex items-end gap-2.5 max-[700px]:hidden" data-settings-look-glass>
           <label className="flex flex-col gap-0.5" data-settings-look="blur">
             <span className={`${label} flex justify-between gap-2`}><span>Blur</span><span className="tabular-nums">{look.blur}</span></span>
-            <input type="range" min={0} max={MENU_BLUR_MAX} step={1} value={look.blur} onChange={event => setMenuLook({ blur: Number(event.target.value) })} className="h-3 w-[100px] cursor-pointer accent-violet-300" aria-label="Blur" />
+            <input type="range" min={0} max={MENU_BLUR_MAX} step={1} value={look.blur} onChange={event => setMenuLook({ blur: Number(event.target.value) })} className="h-3 w-[78px] cursor-pointer accent-sky-300" aria-label="Blur" />
           </label>
           <label className="flex flex-col gap-0.5" data-settings-look="transparency">
             <span className={`${label} flex justify-between gap-2`}><span>See-through</span><span className="tabular-nums">{look.transparency}%</span></span>
-            <input type="range" min={0} max={100} step={1} value={look.transparency} onChange={event => setMenuLook({ transparency: Number(event.target.value) })} className="h-3 w-[100px] cursor-pointer accent-violet-300" aria-label="See-through" />
+            <input type="range" min={0} max={100} step={1} value={look.transparency} onChange={event => setMenuLook({ transparency: Number(event.target.value) })} className="h-3 w-[78px] cursor-pointer accent-sky-300" aria-label="See-through" />
           </label>
           <div ref={boxRef} className="relative">
             <div className={label}>Colour</div>

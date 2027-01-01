@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { isOasisAdmin, getOasisMode, getRequiredOasisUserId } from '@/lib/session'
 import {
+  canEditWorldSettings,
   canReadWorld,
   getWorldWriteDecision,
   type WorldAccessContext,
@@ -58,6 +59,7 @@ export async function GET(request: Request) {
     userId,
     canRead: true,
     canWrite: getWorldWriteDecision(ctx, subject) === 'write',
+    canEditSettings: canEditWorldSettings(ctx, subject),
     pvpEnabled: world.pvpEnabled === true,
     ...(admin ? { admin: true } : {}),
     iat: now,
@@ -69,6 +71,7 @@ export async function GET(request: Request) {
     claim: signRoomJoinClaim(claim),
     userId,
     canWrite: claim.canWrite,
+    canEditSettings: claim.canEditSettings === true,
     pvpEnabled: claim.pvpEnabled,
     expiresAt: new Date(claim.exp).toISOString(),
   })

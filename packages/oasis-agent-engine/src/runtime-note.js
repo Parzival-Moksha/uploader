@@ -18,17 +18,56 @@ const inset = (s) => plain(s).split(BREAK).join('\n ');
 export function handoverSlug(name) {
   return String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
-/** The agent's handover file, or null when that docs folder has none. text is capped. */
-export function readHandover(docsDir, name, { maxChars = 12000 } = {}) {
+/** What a hand-over takes of the handover file at most, in characters (the longest one in daily use has 25,000). */
+export const HANDOVER_CHARS = 30_000;
+const RESUME = /^#{1,4} .*\b(?:resume|pick (?:it )?up|carry on|next steps?)\b.*$/im;
+
+/**
+ * A handover file in at most `max` characters: whole, or its front, its end and the part on how to resume, at whole
+ * lines, with what is missing said in between (31 Dec: the front alone lost the newest entries and "How to resume").
+ */
+export function fitHandover(text, max) {
+  if (text.length <= max) return text;
+  const room = Math.max(200, max - 200); // the marks
+  const down = (i) => { const n = text.lastIndexOf('\n', i); return n > 0 && i - n < 400 ? n + 1 : i; };
+  const up = (i) => { const n = text.indexOf('\n', i); return n >= 0 && n - i < 400 ? n + 1 : i; };
+  const parts = [];
+  const m = RESUME.exec(text);
+  if (m) {
+    const next = text.slice(m.index + m[0].length).search(/^#{1,4} /m);
+    const end = next < 0 ? text.length : m.index + m[0].length + next;
+    const most = m.index + Math.floor(room * 0.4);
+    parts.push([m.index, end <= most ? end : Math.max(m.index + 1, down(most))]);
+  }
+  const left = room - (m ? parts[0][1] - parts[0][0] : 0);
+  parts.push([0, Math.max(1, down(Math.floor(left * 0.55)))], [Math.min(text.length - 1, up(text.length - Math.floor(left * 0.45))), text.length]);
+  parts.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let at = 0;
+  for (const [from, to] of parts) {
+    if (from > at) out += `${out.endsWith('\n') ? '' : '\n'}(… ${from - at} characters left out; they stand in the file …)\n`;
+    if (to > at) { out += text.slice(Math.max(at, from), to); at = to; }
+  }
+  return out;
+}
+
+/** The agent's handover file, or null when that docs folder has none. clean takes secrets out before fitHandover cuts it. */
+export function readHandover(docsDir, name, { maxChars = HANDOVER_CHARS, clean = (t) => t } = {}) {
   const slug = handoverSlug(name);
   if (!slug || !docsDir) return null;
   const file = path.join(docsDir, 'handover', `${slug}.md`);
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch { return null; }
-  const trimmed = text.trim();
+  const trimmed = clean(text.trim());
   if (!trimmed) return null;
-  const cut = trimmed.length > maxChars;
-  return { file, slug, text: cut ? `${trimmed.slice(0, maxChars)}…` : trimmed };
+  return { file, slug, text: fitHandover(trimmed, maxChars) };
+}
+
+/** The newest day files of docs/said (what he said to all agents), yesterday's and today's where they are there, newest first. */
+export function saidFiles(docsDir, now = Date.now()) {
+  if (!docsDir) return [];
+  const day = (back) => { const d = new Date(now); d.setDate(d.getDate() - back); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.md`; };
+  return [day(0), day(1)].map((f) => path.join(docsDir, 'said', f)).filter((f) => fs.existsSync(f));
 }
 // The exact name, trimmed and case-folded only (Merge Goat's LOW on 2e2e449d: 'Hermes builder' never reads 'HermesBuilder''s words).
 const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
@@ -102,7 +141,7 @@ export function namedRefs(messages, { hashes = 6, branches = 3 } = {}) {
 }
 
 // The sentences a brief opens its sections with, so a stored brief can be taken apart again.
-const SECTION = /The last messages of your thread:|The older part of your thread|What did not fit into the thread below whole|Before that stretch,|The rest of your thread|Your open missions:|What you named last:|Your old thread lies|That \w+ thread lies|Your thread on disk|This is a brief the engine wrote|Carry on from here/;
+const SECTION = /The last messages of your thread:|The older part of your thread|What did not fit into the thread below whole|Before that stretch,|The rest of your thread|Your open missions:|What you named last:|Your old thread lies|That \w+ thread lies|Your thread on disk|What he said lately to any agent|This is a brief the engine wrote|Carry on from here/;
 /**
  * A brief as it is kept for the next move: the handover file goes (it is read fresh at every move, and a second hop used to
  * spend its first 3,500 characters on a copy of it, cutting the real requests off: Hipster, 17 Dec), and so does the
@@ -118,6 +157,8 @@ export function condenseBrief(brief) {
 }
 
 const hm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
+const dayHm = (ms) => { const d = new Date(ms); return `${d.getDate()}.${d.getMonth() + 1}. ${hm(ms)}`; };
 
 const CARRY_ON_END = 'Carry on from here; nobody needs to repeat themselves.]';
 const DROPPED_END = 'He stopped your last job and dropped it: do not take it up again unless he asks for it. Go by the message this note comes with.]';
@@ -157,7 +198,7 @@ export function restartNote({ name, why, thread, files = [], all = false }) {
  * said and was answered before that, with the rest cut short, all: nothing is missing }.
  * dropped: the last word in it is that he stopped its job and dropped it: nothing is left to carry on.
  */
-export function moveNote({ name, from, to, said = [], work = [], messages = null, handover = null, oldThread = null, back = false, missions = [], refs = null, summary = null, summaryBy = null, coverage = null, his = null, earlier = null, toModel = null, fromModel = null, asks = [], files = [], thread = null, dropped = false }) {
+export function moveNote({ name, from, to, said = [], work = [], messages = null, handover = null, oldThread = null, back = false, missions = [], refs = null, summary = null, summaryBy = null, coverage = null, his = null, earlier = null, toModel = null, fromModel = null, asks = [], files = [], thread = null, dropped = false, saidIn = [] }) {
   // The runtime alone says little: Gemini's Antigravity runs Claude Opus too (Quentin, 9 Dec). Name the model when it is known.
   const onTo = toModel ? `${to} (model ${plain(toModel)})` : to;
   const onFrom = fromModel ? `${from} (model ${plain(fromModel)})` : from;
@@ -166,6 +207,7 @@ export function moveNote({ name, from, to, said = [], work = [], messages = null
     ? `[Oasis move: you, ${name}, are back on ${onTo}, in the session you had here before; meanwhile you ran on ${onFrom}, in a thread this session never saw. You talk with the owner of this Oasis and its agents, as before.`
     : `[Oasis move: you, ${name}, now run on ${onTo} (until now ${onFrom}). Same agent: your name, body, card, folder, memory and world tools stay; your earlier thread stays on ${from} and this session has not seen it. You talk with the owner of this Oasis and its agents.`);
   if (files.length) parts.push(`Your thread on disk, whole and exact, newest first (read only: search it for anything older or for the full output of a tool, never write to it; JSON, one event per line; opening it may ask for a permission): ${files.map((f) => `${plain(f.file)} (${f.runtime})`).join(' ; ')}`);
+  if (saidIn.length) parts.push(`What he said lately to any agent, by day, newest first: ${saidIn.map(plain).join(' ; ')} (a place to look; it is written now and then, so the last hours can be missing, and entries can be shortened).`);
   // Early in the note on purpose: the next move keeps only the front of this brief (`earlier`, below).
   if (asks.length) parts.push(`What he asked of you, oldest first, as excerpts of up to 400 characters each, in his words (kept in front so the requests survive across moves): ${asks.map((m) => plain(m)).join(' | ')}`);
   if (said.length) parts.push(`${back ? 'What he said to you while you were away' : 'The last things he said to you'}, in his own words: ${said.map((s) => `(${hm(s.at)}) "${s.text}"`).join(' ')}`);
@@ -185,7 +227,7 @@ export function moveNote({ name, from, to, said = [], work = [], messages = null
   // The brief it was given at the move before this one: a second hop would otherwise know only the stretch it just left.
   if (earlier) parts.push(`Before that stretch, at your last move, you were given this brief (kept so nothing is lost across two moves): ${inset(condenseBrief(String(earlier).replace(/^\[Oasis move:\s*/, '').replace(/\]\s*$/, ''))).slice(0, 6000)}`);
   const how = 'oldest first. Whoever speaks stands at the start of a line, and their further lines begin with a space; "- " is a tool you used, "== " a time';
-  if (thread?.before) parts.push(`Your thread${thread.text ? ' before its newest part' : ''}: what the owner said and what you answered, as far back as it fits; other messages cut short ("characters left out"), some left out; ${how}:\n${thread.before}`);
+  if (thread?.before) parts.push(`Your thread${thread.text ? ' before its newest part' : ''}: what the owner said and what you answered, as far back as it fits; other messages cut short ("characters left out"), some left out;${thread.hisFrom ? ` every word he said to you since ${dayHm(thread.hisFrom)} stands here or in the newest part, whole;` : ''} ${how}:\n${thread.before}`);
   if (thread?.text) parts.push(`${thread.all ? `Your ${back ? `thread on ${from}` : 'whole thread'}` : 'The newest part of your thread'}, word for word, ${thread.before ? 'the same way' : how}:\n${thread.text}`);
   if (thread) parts.push('Here your thread ends.');
   if (missions.length) parts.push(`Your open missions: ${missions.map((m) => `${plain(m.title)} (${m.file}, ${plain(m.state)})`).join('; ')}.`);
@@ -198,7 +240,7 @@ export function moveNote({ name, from, to, said = [], work = [], messages = null
 
 /** The summary that was missing at a move, written later (late-summary.js). his, rest: { text, coverage } or null. */
 export function lateNote({ from, to, movedAt, writtenAt, his = null, rest = null }) {
-  const at = (ms) => { const d = new Date(ms); return `${d.getDate()}.${d.getMonth() + 1}. ${hm(ms)}`; };
+  const at = dayHm;
   return [
     `[Oasis move: the summary that was missing when you moved from ${plain(from)} to ${plain(to)} on ${at(movedAt)}. No model could read your older thread then, so your hand-over note held excerpts taken by code. A small model has read it now (${at(writtenAt)}); this takes the place of those excerpts.`,
     `It ends at your move. Everything you did, heard or were told since then is newer and counts more. What it calls open may be done by now: check before you start on it, and do nothing a second time.`,

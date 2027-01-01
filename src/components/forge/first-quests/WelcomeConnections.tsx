@@ -8,6 +8,7 @@ import { useSyncExternalStore } from 'react'
 import { KitButton, KitCard, KitChip, KitCopyLine, KitPanel } from '@/components/ui-kit'
 import { openKeychain } from '@/components/village/keychain-store'
 import { kindStates, useEngineRuntimes } from '@/components/village/summon-runtimes'
+import type { DesktopAppReport } from '@/lib/village/cli-install-spec'
 import type { RuntimeReport } from '@/lib/village/runtime-check'
 import { askSummonDefaults } from '@/lib/village/ask-summon-defaults'
 import { isHandheld, signInGuide, type KnownSystem } from '@/lib/village/install-guides'
@@ -44,10 +45,10 @@ function Quiet({ onClick, children, ...data }: { onClick: () => void; children: 
 export function WelcomeConnections() {
   const quests = useSyncExternalStore(subscribeFirstQuests, getFirstQuests, getFirstQuests)
   const handed = useSyncExternalStore(subscribeConnections, connectionsHandedOff, () => true)
-  const show = quests.welcoming && welcomeConnectionsApply() && !handed
+  const show = (quests.welcoming || (quests.active && quests.choice === 'steps')) && welcomeConnectionsApply() && !handed
   const connected = useOasisStore(s => s.agentEngine.connection.status === 'open')
   const engine = useEngineRuntimes(show, connected)
-  const [page, setPage] = useState<{ runtimes?: RuntimeReport; system: KnownSystem } | null>(null)
+  const [page, setPage] = useState<{ runtimes?: RuntimeReport; desktopApps?: DesktopAppReport; system: KnownSystem } | null>(null)
   const [step, setStep] = useState<'harness' | 'keys'>('harness')
   const [more, setMore] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -82,13 +83,13 @@ export function WelcomeConnections() {
 
   useEffect(() => {
     if (!show) return
-    return askSummonDefaults<{ runtimes: RuntimeReport; platform?: string }>((data, system) => setPage({ runtimes: data?.runtimes, system }))
+    return askSummonDefaults<{ runtimes: RuntimeReport; desktopApps?: DesktopAppReport; platform?: string }>((data, system) => setPage({ runtimes: data?.runtimes, desktopApps: data?.desktopApps, system }))
   }, [show])
 
   const system = page?.system ?? null
   const nobodyAnswers = Boolean(page && !page.runtimes && !connected && !engine.report)
   const tiles = useMemo(
-    () => connectionTiles(kindStates(engine.report, page?.runtimes, engine.refused, system, isHandheld()), nobodyAnswers),
+    () => connectionTiles(kindStates(engine.report, page?.runtimes, engine.refused, system, isHandheld(), page?.desktopApps), nobodyAnswers),
     [engine.report, engine.refused, page, system, nobodyAnswers],
   )
 
@@ -112,10 +113,10 @@ export function WelcomeConnections() {
                 : 'Agents in the Oasis run on an AI plan you already have. Set up the one you use, or press Skip and look around first: you can do this later under Agents.'}</p>
               <div className="grid grid-cols-2 gap-2.5 max-[700px]:grid-cols-1">
                 {tiles.map(tile => (
-                  <KitCard key={tile.id} className="!flex min-w-0 flex-col gap-1.5" data-connection-harness={tile.id} data-connection-presence={tile.presence}>
+                  <KitCard key={tile.id} className="!flex min-w-0 flex-col gap-1.5" data-connection-harness={tile.id} data-connection-presence={tile.presence} data-desktop-app={tile.desktopApp ? 'found' : undefined}>
                     <div className="flex min-w-0 items-baseline justify-between gap-3">
                       <span className="kit-card-title !mb-0">{tile.label}</span>
-                      <span className="min-w-0 text-right text-[13px] leading-tight opacity-75">{tile.note}</span>
+                      <span className="min-w-0 text-right text-[13px] leading-tight opacity-75">{tile.desktopApp ? `${tile.desktopApp} detected` : tile.note}</span>
                     </div>
                     <p className="text-[15px] leading-snug" data-connection-step="">{action && tile.presence === 'installed' && canSendReply(tile.id) ? action : tile.step}</p>
                     {tile.line ? <KitCopyLine line={tile.line} data-connection-line="" /> : null}

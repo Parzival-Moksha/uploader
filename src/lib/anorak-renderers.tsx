@@ -512,8 +512,16 @@ function boldCloseIdx(text: string, from: number): number {
 /** A thread may draw a link or picture itself (the village thread does): undefined keeps the usual rendering. */
 export const MdTargetContext = createContext<((target: { image: boolean; url: string; label: string }) => React.ReactNode | undefined) | null>(null)
 
+/** A thread may upgrade plain text or inline code spans (e.g. clickable Mindcraft mission links): undefined keeps the usual rendering. */
+export const MdInlineContext = createContext<((text: string, kind: 'text' | 'code') => React.ReactNode | undefined) | null>(null)
+
 function MdTarget({ image, url, label, children }: { image: boolean; url: string; label: string; children: React.ReactNode }) {
   const own = useContext(MdTargetContext)?.({ image, url: url.trim(), label })
+  return <>{own === undefined ? children : own}</>
+}
+
+function MdInline({ kind, text, children }: { kind: 'text' | 'code'; text: string; children: React.ReactNode }) {
+  const own = useContext(MdInlineContext)?.(text, kind)
   return <>{own === undefined ? children : own}</>
 }
 
@@ -557,7 +565,7 @@ export function renderInline(text: string, allowItalic = true): React.ReactNode 
     if (italicIdx !== -1) candidates.push({ type: 'italic', idx: italicIdx })
 
     if (candidates.length === 0) {
-      parts.push(<span key={key++}>{remaining}</span>)
+      parts.push(<MdInline key={key++} kind="text" text={remaining}><span>{remaining}</span></MdInline>)
       break
     }
 
@@ -566,7 +574,8 @@ export function renderInline(text: string, allowItalic = true): React.ReactNode 
 
     // Push text before the match
     if (first.idx > 0) {
-      parts.push(<span key={key++}>{remaining.slice(0, first.idx)}</span>)
+      const before = remaining.slice(0, first.idx)
+      parts.push(<MdInline key={key++} kind="text" text={before}><span>{before}</span></MdInline>)
     }
 
     if (first.type === 'img' && imgMatch) {
@@ -631,20 +640,25 @@ export function renderInline(text: string, allowItalic = true): React.ReactNode 
     } else if (first.type === 'code') {
       const closeIdx = remaining.indexOf('`', codeIdx + 1)
       if (closeIdx === -1) {
-        parts.push(<span key={key++}>{remaining.slice(first.idx)}</span>)
+        const rest = remaining.slice(first.idx)
+        parts.push(<MdInline key={key++} kind="text" text={rest}><span>{rest}</span></MdInline>)
         remaining = ''
         break
       }
+      const codeText = remaining.slice(codeIdx + 1, closeIdx)
       parts.push(
-        <code key={key++} className="px-1 py-0.5 rounded text-sky-300" style={{ background: 'rgba(56,189,248,0.1)' }}>
-          {remaining.slice(codeIdx + 1, closeIdx)}
-        </code>
+        <MdInline key={key++} kind="code" text={codeText}>
+          <code className="px-1 py-0.5 rounded text-sky-300" style={{ background: 'rgba(56,189,248,0.1)' }}>
+            {codeText}
+          </code>
+        </MdInline>
       )
       advance(closeIdx + 1)
     } else if (first.type === 'bold') {
       const closeIdx = boldCloseIdx(remaining, boldIdx + 2)
       if (closeIdx === -1) {
-        parts.push(<span key={key++}>{remaining.slice(first.idx)}</span>)
+        const rest = remaining.slice(first.idx)
+        parts.push(<MdInline key={key++} kind="text" text={rest}><span>{rest}</span></MdInline>)
         remaining = ''
         break
       }

@@ -5,6 +5,14 @@ export const POOL_SAFETY_MARGIN = 0.15; // 15% reserve -> 85% trigger (149,708 o
 export const MIN_COMPACTABLE_TOKENS = 30000;
 export const BUSY_TURN_HEADROOM_TOKENS = 16384;
 export const POOL_WAIT_TIMEOUT_MS = 120000;
+/**
+ * A compaction is over when Pi says so, never when a clock runs out (Conrad, 31 Dec: on Glimmer 61k took 90.8 s, 102k
+ * 165.8 s, 196k 369 s; the old 90 s timeout let the next prompt in while Pi still compacted, and Pi refused it: the turn
+ * was lost). Only one still open after this long is ended for it: its process is started again once (hermes.js piRecover).
+ */
+export const COMPACT_RECOVERY_MS = 15 * 60_000;
+/** A peer that waits for a compaction waits this much longer than the recovery, then goes on anyway (the last resort). */
+export const COMPACT_WAIT_GRACE_MS = 60_000;
 
 /** Normalized pool key from an endpoint's baseUrl so peers sharing one llama-server coordinate together. */
 export function poolKeyFor(endpoint) {

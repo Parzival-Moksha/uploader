@@ -62,6 +62,11 @@ export class ActiveBolt extends Schema {
   @type('number') damage = 14
   @type('number') spawnedAt = 0
   @type('number') seed = 0
+  /** VR controller tip. Last, so every field before it keeps its number. hasHand is false for a mouse, phone or agent cast, and for a tip further than 1 m from the start; hx/hy/hz are then unused. */
+  @type('boolean') hasHand = false
+  @type('number') hx = 0
+  @type('number') hy = 0
+  @type('number') hz = 0
 }
 
 export class WorldRoomState extends Schema {

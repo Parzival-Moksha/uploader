@@ -78,13 +78,14 @@ export function WorldGrid({ worlds, current, viewer, hosted, look, details, onVi
     <div className="world-grid" data-world-list="">
       {worlds.map(world => {
         const here = world.id === current
+        const detail = details(world)
         return (
           <button type="button" className="kit-card world-card" data-kit-style={look} data-world-card={world.id}
             aria-current={here ? 'location' : undefined} disabled={here} key={world.id} onClick={() => onVisit(world.id)}>
             <WorldThumbnail id={world.id} icon={world.icon} thumbnailUrl={world.thumbnailUrl} viewer={viewer} hosted={hosted} />
             <span className="min-w-0 flex-1">
               <span className="world-card-title" title={world.name}>{world.name}</span>
-              <span className="mt-1 block truncate text-[12px] leading-4 opacity-80">{details(world)}</span>
+              {detail ? <span className="mt-1 block truncate text-[12px] leading-4 opacity-80">{detail}</span> : null}
             </span>
             {here ? <span className="world-here">Here</span> : (
               <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" className="shrink-0 opacity-60">
@@ -107,6 +108,7 @@ export const WORLD_MENU_CSS = `
 }
 .world-menu[data-kit-style="parchment"] { --world-mark: #804118; --world-wash: rgba(166,99,36,.12); }
 .world-menu[data-kit-style="glass"] { --world-mark: var(--kit-accent,#9ce2ff); --world-wash: rgba(103,206,255,.13); }
+.world-menu[data-kit-style="terminal"] { --world-mark: #4ade80; --world-wash: rgba(34,197,94,.16); }
 .world-menu .world-scroll {
   min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
   padding: 6px 12px 12px; scrollbar-width: thin; scrollbar-color: var(--world-mark) transparent;

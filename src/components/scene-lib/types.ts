@@ -51,7 +51,6 @@ export interface OasisSettings {
   fov: number                 // Camera FOV in degrees (30-120, default 75)
   // ─═̷─═̷─🔲 VISUAL ─═̷─═̷─🔲
   showGrid: boolean           // Toggle the infinite helper grid
-  rp1Mode: boolean            // Ready Player 1 — exploration-only, hide all editing UI
   // ─═̷─═̷─⚔ BOLT LAB ─═̷─═̷─⚔
   // Visual design selectors per combat spell. Letters map to design names in
   // the BoltLayer registry (e.g. firebolt A = "Comet Tail", B = "Solar Flare",

@@ -3,14 +3,18 @@
 // Works on a phone: one big field, one big button. Needs only the oasis_session cookie (/api/session/init sets it).
 
 import { useState } from 'react'
+import { type FormHallLayout } from '@/lib/google-form-hall'
+import { FormLayoutPicker } from '@/components/forge/FormLayoutPicker'
 
 type Made = { worldUrl: string; qrUrl?: string; worldName: string; fieldCount: number }
 
 export function FormsMaker() {
   const [url, setUrl] = useState('')
+  const [layout, setLayout] = useState<FormHallLayout>('hall')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [made, setMade] = useState<Made | null>(null)
+  const [copied, setCopied] = useState(false)
 
   async function make(event: React.FormEvent) {
     event.preventDefault()
@@ -25,7 +29,7 @@ export function FormsMaker() {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ formUrl }),
+        body: JSON.stringify({ formUrl, layout }),
       })
       const result = await response.json().catch(() => null) as { ok?: boolean; message?: string; worldUrl?: string; qrUrl?: string; worldName?: string; fieldCount?: number } | null
       if (!response.ok || !result?.ok || !result.worldUrl) {
@@ -68,10 +72,11 @@ export function FormsMaker() {
             aria-label="Google Form link"
             style={{ width: '100%', boxSizing: 'border-box', padding: '16px 16px', fontSize: 16, color: '#fff', background: '#12102a', border: '1px solid #3b3566', borderRadius: 12, outline: 'none' }}
           />
+          <FormLayoutPicker value={layout} onChange={setLayout} disabled={busy} />
           <button
             type="submit"
             disabled={busy || !url.trim()}
-            style={{ width: '100%', marginTop: 12, padding: '16px', fontSize: 18, fontWeight: 700, color: '#0b0a1a', background: busy ? '#7dd3fc' : 'linear-gradient(90deg,#22d3ee,#a78bfa)', border: 0, borderRadius: 12, cursor: busy ? 'wait' : 'pointer', opacity: url.trim() ? 1 : 0.55 }}
+            style={{ width: '100%', marginTop: 14, padding: '16px', fontSize: 18, fontWeight: 700, color: '#0b0a1a', background: busy ? '#7dd3fc' : 'linear-gradient(90deg,#22d3ee,#a78bfa)', border: 0, borderRadius: 12, cursor: busy ? 'wait' : 'pointer', opacity: url.trim() ? 1 : 0.55 }}
           >
             {busy ? 'Building the hall...' : 'Build my 3D form'}
           </button>
@@ -81,9 +86,23 @@ export function FormsMaker() {
           <div style={{ marginTop: 24, padding: 18, background: '#12102a', border: '1px solid #34d399', borderRadius: 14 }}>
             <div style={{ fontWeight: 700, fontSize: 18 }}>{made.worldName}</div>
             <div style={{ color: '#b4b3cc', margin: '4px 0 14px' }}>{made.fieldCount} gate{made.fieldCount === 1 ? '' : 's'} ready. Share the link or the code.</div>
-            <a href={made.worldUrl} style={{ display: 'block', textAlign: 'center', padding: '14px', fontSize: 17, fontWeight: 700, color: '#0b0a1a', background: '#34d399', borderRadius: 12, textDecoration: 'none' }}>
-              Walk in
-            </a>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <a href={made.worldUrl} style={{ flex: '1 1 auto', display: 'block', textAlign: 'center', padding: '14px', fontSize: 17, fontWeight: 700, color: '#0b0a1a', background: '#34d399', borderRadius: 12, textDecoration: 'none' }}>
+                Walk in
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(made.worldUrl).then(() => {
+                    setCopied(true)
+                    window.setTimeout(() => setCopied(false), 1800)
+                  }).catch(() => { window.prompt('Copy this link', made.worldUrl) })
+                }}
+                style={{ padding: '14px 16px', fontSize: 15, fontWeight: 700, color: '#f4f4fb', background: '#1e1b3a', border: '1px solid #3b3566', borderRadius: 12, cursor: 'pointer' }}
+              >
+                {copied ? 'Copied' : 'Copy link'}
+              </button>
+            </div>
             <div style={{ marginTop: 12, wordBreak: 'break-all', fontSize: 14, color: '#7dd3fc' }}>{made.worldUrl}</div>
             {made.qrUrl ? <img src={made.qrUrl} alt="QR code for the world" width={160} height={160} style={{ display: 'block', marginTop: 12, borderRadius: 8, background: '#fff' }} /> : null}
           </div>

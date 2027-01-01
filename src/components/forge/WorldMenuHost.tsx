@@ -48,6 +48,8 @@ export function WorldMenuHost({ actionLogControl, variant }: { actionLogControl?
 
   // Keep rail-menu exclusion active while the chunk is still loading so opening another rail
   // menu (e.g., Character) cancels pendingOpen instead of getting hijacked when WorldMenu arrives.
+  // Do NOT engage usePhoneFullPanel while pending: the World rail button stays visible as a touch
+  // cancel until WorldMenu actually mounts with its own Close button.
   useRailMenuExclusion('world', !childMounted && pendingOpen, cancelPendingOpen)
 
   // Keep listening for `oasis:open-online-worlds` until WorldMenu actually mounts its own listener,
@@ -89,6 +91,7 @@ export function WorldMenuHost({ actionLogControl, variant }: { actionLogControl?
           }
         }}
         aria-label="World menu"
+        data-rail-button="world"
         data-oasis-tooltip="World"
         className="oasis-tooltip"
         label="World"

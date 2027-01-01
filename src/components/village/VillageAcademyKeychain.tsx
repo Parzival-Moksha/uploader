@@ -26,6 +26,13 @@ const GROUPS: Array<{ title: string; kinds: AcademyKeyKind[]; color: AcademyKeyK
   { title: 'Accounts', kinds: ['account', 'hardware'], color: 'account' },
 ]
 const HAVE = '#34d399'
+const PARCHMENT_HAVE = '#065f46'
+const PARCHMENT_KEY_COLOR: Record<AcademyKeyKind, string> = {
+  subscription: '#7c2d12',
+  api: '#1e3a8a',
+  account: '#5b21b6',
+  hardware: '#5b21b6',
+}
 // Three tabs (the owner, 30 Nov: "I don't know the difference between missing and unknown"): what you hold, and
 // what to get; a key no script can see is "to get", marked "not checked".
 type Filter = 'all' | 'mine' | 'get'
@@ -153,7 +160,7 @@ function KeyCard({ item, focused = false }: { item: KeychainKeyView; focused?: b
           <div className="text-[16px] font-bold leading-tight">{item.name}</div>
           <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-[11.5px]">
             {held || reported
-              ? <span data-key-state="have" className="font-bold" style={{ color: HAVE }}>✓ Have</span>
+              ? <span data-key-state="have" className="font-bold" style={{ color: kitStyle === 'parchment' ? PARCHMENT_HAVE : HAVE }}>✓ Have</span>
               : item.state === 'unknown'
                 ? <span data-key-state="not-checked" className="opacity-70" title="No script can see this one on your machine: press I have it if you do">To get · not checked</span>
                 : <span data-key-state="to-get" className="opacity-70">To get</span>}
@@ -178,12 +185,12 @@ function KeyCard({ item, focused = false }: { item: KeychainKeyView; focused?: b
         <div className="mt-2 flex flex-col gap-1 text-[11.5px] leading-snug">
           {item.found.map((found, index) => (
             <div key={index} title={found.file}>
-              <span className="mr-1 font-bold" style={{ color: HAVE }}>✓ found:</span>
+              <span className="mr-1 font-bold" style={{ color: kitStyle === 'parchment' ? PARCHMENT_HAVE : HAVE }}>✓ found:</span>
               {found.source === 'env-file' ? <><span className="font-mono font-bold">{found.name}</span><span className="opacity-70"> in {found.file}</span></> : found.label}
             </div>
           ))}
           {item.spells.length > 0 && <div className="opacity-85"><span className="mr-1 opacity-70">{held ? 'spells it opens:' : 'spells waiting for it:'}</span>{item.spells.join(', ')}</div>}
-          {blocked.length > 0 && <div className="font-bold"><span className="mr-1" style={{ color: '#fb7185' }}>blocks:</span>{blocked.map(skill => skill.name).join(', ')}</div>}
+          {blocked.length > 0 && <div className="font-bold"><span className="mr-1" style={{ color: kitStyle === 'parchment' ? '#9f1239' : '#fb7185' }}>blocks:</span>{blocked.map(skill => skill.name).join(', ')}</div>}
           {others.length > 0 && <div className="opacity-85"><span className="mr-1 opacity-70">{held ? 'opens:' : 'also for:'}</span>{others.map(skill => skill.name).join(', ')}</div>}
           {item.note && <div className="opacity-65">{item.note}</div>}
         </div>
@@ -289,7 +296,7 @@ function LocalKeychainPanel({ focusKey, focusNonce }: { focusKey: string | null;
           if (!rows.length) return null
           return (
             <section key={group.title} className="mb-4">
-              <div className="mb-1.5 text-[12px] font-black uppercase tracking-[0.2em]" style={{ color: ACADEMY_KEY_COLOR[group.color] }}>{group.title}</div>
+              <div className="mb-1.5 text-[12px] font-black uppercase tracking-[0.2em]" style={{ color: kitStyle === 'parchment' ? PARCHMENT_KEY_COLOR[group.color] : ACADEMY_KEY_COLOR[group.color] }}>{group.title}</div>
               <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">{rows.map(item => <KeyCard key={`${item.id}:${lit === item.id ? focusNonce : 0}`} item={item} focused={lit === item.id} />)}</div>
             </section>
           )

@@ -11,7 +11,7 @@
 // Only for one that is on its way (state.going): one that is planted, or that he is coming towards, is left alone.
 // Pure, no three.js.
 
-import { floorAt, standingClear, STEP, type SolidQuery } from '../forge/solids'
+import { floorAt, groundCarriesAt, standingClear, STEP, type SolidQuery } from '../forge/solids'
 import { BODY_GAP, sharesFloor } from './follow-formation'
 import { FOLLOW, segmentGap, settleHere, type FollowState, type VisitSpot } from './village-follow'
 
@@ -82,7 +82,8 @@ export function resetBlockedWalk(walk: BlockedWalk): void {
 
 /** The floor under a body at (x, z), a step up or down from `y`; null: a wall, an edge or no room. */
 export function footing(solids: SolidQuery, x: number, z: number, y: number, terrain: Ground): number | null {
-  const h = Math.max(floorAt(solids, x, z, y) ?? -Infinity, solids.groundless ? -Infinity : terrain(x, z))
+  const terrainY = terrain(x, z)
+  const h = Math.max(floorAt(solids, x, z, y) ?? -Infinity, groundCarriesAt(solids, x, z, terrainY) ? terrainY : -Infinity)
   return Math.abs(y - h) <= STEP + 0.15 && standingClear(solids, x, z, h) ? h : null
 }
 

@@ -47,6 +47,8 @@ export const SPELL_IDS = [
 
 export type SpellId = typeof SPELL_IDS[number]
 
+export const HOSTED_LOCKED_SPELL_LINE = 'This spell does not work on the public Oasis. It works in an Oasis on your own computer.'
+
 export const HOSTED_USER_LOCKED_SPELL_IDS = [
   'text-to-video',
   'meshy-object',
@@ -210,8 +212,8 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     tier: 2,
     category: 'combat',
     achievementId: 'learn-lightning-bolt',
-    summary: 'A direct shock spell for fast-hit combat encounters.',
-    stats: ['1 mana', 'Burst damage', 'Left click or Fire button'],
+    summary: 'Hold to channel lightning into the first thing in your path.',
+    stats: ['8 mana per second', '40 damage per second', 'Hold left click or Shoot'],
   },
   'ice-bolt': {
     id: 'ice-bolt',
@@ -318,7 +320,7 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     summary: 'Generate video panels, rituals, and animated lore surfaces.',
     stats: ['Video craft', 'Panel', 'Premium'],
     actionId: 'open-wizard',
-    lockedSummary: 'Local/admin only during the public demo.',
+    lockedSummary: HOSTED_LOCKED_SPELL_LINE,
   },
   // The owner, 27 Nov: Text to 3D (crafting from shapes) is level 1; Level 2 is a real model from words (the id
   // meshy-object stays for saved progress); Pic to 3D from a picture; Text to Character became Level 2's Character choice.
@@ -331,7 +333,7 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     summary: 'A real textured 3D model from words (Meshy or Tripo): an object, or a character with a skeleton.',
     stats: ['Meshy/Tripo', 'Object or character', 'Textured'],
     actionId: 'open-wizard',
-    lockedSummary: 'Local/admin only during the public demo.',
+    lockedSummary: HOSTED_LOCKED_SPELL_LINE,
   },
   'pic-to-3d': {
     id: 'pic-to-3d',
@@ -342,7 +344,7 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     summary: 'A picture becomes a textured 3D model (Meshy or Tripo): an object, or a character with a skeleton.',
     stats: ['Meshy/Tripo', 'From a picture', 'Textured'],
     actionId: 'open-wizard',
-    lockedSummary: 'Local/admin only during the public demo.',
+    lockedSummary: HOSTED_LOCKED_SPELL_LINE,
   },
   'portal-create': {
     id: 'portal-create',
@@ -451,7 +453,7 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     tier: 2,
     category: 'own-spells',
     achievementId: 'learn-browser',
-    summary: 'A web page in the world, for docs or dashboards. In build mode, click it to show and use it.',
+    summary: 'A web page in the world, for docs or dashboards. Click it to show and use it.',
     stats: ['Live web pane', 'Baroque frame'],
     actionId: 'place-browser',
   },

@@ -5,6 +5,7 @@
 // Faces its local +z. Cheap: a disc, a rim, one sphere and one label per option, a needle; no per-frame work.
 
 import { Text } from '@react-three/drei'
+import { TextLoadGuard } from './TextLoadGuard'
 import { useMemo } from 'react'
 import * as THREE from 'three'
 import type { SpatialWebObject } from '@/lib/spatial-web'
@@ -46,17 +47,19 @@ export function SpatialDial3D({ object, accent, canClickInteract, runInteraction
             <sphereGeometry args={[0.065, 16, 12]} />
             <meshStandardMaterial color={spot.lit ? lit : '#3a3a48'} emissive={spot.lit ? lit : '#000000'} emissiveIntensity={spot.lit ? 2.2 : 0} />
           </mesh>
-          <Text
-            position={[spot.x * 1.42, spot.y * 1.42, 0.06]}
-            fontSize={0.12}
-            anchorX="center"
-            anchorY="middle"
-            outlineWidth={0.006}
-            outlineColor="#05050a"
-          >
-            {spot.label.toUpperCase()}
-            <meshBasicMaterial color={spot.lit ? accent : '#6b6b80'} toneMapped={false} />
-          </Text>
+          <TextLoadGuard>
+            <Text
+              position={[spot.x * 1.42, spot.y * 1.42, 0.06]}
+              fontSize={0.12}
+              anchorX="center"
+              anchorY="middle"
+              outlineWidth={0.006}
+              outlineColor="#05050a"
+            >
+              {spot.label.toUpperCase()}
+              <meshBasicMaterial color={spot.lit ? accent : '#6b6b80'} toneMapped={false} />
+            </Text>
+          </TextLoadGuard>
         </group>
       ))}
       {/* the needle, pointing at the chosen option */}
@@ -71,10 +74,12 @@ export function SpatialDial3D({ object, accent, canClickInteract, runInteraction
         <meshStandardMaterial color={lit} emissive={lit} emissiveIntensity={0.9} />
       </mesh>
       {/* its name under the face */}
-      <Text position={[0, -R - 0.2, 0.02]} fontSize={0.13} anchorX="center" anchorY="middle" outlineWidth={0.006} outlineColor="#05050a">
-        {(object.label || '').toUpperCase()}
-        <meshBasicMaterial color="#e5e7f5" toneMapped={false} />
-      </Text>
+      <TextLoadGuard>
+        <Text position={[0, -R - 0.2, 0.02]} fontSize={0.13} anchorX="center" anchorY="middle" outlineWidth={0.006} outlineColor="#05050a">
+          {(object.label || '').toUpperCase()}
+          <meshBasicMaterial color="#e5e7f5" toneMapped={false} />
+        </Text>
+      </TextLoadGuard>
     </group>
   )
 }

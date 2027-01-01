@@ -610,6 +610,13 @@ function loadRifle(): Promise<THREE.Object3D | null> {
   return rifle
 }
 
+let castingHand: THREE.Object3D | null = null
+
+/** The animated palm is a visual anchor only. Aiming still uses castOrigin. */
+export function getCastingHandWorld(out: THREE.Vector3) {
+  return castingHand?.getWorldPosition(out) ?? null
+}
+
 let muzzle: THREE.Object3D | null = null
 const _muzzle = new THREE.Vector3()
 
@@ -713,6 +720,10 @@ export function createHeldGun(vrm: VRM): {
   tip.position.set(...RIFLE_MUZZLE)
   model.add(tip)
   const hand = vrm.humanoid?.getRawBoneNode('rightHand') ?? null
+  // This rig lives as long as the local avatar, even with no rifle equipped.
+  // Spell_Simple_Shoot extends the left palm. Some rigs have no finger bones.
+  const palm = vrm.humanoid?.getRawBoneNode('leftMiddleProximal') ?? vrm.humanoid?.getRawBoneNode('leftHand') ?? hand
+  castingHand = palm
   const normHand = vrm.humanoid?.getNormalizedBoneNode('rightHand') ?? null
   if (hand) {
     // In the rest pose the normalised hand's frame is the one the grip is written in; the raw bone's differs per
@@ -761,6 +772,7 @@ export function createHeldGun(vrm: VRM): {
     dispose() {
       hand?.remove(holder)
       if (muzzle === tip) muzzle = null
+      if (castingHand === palm) castingHand = null
     },
   }
 }

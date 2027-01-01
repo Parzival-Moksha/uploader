@@ -183,16 +183,18 @@ const BACK = { 'agent-full-access': 'bypassPermissions', agent: 'default', 'read
  * agent: { name, runtime, permissionMode, beforeStanding, locked, allowedOnly }; ran: modeItRan at the start of the move;
  * chosen: the mode a person picked for this very move; byPerson: a person asked for it; plan: a move the Oasis makes by
  * itself (index.js PLAN_MOVE); changed: the agent's mode was set anew while the move waited, which goes first;
+ * fenced: it may not leave Pi (fence.js staysInFence);
  * fit(mode): runtimeModeFor on the new app; wont(): wontAsk there.
  * -> { nextMode, lands, standing, changed, held?, before?, raised? } (raised: with Strict on, freer than it was) or { refuse: a sentence, pick: may a person pick another mode }.
  */
-export function decideMove({ agent, to, label = to, ran, chosen = null, byPerson = true, plan = null, changed = false, strict = false, ownerRule = false, fit, wont }) {
+export function decideMove({ agent, to, label = to, ran, chosen = null, byPerson = true, plan = null, changed = false, strict = false, ownerRule = false, fenced = false, fit, wont }) {
   const from = agent.runtime || 'claude';
   const set = agent.permissionMode || null;
   const why = () => (to === 'claude' ? null : wont());
   const go = (r) => ({ changed, ...r, nextMode: r.nextMode || null, lands: landsIn(to, r.nextMode || null, why()) });
   const no = (refuse, pick = false) => ({ refuse, pick });
   // Its restrictions never fall off by a move (Merge Goat's MEDIUM on 16c968d3): only Claude keeps either.
+  if (fenced) return no(`${agent.name} is a fenced agent, and its fence stands around Pi only: it stays there until its entry in the list of fenced agents says false`);
   if (to !== 'claude' && agent.locked) return no(`${agent.name} is locked, and only Claude keeps a lock: it stays on Claude`);
   if (to !== 'claude' && agent.allowedOnly) return no(`${agent.name} runs on its allowed list only, and only Claude keeps that limit: it stays on Claude`);
   const limits = { strict, locked: Boolean(agent.locked), allowedOnly: Boolean(agent.allowedOnly) };

@@ -161,3 +161,65 @@ export function normalizeRealtimeVoice(value: unknown, fallback = 'marin'): stri
   const next = typeof value === 'string' ? value.trim() : ''
   return next || fallback
 }
+
+export interface RealtimePanelNotice {
+  line: string
+  placeholder: string
+  action?: 'open-keychain'
+  actionLabel?: string
+}
+
+/** One plain line explaining why Start Talking / SEND are unavailable, or null when ready. */
+export function realtimePanelNotice(input: {
+  hostedOasis: boolean
+  config: Pick<RealtimeVoiceConfigPayload, 'configured'> | null
+  configError: string | null
+  hasSessionSettings: boolean
+  speakerName?: string | null
+}): RealtimePanelNotice | null {
+  const who = input.speakerName?.trim() || 'Merlin'
+  if (input.hostedOasis) {
+    return {
+      line: `${who} needs your own OpenAI key, so live voice is off on the public demo — run the Oasis locally and add a key in Character → Keys.`,
+      placeholder: 'Live voice is local-only',
+    }
+  }
+  if (input.configError) {
+    return {
+      line: `Voice server not reachable (${input.configError}). Make sure the Oasis server is running and reload.`,
+      placeholder: 'Voice server not reachable',
+    }
+  }
+  if (!input.config) {
+    return {
+      line: `Checking ${who}’s voice setup…`,
+      placeholder: 'Checking voice setup…',
+    }
+  }
+  if (!input.config.configured) {
+    return {
+      line: `${who} needs your own OpenAI key to talk — add it in Character → Keys.`,
+      placeholder: 'Add an OpenAI key to chat',
+      action: 'open-keychain',
+      actionLabel: 'Add OpenAI key',
+    }
+  }
+  if (!input.hasSessionSettings) {
+    return {
+      line: `Preparing ${who}’s session…`,
+      placeholder: 'Preparing session…',
+    }
+  }
+  return null
+}
+
+/** Exact placeholder shown in the RealtimePanel composer input across every connection/setup state. */
+export function realtimeComposerPlaceholder(input: {
+  connected: boolean
+  panelNotice: RealtimePanelNotice | null
+  speakerName?: string | null
+}): string {
+  if (input.connected) return `Type to ${input.speakerName?.trim() || 'Merlin'}...`
+  if (input.panelNotice) return input.panelNotice.placeholder
+  return 'Press Start Talking to enable text'
+}

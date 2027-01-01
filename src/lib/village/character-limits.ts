@@ -2,6 +2,59 @@ import type { EngineAccount } from '../agent-engine-types'
 import type { PlanUsage, PlanWindow } from '../claude-plan-usage'
 
 export const STALE_PLAN_MS = 3 * 60_000
+/** Stop the UI spinner after 15 s while the server keeps waiting up to 45 s for a slow reply under load. */
+export const PLAN_WAIT_LIMIT_MS = 15_000
+
+export function planStatusText({
+  loading,
+  slow,
+  planUnreachable,
+  usageFailed,
+  ageLabel,
+}: {
+  loading: boolean
+  slow: boolean
+  planUnreachable: boolean
+  usageFailed: boolean
+  ageLabel: string | null
+}): string {
+  if (loading && slow) {
+    return ageLabel ? `${ageLabel} · Claude is slow to answer` : 'Claude is slow to answer'
+  }
+  if (planUnreachable) {
+    return ageLabel ? `${ageLabel} · Claude could not be reached` : 'Claude could not be reached'
+  }
+  if (usageFailed) {
+    return ageLabel ? `${ageLabel} · Refresh unavailable` : 'Refresh unavailable'
+  }
+  return ageLabel ?? 'Used'
+}
+
+/** Plain relative age for cached plan readings, e.g. "from 10 min ago". */
+export function formatPlanAge(at: number | null | undefined, now = Date.now()): string | null {
+  if (!at || !Number.isFinite(at)) return null
+  const diffMs = Math.max(0, now - at)
+  if (diffMs < 60_000) return 'from just now'
+  const mins = Math.floor(diffMs / 60_000)
+  if (mins < 60) return `from ${mins} min ago`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 24) return `from ${hrs} hr ago`
+  const days = Math.floor(hrs / 24)
+  return `from ${days} d ago`
+}
+
+/** Oldest displayed Claude bar sample time (or checkedAt when readings exist), so age stays honest across partial refreshes. */
+export function planReadingTimestamp(accounts: readonly AccountLimits[], usage?: PlanUsage): number | null {
+  let oldest = Infinity
+  for (const a of accounts) {
+    if (a.five_hour?.at && a.five_hour.at < oldest) oldest = a.five_hour.at
+    if (a.seven_day?.at && a.seven_day.at < oldest) oldest = a.seven_day.at
+  }
+  if (Number.isFinite(oldest)) return oldest
+  if (usage && usage.windows.length > 0 && Number.isFinite(usage.checkedAt) && usage.checkedAt > 0) return usage.checkedAt
+  return null
+}
+
 export function staleLimits(usage: PlanUsage | undefined, now: number, accounts: AccountLimits[] = []): boolean {
   const old = (at?: number) => !at || now - at >= STALE_PLAN_MS
   return !usage || [usage, ...(usage.others || [])].some(u => old(u.checkedAt))

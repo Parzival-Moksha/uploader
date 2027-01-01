@@ -28,6 +28,7 @@ import { expectSummonShow } from './summon-cast'
 import { openedOnAnotherDevice, OTHER_DEVICE_LINE, START_PACKAGED } from '../../lib/connection-watch'
 import { SummonAvatarPicker, randomSummonAvatar } from './SummonAvatarPicker'
 import { CODEX_BODY, GROK_BODY, hermesProfileLabel, hermesProfileState, kindStates, pickHermesProfile, useEngineRuntimes, type KindState, type SummonRuntime } from './summon-runtimes'
+import type { DesktopAppReport } from '../../lib/village/cli-install-spec'
 import { ACP_MODE_LABEL, CODEX_MODES } from './agent-mode'
 import { ENDPOINT_PICKS, endpointKeyName, endpointLine, endpointPick, endpointReach } from '../../lib/village/any-model'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
@@ -113,7 +114,7 @@ function readHermesForm(): HermesRemote {
   }
 }
 
-interface SummonDefaults { home: string; workspace: string; hermes: { home: string; profiles: HermesProfile[] }; runtimes?: RuntimeReport; platform?: string }
+interface SummonDefaults { home: string; workspace: string; hermes: { home: string; profiles: HermesProfile[] }; runtimes?: RuntimeReport; desktopApps?: DesktopAppReport; platform?: string }
 let defaultsCache: { defaults: SummonDefaults | null; system: KnownSystem | null } = { defaults: null, system: null }
 
 /** What the menu starts from, and the system its install lines are for (null until known). */
@@ -363,7 +364,7 @@ function AccountField({ value, onChange }: { value: string; onChange: (account: 
   )
 }
 
-/** Every Claude account out of usage: a new agent would only wait. Said big and plain before you summon one. */
+/** Keep the Claude reset time distinct from availability on other runtimes. */
 function OutOfUsage() {
   const view = useOasisStore(s => s.agentEngine.connection.server?.accounts || null)
   if (!view?.allExhausted) return null
@@ -372,7 +373,7 @@ function OutOfUsage() {
   return (
     <div role="status" data-summon-out-of-usage className="rounded-lg px-4 py-3 text-[15px] font-bold leading-snug" style={{ border: '1px solid rgba(251,191,36,0.65)', background: 'rgba(251,191,36,0.14)' }}>
       Your Claude usage is used up until {when}.
-      <span className="mt-1 block text-[12.5px] font-normal opacity-75">A Claude Code agent summoned now waits until then, and goes on by itself. A Hermes agent runs on its own model.</span>
+      <span className="mt-1 block text-[12.5px] font-normal opacity-75">You can pick another runtime now. If automatic moves are on, agents with work will try an available runtime.</span>
     </div>
   )
 }
@@ -1091,7 +1092,7 @@ export function SessionPicker() {
   const { defaults: summonDefaults, system } = useSummonDefaults(open, recheck)
   const engineRuntimes = useEngineRuntimes(open, connected, recheck)
   const mazedState = useMazedState(open, recheck)
-  const states = useMemo(() => ({ ...kindStates(engineRuntimes.report, summonDefaults?.runtimes, engineRuntimes.refused, system, isHandheld()), mazed: mazedState }), [engineRuntimes, summonDefaults, system, mazedState])
+  const states = useMemo(() => ({ ...kindStates(engineRuntimes.report, summonDefaults?.runtimes, engineRuntimes.refused, system, isHandheld(), summonDefaults?.desktopApps), mazed: mazedState }), [engineRuntimes, summonDefaults, system, mazedState])
   const [kind, setKind] = useState<SummonKind>('claude')
   const [realtimeChoice, setRealtimeChoice] = useState(false)
   const realtimeKey = useFeatureKey(REALTIME_SPELL_ID, open)

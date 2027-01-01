@@ -8,6 +8,7 @@ export interface RoomJoinClaimPayload {
   userId: string
   canRead: boolean
   canWrite: boolean
+  canEditSettings?: boolean
   pvpEnabled: boolean
   admin?: boolean
   iat: number

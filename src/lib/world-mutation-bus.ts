@@ -7,12 +7,14 @@ import type { PortalGate } from '@/lib/portal-gates'
 import type { SpatialWebEventName, SpatialWebObject, SpatialWebValue } from '@/lib/spatial-web'
 import type { AgentAvatar, AgentWindow } from '@/lib/agent-window-types'
 import type { PlacementVfxType } from '@/lib/forge/placement-types'
+import type { WorldSpawn } from '@/lib/world-spawn'
 
 export type WorldMutation =
   | { kind: 'object_added'; payload: CatalogPlacement }
   | { kind: 'object_updated'; payload: { id: string; updates: Partial<CatalogPlacement> } }
   | { kind: 'object_removed'; payload: { id: string; linkedAvatarIds?: string[] } }
   | { kind: 'object_transformed'; payload: { id: string; position: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number } }
+  | { kind: 'object_grab'; payload: { id: string; holder: string; active: boolean; position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number } }
   | { kind: 'crafted_scene_added'; payload: CraftedScene }
   | { kind: 'crafted_scene_updated'; payload: { id: string; updates: Partial<CraftedScene> } }
   | { kind: 'portal_added'; payload: PortalGate }
@@ -24,6 +26,7 @@ export type WorldMutation =
   | { kind: 'placement_vfx'; payload: { position: [number, number, number]; typeOverride?: PlacementVfxType } }
   | { kind: 'march_order_vfx'; payload: { position: [number, number, number] } }
   | { kind: 'sky_changed'; payload: { skyBackgroundId: string } }
+  | { kind: 'spawn_changed'; payload: { spawn: WorldSpawn | null } }
   | { kind: 'ground_changed'; payload: { groundPresetId: string } }
   | { kind: 'ground_painted'; payload: { cx: number; cz: number; presetId: string; size: number; stretch: number } }
   | { kind: 'ground_tile_erased'; payload: { x: number; z: number } }

@@ -692,6 +692,28 @@ function ownAccounts(env = process.env) {
   }
 }
 
+const CODEX_TOKEN_FIELDS = ['access_token', 'refresh_token', 'id_token']
+
+/**
+ * Whether Codex actually has a login on this machine (ChatGPT auth.json or API key), so a signed-out codex binary on
+ * PATH never hides a missing Claude sign-in warning.
+ * @param {Record<string, string | undefined>} [env]
+ * @param {{ home?: string, read?: (file: string) => string }} [opts]
+ */
+export function hasCodexLogin(env = process.env, { home = os.homedir(), read = (file) => fs.readFileSync(file, 'utf8') } = {}) {
+  if ((typeof env.CODEX_API_KEY === 'string' && env.CODEX_API_KEY.trim()) || (typeof env.OPENAI_API_KEY === 'string' && env.OPENAI_API_KEY.trim())) return true
+  const codexHome = env.CODEX_HOME || path.join(home, '.codex')
+  try {
+    const auth = JSON.parse(read(path.join(codexHome, 'auth.json')))
+    const hasToken = Boolean(auth?.tokens && typeof auth.tokens === 'object' && !Array.isArray(auth.tokens)
+      && CODEX_TOKEN_FIELDS.some((field) => typeof auth.tokens[field] === 'string' && auth.tokens[field].trim().length > 0))
+    const hasKey = typeof auth?.OPENAI_API_KEY === 'string' && auth.OPENAI_API_KEY.trim().length > 0
+    return hasToken || hasKey
+  } catch {
+    return false
+  }
+}
+
 /** The first start's check of Claude Code (installed where its installers put it, signed in), or [] when it can't run. */
 export async function machineNeeds() {
   try {
@@ -700,7 +722,7 @@ export async function machineNeeds() {
     // process.env.PATH, not env.PATH: Windows names it 'Path', and only process.env looks it up case-blind
     const dirs = [...(process.env.PATH || '').split(path.delimiter).filter(Boolean), ...s.claudeKnownDirs(env)]
     const bin = env.OASIS_CLAUDE_BIN || findCommand('claude', dirs, s.isDesktopAppClaude)
-    const codex = Boolean(env.OASIS_CODEX_BIN || findCommand('codex', dirs))
+    const codex = hasCodexLogin(env)
     return claudeNeedLines({ claude: { found: Boolean(bin), loggedIn: bin ? s.claudeLoggedInNow(env) : false }, codex, accounts: ownAccounts(env), s })
   } catch {
     return [] // an older engine without signin.js: the circle says it

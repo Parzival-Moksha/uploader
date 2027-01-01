@@ -21,7 +21,7 @@ export const CONVERSATION_DIALOG_SURFACES: Record<MenuStyleId, { background: str
   glass: { background: '#121621', color: '#eef1f5', borderColor: 'rgba(255, 255, 255, 0.22)' },
   forged: { background: '#181410', color: '#f4e3be', borderColor: '#b98a3a' },
   parchment: { background: '#f5e6c4', color: '#2d1b07', borderColor: '#6e4a22' },
-  rune: { background: '#1b130b', color: '#f0d199', borderColor: '#b89358' },
+  terminal: { background: '#050b07', color: '#b8f8c8', borderColor: '#22c55e' },
 }
 type Count = 2 | 3 | 4 | -1
 

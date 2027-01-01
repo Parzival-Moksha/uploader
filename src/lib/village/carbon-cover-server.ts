@@ -11,8 +11,11 @@ export function carbonCoverDirectory(): string {
   return path.join(data, 'covers', 'carbon')
 }
 
-/** Read the existing Carbon art for the gallery. No generation or reads of image bytes. */
-export async function withCarbonCoverPreviews(missions: CarbonMission[]) {
+/** Read the existing Carbon art for the gallery or DONE page. No generation or reads of image bytes. */
+export async function withCarbonCoverPreviews<T extends CarbonMission>(
+  missions: T[],
+  options: { includeAnswered?: boolean } = {},
+): Promise<Array<T & { picturePreviewUrl?: string | null }>> {
   const directory = carbonCoverDirectory()
   const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => [])
   const names = new Set(entries.filter(entry => entry.isFile() && isMissionPicture(entry.name)).map(entry => entry.name))
@@ -25,7 +28,7 @@ export async function withCarbonCoverPreviews(missions: CarbonMission[]) {
   }
 
   return Promise.all(missions.map(async mission => {
-    if (mission.state !== 'open') return mission
+    if (mission.state !== 'open' && !(options.includeAnswered && mission.state === 'answered')) return mission
     const named = carbonCoverPicture('', mission.markdown)
     for (const { full, preview } of carbonCoverCandidates(mission.file, named)) {
       // As in the detail view, use a named override only if its master exists.

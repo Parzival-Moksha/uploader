@@ -7,6 +7,7 @@ import type { SpatialWebObject } from '@/lib/spatial-web'
 import type { AgentAvatar, AgentWindow } from '@/lib/agent-window-types'
 import type { TerrainParams } from '@/lib/forge/terrain-generator'
 import type { WorldMutation } from '@/lib/world-mutation-bus'
+import { readWorldSpawn, type WorldSpawn } from '@/lib/world-spawn'
 
 import { makeWorldCommand, worldCommandToLegacyMutation } from './legacy-map'
 import { applyWorldCommand } from './reducer'
@@ -29,6 +30,7 @@ export interface WorldCommandStoreState {
   worldLights: WorldLight[]
   worldSkyBackground: string
   worldAmbience: string
+  worldSpawn?: WorldSpawn | null
   customGroundPresets: WorldState['customGroundPresets']
   placedAgentWindows: AgentWindow[]
   placedAgentAvatars: AgentAvatar[]
@@ -53,6 +55,7 @@ export type WorldCommandStorePatch = Partial<Pick<
   | 'worldLights'
   | 'worldSkyBackground'
   | 'worldAmbience'
+  | 'worldSpawn'
   | 'customGroundPresets'
   | 'placedAgentWindows'
   | 'placedAgentAvatars'
@@ -97,6 +100,7 @@ export function storeStateToWorldState(
     lights: state.worldLights,
     skyBackgroundId: state.worldSkyBackground,
     ambience: state.worldAmbience || undefined,
+    ...(state.worldSpawn ? { spawn: state.worldSpawn } : {}),
     customGroundPresets: state.customGroundPresets,
     agentWindows: state.placedAgentWindows,
     agentAvatars: state.placedAgentAvatars,
@@ -122,6 +126,7 @@ export function worldStateToStorePatch(state: WorldState): WorldCommandStorePatc
     worldLights: state.lights || [],
     worldSkyBackground: state.skyBackgroundId || '',
     worldAmbience: state.ambience || '',
+    worldSpawn: readWorldSpawn(state.spawn),
     customGroundPresets: state.customGroundPresets || [],
     placedAgentWindows: state.agentWindows || [],
     placedAgentAvatars: state.agentAvatars || [],

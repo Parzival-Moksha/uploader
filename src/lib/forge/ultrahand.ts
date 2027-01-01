@@ -5,9 +5,13 @@
 
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
+import { useInputManager } from '../input-manager'
+import { isFormsFrontDoorAltar, isGoogleFormWorldObjects } from '../spatial-web'
 import { collectPlacementSurfaces, placementSurfacePoint, PlacementRaycaster } from './placement-surface'
 import { sampleTerrainHeightAt } from './terrain-brush'
 import { aimedObject, holdObject, holdStands, letGo, type ObjectHold } from './object-grab'
+import { objectRecord } from './object-record'
+import { isHeldByPeer } from './ultrahand-bridge'
 import { drawnBounds, FLOOR_WIDE, pointsAtGround, widthOf } from './world-ground'
 
 /** Degrees a second at full speed, and the seconds it takes to get there, in a straight line. */
@@ -28,13 +32,48 @@ const wrap = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
 const UP = new THREE.Vector3(0, 1, 0)
 const DOWN = new THREE.Vector3(0, -1, 0)
 
+/** A Google Form's own pieces stay put while someone is answering it; in build mode (noclip, inspector, or already selected) they move as usual. */
+export function isFormPartLocked(
+  state: Pick<ReturnType<typeof useOasisStore.getState>, 'spatialWebObjects' | 'inspectedObjectId' | 'selectedObjectId'>,
+  id: string,
+  inputState: string = useInputManager.getState().inputState,
+): boolean {
+  if (!isGoogleFormWorldObjects(state.spatialWebObjects)) return false
+  if (inputState === 'noclip' || state.inspectedObjectId === id || state.selectedObjectId === id) return false
+  const googleFormIds = new Set<string>()
+  let hasLobbyAltar = false
+  for (const obj of state.spatialWebObjects) {
+    if (isFormsFrontDoorAltar(obj)) {
+      hasLobbyAltar = true
+      if (obj.id === id) return true
+    }
+    if (obj.formId && obj.action?.type === 'submit_form' && obj.action.destination?.type === 'google_form') {
+      googleFormIds.add(obj.formId)
+    }
+  }
+  for (const obj of state.spatialWebObjects) {
+    if (obj.id !== id) continue
+    if (obj.formId && (googleFormIds.has(obj.formId) || (obj.formId.endsWith('-sign') && googleFormIds.has(obj.formId.slice(0, -5))))) {
+      return true
+    }
+  }
+  for (const fid of googleFormIds) {
+    if (id.startsWith(`${fid}-`)) return true
+  }
+  if (hasLobbyAltar && id.startsWith('forms-lobby-')) return true
+  if (googleFormIds.size > 0 && id.endsWith('-form-hall')) return true
+  return false
+}
+
 /** The nearest thing beside him that can be held: agents stay free to walk, and the floor he stands on stays put. */
 function nearestObject(scene: THREE.Object3D, from: readonly [number, number, number]): THREE.Object3D | null {
+  const s = useOasisStore.getState()
   let best: THREE.Object3D | null = null
   let nearest = NEAR
   const at = new THREE.Vector3()
   scene.traverseVisible(node => {
-    if (!node.userData.oasisObjectId || node.userData.oasisAnchored || isAgent(node)) return
+    const id = node.userData.oasisObjectId
+    if (typeof id !== 'string' || node.userData.oasisAnchored || node.userData.oasisGripped || isAgent(node) || isHeldByPeer(id) || isFormPartLocked(s, id) || !objectRecord(s, id)) return
     const box = drawnBounds(node)
     if (box.isEmpty() || widthOf(box) >= FLOOR_WIDE) return
     box.getCenter(at)
@@ -42,6 +81,29 @@ function nearestObject(scene: THREE.Object3D, from: readonly [number, number, nu
     if (distance < nearest) { nearest = distance; best = node }
   })
   return best
+}
+
+function canHoldNode(node: THREE.Object3D): boolean {
+  const id = node.userData.oasisObjectId
+  const s = useOasisStore.getState()
+  if (typeof id !== 'string' || !node.parent || node.userData.oasisAnchored || node.userData.oasisGripped || isAgent(node) || isHeldByPeer(id) || isFormPartLocked(s, id)) return false
+  return Boolean(objectRecord(s, id))
+}
+
+/** Shared target selection for both mobile Grab prompt (`canTake`) and actual grab (`take`), so prompt and tap never disagree. */
+function pickTarget(scene: THREE.Object3D, aim: UltrahandAim): { node: THREE.Object3D | null; hit: ReturnType<typeof aimedObject>; beside: boolean } {
+  const s = useOasisStore.getState()
+  const caster = new PlacementRaycaster(aim.ray.origin, aim.ray.direction, 0, REACH)
+  const hit = aimedObject(scene, caster, aim.body)
+  const hitId = typeof hit?.node.userData.oasisObjectId === 'string' ? hit.node.userData.oasisObjectId : null
+  // The ground of a world comes only when he selected it before, on purpose.
+  const underfoot = hit && hitId !== s.selectedObjectId &&
+    pointsAtGround(hit.node, aim.ray, aim.player ? aim.player[1] : null)
+  const lockedForm = hitId !== null && isFormPartLocked(s, hitId)
+  const aimed = hit && !underfoot && !lockedForm && !isAgent(hit.node) ? hit.node : null
+  if (aimed) return { node: aimed, hit, beside: false }
+  const near = aim.player ? nearestObject(scene, aim.player) : null
+  return { node: near, hit: null, beside: Boolean(near) }
 }
 
 const isAgent = (node: THREE.Object3D) => useOasisStore.getState().placedAgentAvatars.some(a => a.id === node.userData.oasisObjectId)
@@ -69,7 +131,7 @@ export function createUltrahand() {
   const half = new THREE.Vector3()
   const grip = new THREE.Vector3()
   const goal = new THREE.Vector3()
-  const keys = { left: false, right: false, floor: false }
+  const keys = { left: false, right: false, pull: false, push: false, floor: false }
   const down = new PlacementRaycaster()
 
   const ground = (x: number, z: number) => {
@@ -123,16 +185,32 @@ export function createUltrahand() {
     /** Where the beam holds it: the very spot he took it by. */
     gripPoint(out: THREE.Vector3) { return hold ? hold.node.localToWorld(out.copy(grip)) : out },
 
+    /** Current world transform of the held object for live peer broadcasts. */
+    liveTransform(): { id: string; position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] | number } | null {
+      const g = hold
+      if (!g) return null
+      const scale: [number, number, number] | number = g.avatarScale === null
+        ? [g.node.scale.x, g.node.scale.y, g.node.scale.z]
+        : g.avatarScale * g.factor
+      return {
+        id: g.id,
+        position: [g.node.position.x, g.node.position.y, g.node.position.z],
+        rotation: [g.node.rotation.x, g.node.rotation.y, g.node.rotation.z],
+        scale,
+      }
+    },
+
+    /** The id of the grabbable object currently in front of or beside the player, or null when nothing can be grabbed. */
+    canTake(scene: THREE.Object3D, aim: UltrahandAim): string | null {
+      if (hold) return hold.id
+      const { node } = pickTarget(scene, aim)
+      if (!node || !canHoldNode(node)) return null
+      return typeof node.userData.oasisObjectId === 'string' ? node.userData.oasisObjectId : null
+    },
+
     take(scene: THREE.Object3D, aim: UltrahandAim, worldId: string): 'held' | 'nothing' | 'refused' {
       if (hold) return 'held'
-      const caster = new PlacementRaycaster(aim.ray.origin, aim.ray.direction, 0, REACH)
-      const hit = aimedObject(scene, caster, aim.body)
-      // The ground of a world comes only when he selected it before, on purpose.
-      const underfoot = hit && hit.node.userData.oasisObjectId !== useOasisStore.getState().selectedObjectId &&
-        pointsAtGround(hit.node, aim.ray, aim.player ? aim.player[1] : null)
-      let node = hit && !underfoot && !isAgent(hit.node) ? hit.node : null
-      const beside = !node && aim.player ? nearestObject(scene, aim.player) : null
-      node ??= beside
+      const { node, hit, beside } = pickTarget(scene, aim)
       if (!node) return 'nothing'
       const box = drawnBounds(node)
       const taken = holdObject(scene, node, worldId)
@@ -158,7 +236,7 @@ export function createUltrahand() {
       spin = turning = turnTime = 0
       floors = null
       stepped = false
-      keys.left = keys.right = keys.floor = false
+      keys.left = keys.right = keys.pull = keys.push = keys.floor = false
       return 'held'
     },
 
@@ -176,6 +254,11 @@ export function createUltrahand() {
       if (!g) return false
       if (!holdStands(g)) { this.release(false); return false }
       const dt = Number.isFinite(seconds) ? THREE.MathUtils.clamp(seconds, 0, 0.1) : 0
+      const moveDepth = Number(keys.push) - Number(keys.pull)
+      if (moveDepth) {
+        const rate = Math.exp(moveDepth * 1.15 * dt)
+        depthGoal = THREE.MathUtils.clamp(nearLimit - 1 + (depthGoal - nearLimit + 1) * rate, nearLimit, REACH)
+      }
       depth = ease(depth, depthGoal, 12, dt)
       g.factor = Math.exp(ease(Math.log(g.factor), Math.log(sizeGoal), 12, dt))
       const way = g.light ? 0 : Number(keys.right) - Number(keys.left)

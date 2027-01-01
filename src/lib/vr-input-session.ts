@@ -17,13 +17,20 @@ export class VrInputSession {
   private recovered = false
   private selects = new Set<string>()
   private previous = new Map<string, Array<{ pressed: boolean; touched: boolean }>>()
+  private showFpsSetInSession = false
 
   constructor(private log: Log = () => {}) {}
 
-  start(visibility: string) {
+  start(visibility: string, options?: { defaultShowFps?: boolean }) {
     // Keep the choice in this headset browser, independent of desktop movement.
     try { this.alwaysSprint = localStorage.getItem('oasis.vr.alwaysSprint') === '1' } catch { /* session only */ }
-    try { this.showFps = localStorage.getItem('oasis.vr.showFps') !== '0' } catch { /* session only */ }
+    const defaultShowFps = options?.defaultShowFps ?? true
+    try {
+      const saved = localStorage.getItem('oasis.vr.showFps')
+      this.showFps = saved === null ? (this.showFpsSetInSession ? this.showFps : defaultShowFps) : saved !== '0'
+    } catch {
+      if (!this.showFpsSetInSession) this.showFps = defaultShowFps
+    }
     this.visibility = visibility
     this.tracked = false
     this.recovered = false
@@ -66,6 +73,7 @@ export class VrInputSession {
 
   setShowFps(enabled: boolean) {
     this.showFps = enabled
+    this.showFpsSetInSession = true
     try { localStorage.setItem('oasis.vr.showFps', enabled ? '1' : '0') } catch { /* session only */ }
   }
 

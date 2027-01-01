@@ -210,4 +210,26 @@ export const GROUND_PRESETS: GroundPreset[] = [
   ...(((groundExtras as { additions?: GroundPreset[] }).additions) || []),
 ]
 
+const BUILTIN_RENDERED_PRESET_IDS: ReadonlySet<string> = new Set(
+  GROUND_PRESETS.filter(p => p.id !== 'none' && Boolean(p.assetName || p.customTextureUrl)).map(p => p.id),
+)
+const customRenderedPresetCache = new WeakMap<readonly GroundPreset[], ReadonlySet<string>>()
+
+/** Preset IDs that GroundPlane actually renders (built-in + loaded custom presets with a texture). */
+export function renderedGroundPresetIds(customGroundPresets?: readonly GroundPreset[] | null): ReadonlySet<string> {
+  if (!customGroundPresets || customGroundPresets.length === 0) return BUILTIN_RENDERED_PRESET_IDS
+  const cached = customRenderedPresetCache.get(customGroundPresets)
+  if (cached) return cached
+  let ids: Set<string> | null = null
+  for (const preset of customGroundPresets) {
+    if (!preset || preset.id === 'none' || (!preset.assetName && !preset.customTextureUrl)) continue
+    if (BUILTIN_RENDERED_PRESET_IDS.has(preset.id)) continue
+    if (!ids) ids = new Set(BUILTIN_RENDERED_PRESET_IDS)
+    ids.add(preset.id)
+  }
+  const result: ReadonlySet<string> = ids ?? BUILTIN_RENDERED_PRESET_IDS
+  customRenderedPresetCache.set(customGroundPresets, result)
+  return result
+}
+
 // ▓▓▓▓【G̸R̸O̸U̸N̸D̸】▓▓▓▓ॐ▓▓▓▓【T̸E̸X̸T̸U̸R̸E̸】▓▓▓▓

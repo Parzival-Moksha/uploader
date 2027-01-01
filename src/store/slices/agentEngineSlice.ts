@@ -233,6 +233,14 @@ export interface EngineAgentState {
   effort: string | null
   /** The effort the process runs with (the CLI default when `effort` is null). */
   resolvedEffort: string | null
+  /** Configured per-agent context window (Claude --autocompact, Codex CODEX_CONFIG, Grok _meta.contextWindow). */
+  contextWindow: number | 'auto' | null
+  /** Last context window size reported back by the app itself (tokens). */
+  resolvedContextWindow: number | null
+  /** True while a context size change waits for the current turn to end. */
+  contextWindowPending: boolean
+  /** Queued context window waiting to apply after the current turn ('default' = queued reset to model default). */
+  pendingContextWindow: number | 'auto' | 'default' | null
   /** Eyes: each message you send carries a picture from this agent's avatar. null = the engine is older than eyes. */
   eyes: boolean | null
   /** Claude in Chrome on (engine chrome.js). null = the engine is older than the switch. */
@@ -254,7 +262,7 @@ export interface EngineAgentState {
   /** The Claude account its process runs on, its pin, and whether it waits for an account to come back. */
   account: { id: string; label: string } | null
   accountPin: string | null
-  parked: { until: number | null } | null
+  parked: NonNullable<EngineAgentSnapshot['parked']> | null
   /** A foreman's build, shown on it (its sign reads "building", its panel a read-only Build tab). */
   build: EngineAgentBuild | null
   /** A hidden observer of a foreman's build: the foreman's id. Kept for the Build tab, never in the order. */
@@ -283,7 +291,7 @@ export interface EngineAgentState {
   /** Requests standing on it that only his Yes or No answers (engine confirm.js asks). It works on meanwhile. */
   asks: EngineOwnerAsk[]
   /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
-  bookedMove: { runtime: string; mode?: string; promised?: string; at: number } | null
+  bookedMove: { runtime: string; model?: string; mode?: string; promised?: string; at: number } | null
   beforeStanding?: { mode: string | null } | null
   /** When it wakes up on its own (engine schedule.js). undefined fields stay null on engines older than schedules. */
   schedule: EngineSchedule | null
@@ -384,6 +392,8 @@ export type AgentEngineAction =
   | { type: 'network'; network: EngineNetworkView }
   /** The Oasis services (the supervisor's status, relayed by the engine). */
   | { type: 'services'; view: EngineServicesView | null }
+  /** Recent PC sleep / hibernation spans detected by the engine's clock-jump detector. */
+  | { type: 'sleeps'; sleeps: Array<{ from: number; to: number }> }
   | { type: 'event'; event: EngineEvent }
   | { type: 'focus'; agentId: string | null }
   /** After a reload: these agents finished while you weren't looking (village-seen.ts). */
@@ -475,6 +485,10 @@ export function createAgentState(
     asksNote: null,
     effort: null,
     resolvedEffort: null,
+    contextWindow: null,
+    resolvedContextWindow: null,
+    contextWindowPending: false,
+    pendingContextWindow: null,
     eyes: null,
     chrome: null,
     runtime: 'claude',
@@ -709,6 +723,15 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     // null is a real value ("back to the default"); only a missing field keeps the old one.
     effort: snap.effort !== undefined ? snap.effort : agent.effort,
     resolvedEffort: snap.resolvedEffort !== undefined ? snap.resolvedEffort : agent.resolvedEffort,
+    contextWindow: snap.contextWindow !== undefined ? snap.contextWindow : snap.autocompact !== undefined ? snap.autocompact : moved ? null : agent.contextWindow,
+    resolvedContextWindow: snap.resolvedContextWindow !== undefined ? snap.resolvedContextWindow : moved ? null : agent.resolvedContextWindow,
+    contextWindowPending: snap.contextWindowPending !== undefined ? Boolean(snap.contextWindowPending) : moved ? false : agent.contextWindowPending,
+    pendingContextWindow: (() => {
+      const pending = snap.contextWindowPending !== undefined ? Boolean(snap.contextWindowPending) : moved ? false : agent.contextWindowPending
+      if (!pending) return null
+      if (snap.pendingContextWindow !== undefined) return snap.pendingContextWindow
+      return moved ? null : agent.pendingContextWindow
+    })(),
     eyes: typeof snap.eyes === 'boolean' ? snap.eyes : agent.eyes,
     chrome: typeof snap.chrome === 'boolean' ? snap.chrome : agent.chrome,
     runtime,
@@ -754,7 +777,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     pendingUser: typeof snap.pendingUser === 'number' ? snap.pendingUser : agent.pendingUser,
     heldWaiting: typeof snap.heldWaiting === 'number' ? snap.heldWaiting : moved ? 0 : agent.heldWaiting,
     models: snap.models && snap.models.length ? snap.models : moved ? null : agent.models,
-    context: snap.context ? normalizeContext(snap.context) : agent.context,
+    context: snap.context ? normalizeContext(snap.context) : (snap.context === null || moved) ? null : agent.context,
     decisions,
     pendingDecision: decisions[0] || null,
     hydrated: true,
@@ -925,7 +948,7 @@ interface FoldContext {
 const FOLDED_KINDS = new Set<string>([
   'init', 'meta', 'status', 'user.sent', 'user.waiting', 'user.consumed', 'user', 'text.delta', 'text', 'tool.start', 'tool.end',
   'todo', 'subagent.start', 'subagent.progress', 'subagent.end', 'permission.request', 'permission.resolved',
-  'permission.denied', 'turn.end', 'context', 'notice', 'error', 'exit', 'model', 'mode', 'effort', 'thread', 'build', 'watch', 'build.body', 'build.past',
+  'permission.denied', 'turn.end', 'context', 'notice', 'error', 'exit', 'model', 'mode', 'effort', 'contextWindow', 'thread', 'build', 'watch', 'build.body', 'build.past',
 ])
 
 /** Fold one engine event into one agent. Pure; returns the same object for kinds it ignores. */
@@ -1412,6 +1435,46 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
       })
     }
 
+    case 'contextWindow': {
+      const cw = e.contextWindow ?? null
+      const pending = e.applied === 'after this turn'
+      const restartingNow = e.applied === 'now' && (a.runtime === 'claude' || a.runtime === 'codex')
+      const resolved = e.resolvedContextWindow !== undefined
+        ? e.resolvedContextWindow
+        : restartingNow
+          ? null
+          : a.resolvedContextWindow
+      // For Grok mid-turn queueing or in-flight overlap, keep committed contextWindow live and hold the queued size in pendingContextWindow.
+      const keepCommitted = pending && a.runtime === 'grok'
+      // Keep cached context.maxTokens aligned when the app explicitly reports a new resolvedContextWindow.
+      const nextContext = restartingNow
+        ? null
+        : typeof resolved === 'number' && resolved > 0 && a.context && a.context.maxTokens !== resolved
+          ? {
+              ...a.context,
+              maxTokens: resolved,
+              percent: a.context.usedTokens !== null ? Math.round((a.context.usedTokens / resolved) * 1000) / 10 : a.context.percent,
+            }
+          : a.context
+      a = {
+        ...a,
+        contextWindow: keepCommitted ? a.contextWindow : cw,
+        resolvedContextWindow: resolved,
+        context: nextContext,
+        contextWindowPending: pending,
+        pendingContextWindow: pending ? (cw === null ? 'default' : cw) : null,
+      }
+      ;[key, a] = nextKey(a, 'c')
+      const shown = cw === null ? 'default' : cw === 'auto' ? 'auto' : cw >= 1_000_000 && cw % 1_000_000 === 0 ? `${cw / 1_000_000}M` : `${Math.round(cw / 1000)}k`
+      return pushLog(a, {
+        type: 'notice',
+        key,
+        ts,
+        level: 'info',
+        text: `Context size -> ${shown}${e.applied ? ` (${e.applied})` : ''}`,
+      })
+    }
+
     default:
       return a
   }
@@ -1621,6 +1684,11 @@ export function agentEngineReducer(state: AgentEngineState, action: AgentEngineA
     case 'services': {
       const server = state.connection.server || {}
       return { ...state, connection: { ...state.connection, server: { ...server, services: action.view } } }
+    }
+
+    case 'sleeps': {
+      const server = state.connection.server || {}
+      return { ...state, connection: { ...state.connection, server: { ...server, sleeps: action.sleeps } } }
     }
 
     case 'agents': {

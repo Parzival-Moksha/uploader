@@ -98,7 +98,7 @@ export const READER_SURFACES: Record<MenuStyleId, { background: string; color: s
   glass: { background: '#0e1320', color: '#eef1f5', borderColor: 'rgba(255, 255, 255, 0.2)', editorBg: '#0b0f1a' },
   forged: { background: '#16120e', color: '#f4e3be', borderColor: '#b98a3a', editorBg: '#120e0b' },
   parchment: { background: '#f5e6c4', color: '#2d1b07', borderColor: '#6e4a22', editorBg: '#f9efd8' },
-  rune: { background: '#171009', color: '#f0d199', borderColor: '#b89358', editorBg: '#120c06' },
+  terminal: { background: '#050b07', color: '#b8f8c8', borderColor: '#22c55e', editorBg: '#030805' },
 }
 
 const proseForStyle = (style: MenuStyleId) => {

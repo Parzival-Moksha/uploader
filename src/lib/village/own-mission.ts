@@ -8,6 +8,7 @@
 
 import { TIMER_INFO } from './carbon-missions'
 import { missionMultiplier } from './mission-xp'
+import { advanceAwakeTime, awakeMsBetween, type SleepSpan } from './sleep-clock'
 
 export interface RunState {
   /** null: open-ended (counts up, no ring). */
@@ -144,15 +145,16 @@ export const OWN_MISSION_AGENT = 'Anorak'
 /** A run longer than this is a forgotten timer, not work: what is past it is not booked as outside time. */
 export const RUN_AWAY_CAP_SECONDS = 4 * 3600
 
-/** Seconds on the timer: wall clock since start, minus pauses. */
-export function runElapsed(startedAt: number, run: Pick<RunState, 'pausedAt' | 'pausedMs'>, now: number): number {
+/** Seconds on the timer: awake wall clock since start, minus pauses and any PC sleep / hibernation. */
+export function runElapsed(startedAt: number, run: Pick<RunState, 'pausedAt' | 'pausedMs'>, now: number, sleeps: ReadonlyArray<SleepSpan> = []): number {
   const until = run.pausedAt ?? now
-  return Math.max(0, (until - startedAt - run.pausedMs) / 1000)
+  const awake = awakeMsBetween(startedAt, until, sleeps)
+  return Math.max(0, (awake - run.pausedMs) / 1000)
 }
 
 /** What the counter shows: a countdown (timed) or the time so far (open-ended); share for the ring, null: no ring. */
-export function runClock(startedAt: number, run: Pick<RunState, 'plannedSeconds' | 'pausedAt' | 'pausedMs'>, now: number): { seconds: number; share: number | null; over: boolean } {
-  const elapsed = runElapsed(startedAt, run, now)
+export function runClock(startedAt: number, run: Pick<RunState, 'plannedSeconds' | 'pausedAt' | 'pausedMs'>, now: number, sleeps: ReadonlyArray<SleepSpan> = []): { seconds: number; share: number | null; over: boolean } {
+  const elapsed = runElapsed(startedAt, run, now, sleeps)
   if (run.plannedSeconds === null) return { seconds: elapsed, share: null, over: false }
   // Over its time it shows the time worked, counting up (the owner, 26 Nov: running over is kept; nothing below zero).
   if (elapsed >= run.plannedSeconds) return { seconds: elapsed, share: 1, over: true }
@@ -163,8 +165,8 @@ export function pauseRun(run: RunState, now: number): RunState {
   return run.pausedAt === null ? { ...run, pausedAt: now } : run
 }
 
-export function resumeRun(run: RunState, now: number): RunState {
-  return run.pausedAt === null ? run : { ...run, pausedMs: run.pausedMs + Math.max(0, now - run.pausedAt), pausedAt: null }
+export function resumeRun(run: RunState, now: number, sleeps: ReadonlyArray<SleepSpan> = []): RunState {
+  return run.pausedAt === null ? run : { ...run, pausedMs: run.pausedMs + awakeMsBetween(run.pausedAt, now, sleeps), pausedAt: null }
 }
 
 /** Next step of the minutes: 5 at a time up to an hour, then 15 (◀ 60 ▶ goes 45 / 75). */
@@ -189,16 +191,16 @@ export function minutesLabel(seconds: number): string {
  * one has no promise: it is kept. XP is minutes × the mission's multiplier (10× priority, at least 1×);
  * the Oasis already booked what it counted.
  */
-export function endRun(active: { file: string; title: string; priority?: number; startedAt: number; run: RunState }, now: number, done?: boolean): Omit<RunResult, 'told' | 'line'> {
+export function endRun(active: { file: string; title: string; priority?: number; startedAt: number; run: RunState }, now: number, done?: boolean, sleeps: ReadonlyArray<SleepSpan> = []): Omit<RunResult, 'told' | 'line'> {
   const { run } = active
-  const elapsed = runElapsed(active.startedAt, run, now)
+  const elapsed = runElapsed(active.startedAt, run, now, sleeps)
   // He ended it himself (done or not): it ends now, and all its time counts, over its minutes too ("going over is not
   // a failure"). Done is kept, whatever the minutes (the owner, 26 Nov, three times: "done before the time is the best
   // outcome there is"). Nobody answered (the bell, then ten minutes): it ended when it ran out, kept.
   const byHim = done !== undefined
   const kept = run.plannedSeconds === null || done === true || elapsed >= run.plannedSeconds - 5
   const endedAt = !byHim && run.plannedSeconds !== null && elapsed >= run.plannedSeconds
-    ? Math.min(now, active.startedAt + run.pausedMs + run.plannedSeconds * 1000)
+    ? Math.min(now, advanceAwakeTime(active.startedAt, run.pausedMs + run.plannedSeconds * 1000, sleeps))
     : now
   const counted = Math.round(run.counted)
   // A forgotten timer books no more than the cap beyond what the Oasis saw; one that ran out unanswered, its length.
@@ -210,8 +212,8 @@ export function endRun(active: { file: string; title: string; priority?: number;
 }
 
 /** A timed run whose time is up by the book's own clock (the server decides; a page's snapshot may be old). */
-export function runIsDue(startedAt: number, run: RunState, now: number): boolean {
-  return run.plannedSeconds !== null && runElapsed(startedAt, run, now) >= run.plannedSeconds
+export function runIsDue(startedAt: number, run: RunState, now: number, sleeps: ReadonlyArray<SleepSpan> = []): boolean {
+  return run.plannedSeconds !== null && runElapsed(startedAt, run, now, sleeps) >= run.plannedSeconds
 }
 
 /** "kept · 1 h · 60 XP", "not kept: 40 min of 1 h · 40 XP", "done · 1 h 12 min · 72 XP". */

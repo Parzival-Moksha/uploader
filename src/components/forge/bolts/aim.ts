@@ -26,6 +26,7 @@ import { getVillageAnchors } from '@/components/village/village-actions'
 import { VILLAGE_TARGET_HEIGHT, VILLAGE_TARGET_PREFIX, VILLAGE_TARGET_RADIUS, canHitVillageAgent } from '@/lib/village/village-combat'
 
 import { BOLT_MAX_RANGE_M, segmentSphereEntry, type ActorTarget, type Vec3 } from './flight'
+import { vrCastLeadFor } from './firebolt/vr-firebolt-look'
 import { firstMinuteTargets } from '@/lib/first-minute'
 
 export interface CombatAim {
@@ -39,6 +40,8 @@ export interface CombatAim {
   /** Actor under the crosshair (lightning strikes use it). */
   aimedActor: ActorTarget | null
   fromHand: boolean
+  /** VR controller tip, before the lead. Null for mouse, phone and an agent's cast. */
+  hand: THREE.Vector3 | null
 }
 
 // ─═̷─ Moving targets ─═̷─
@@ -149,10 +152,11 @@ export function rayGroundDistance(origin: THREE.Vector3, dir: THREE.Vector3, max
 
 const raycaster = new THREE.Raycaster()
 
+type GroundSupport = (x: number, y: number, z: number) => boolean
 interface RayHit { distance: number; objectId: string | null }
 
 /** First solid thing along a ray: world meshes, then terrain/ground. */
-function castWorld(meshes: THREE.Object3D[], origin: THREE.Vector3, dir: THREE.Vector3, maxDistance: number, near = 0.05): RayHit | null {
+function castWorld(meshes: THREE.Object3D[], origin: THREE.Vector3, dir: THREE.Vector3, maxDistance: number, near = 0.05, supported?: GroundSupport): RayHit | null {
   raycaster.set(origin, dir)
   raycaster.near = near
   raycaster.far = maxDistance
@@ -160,7 +164,10 @@ function castWorld(meshes: THREE.Object3D[], origin: THREE.Vector3, dir: THREE.V
   const hits = raycaster.intersectObjects(meshes, false)
   if (hits.length > 0) best = { distance: hits[0].distance, objectId: objectIdOf(hits[0].object) }
   const ground = rayGroundDistance(origin, dir, best ? best.distance : maxDistance)
-  if (ground !== null && (!best || ground < best.distance)) best = { distance: ground, objectId: null }
+  if (ground !== null && (!best || ground < best.distance) && (!supported ||
+    supported(origin.x + dir.x * ground, origin.y + dir.y * ground, origin.z + dir.z * ground))) {
+    best = { distance: ground, objectId: null }
+  }
   return best
 }
 
@@ -177,8 +184,8 @@ export function meleeBlocker(scene: THREE.Object3D, origin: THREE.Vector3) {
 }
 
 /** The first world surface along a given path (remote PvP bolts: their caster sent origin + direction). */
-export function worldImpactAlong(scene: THREE.Object3D, origin: THREE.Vector3, direction: THREE.Vector3, maxDistance = BOLT_MAX_RANGE_M): { distance: number; objectId: string | null } | null {
-  return castWorld(worldMeshes(scene), origin, direction.clone().normalize(), maxDistance)
+export function worldImpactAlong(scene: THREE.Object3D, origin: THREE.Vector3, direction: THREE.Vector3, maxDistance = BOLT_MAX_RANGE_M, supported?: GroundSupport): { distance: number; objectId: string | null } | null {
+  return castWorld(worldMeshes(scene), origin, direction.clone().normalize(), maxDistance, .05, supported)
 }
 
 function firstActorOnRay(origin: THREE.Vector3, dir: THREE.Vector3, maxDistance: number, actors: ActorTarget[]): { actor: ActorTarget; distance: number } | null {
@@ -244,7 +251,7 @@ export function castRayFromDetail(detail: unknown): CastRay | null {
   return { origin: new THREE.Vector3(...d.origin), direction: direction.normalize() }
 }
 
-export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, maxDistance = BOLT_MAX_RANGE_M, aimNdc: { x: number; y: number } | null = null, ray: CastRay | null = null): CombatAim {
+export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, maxDistance = BOLT_MAX_RANGE_M, aimNdc: { x: number; y: number } | null = null, ray: CastRay | null = null, supported?: GroundSupport): CombatAim {
   camera.updateMatrixWorld()
   const camPos = new THREE.Vector3()
   const camDir = new THREE.Vector3()
@@ -257,7 +264,7 @@ export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, ma
   // 1. What the crosshair is on.
   const actors = collectActorTargets(true)
   const meshes = worldMeshes(scene)
-  const worldHit = castWorld(meshes, camPos, camDir, maxDistance)
+  const worldHit = castWorld(meshes, camPos, camDir, maxDistance, .05, supported)
   let actorHit = firstActorOnRay(camPos, camDir, worldHit ? worldHit.distance : maxDistance, actors)
   // Aim help for the tutorial dummy only (first quests and the demo's first minute, while it stands): the landing
   // camera looks at the floor 3 m ahead, so its centre ray never reaches chest height at the dummy (Wizard, 30 Nov).
@@ -277,8 +284,14 @@ export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, ma
   const aimDistance = actorHit ? actorHit.distance : worldHit ? worldHit.distance : maxDistance
   const aimPoint = helpedPoint ?? camPos.clone().addScaledVector(camDir, aimDistance)
 
-  // 2. Where it leaves from (a controller: 15 cm ahead of its tip).
-  const { origin, fromHand } = ray ? { origin: ray.origin.clone().addScaledVector(ray.direction, 0.15), fromHand: true } : castOrigin(camera, aimDistance)
+  // 2. Where it leaves from (a VR controller: further out along the ray so bolts never bloom in the player's face,
+  //    clamped against BOTH aimDistance and the first real world hit so aim-help never spawns a bolt past a near wall;
+  //    desktop/phone use castOrigin unchanged).
+  const leadBound = worldHit ? Math.min(aimDistance, worldHit.distance) : aimDistance
+  const hand = ray ? ray.origin.clone() : null
+  const { origin, fromHand } = ray
+    ? { origin: ray.origin.clone().addScaledVector(ray.direction, vrCastLeadFor(leadBound)), fromHand: true }
+    : castOrigin(camera, aimDistance)
   const toAim = aimPoint.clone().sub(origin)
   const reach = toAim.length()
   const direction = reach > 1e-4 ? toAim.divideScalar(reach) : camDir.clone()
@@ -287,7 +300,7 @@ export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, ma
   let impactDistance: number | null = null
   let impactObjectId: string | null = null
   // Aimed at a wall: up to it. Aimed at an actor or the sky: all the way, so a dodging actor's wall still stops the bolt.
-  const pathHit = castWorld(meshes, origin, direction, worldHit && !actorHit ? reach + 0.25 : maxDistance)
+  const pathHit = castWorld(meshes, origin, direction, worldHit && !actorHit ? reach + 0.25 : maxDistance, .05, supported)
   if (pathHit) {
     impactDistance = pathHit.distance
     impactObjectId = pathHit.objectId
@@ -296,7 +309,7 @@ export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, ma
     impactObjectId = worldHit.objectId
   }
 
-  return { origin, direction, aimPoint, impactDistance, impactObjectId, aimedActor: actorHit?.actor ?? null, fromHand }
+  return { origin, direction, aimPoint, impactDistance, impactObjectId, aimedActor: actorHit?.actor ?? null, fromHand, hand }
 }
 
 /** Ground point under an aim (lightning strikes from the sky land here). */

@@ -11,6 +11,7 @@ import { keyShort, matchesControl, type ControlId } from '@/lib/controls/keybind
 import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { OneModeActionBar } from './forge/one-mode/OneModeActionBar'
 import { QuestTracker } from './forge/first-quests/QuestTracker'
+import { getFirstQuests, isWelcomeShoot } from '@/lib/first-quests/state'
 import { SkyPictureIntent, SkyPictureSphere } from './forge/SkyPictureSphere'
 import { WelcomeConnections } from './forge/first-quests/WelcomeConnections'
 import { QuestXpStrike } from './forge/first-quests/QuestXpStrike'
@@ -20,6 +21,7 @@ import { KeyboardControls, Stars, Grid, Environment, Html } from '@react-three/d
 import React, { Fragment, Suspense, useState, useRef, useContext, useEffect, useMemo, useTransition, useCallback, useSyncExternalStore, memo } from 'react'
 import * as THREE from 'three'
 import '../lib/draco-path'
+import '../lib/troika-font-config' // before any 3D <Text> requests a font
 import '../lib/forge/float-bone-indices'
 import '../lib/forge/safe-normals'
 import '../lib/forge/centroid-vertex-colors' // before any material compiles
@@ -50,6 +52,7 @@ installWorldLoadProgress()
 installLoadTracker()
 
 import { useOasisStore } from '../store/oasisStore'
+import { useSlideShow } from '@/lib/slide-show'
 import { isGoogleFormWorldObjects } from '../lib/spatial-web'
 
 import type { OasisSettings } from './scene-lib'
@@ -95,7 +98,7 @@ import { isCollabGuest, isCollabSite, roomChatOn, roomPlayOn, useCollabSession }
 import { CollabPlayback } from './collab/CollabPlayback'
 import { CollabJoiningOverlay } from './collab/CollabJoiningOverlay'
 import { CollabMindcraftButtons } from './collab/CollabMindcraftButtons'
-import { EDIT_TOOL_SPELLS, editSpellRetry, editVisitKey, pickPutsAway, putAwaySurface, surfacesOf, visitCanWrite, watchActiveSpell, watchEditSpellWait, type WaitingEditSpell } from '@/lib/spell-exclusive'
+import { EDIT_TOOL_SPELLS, editSpellRetry, editVisitKey, pickPutsAway, putAwaySurface, surfacesOf, watchActiveSpell, watchEditSpellWait, type WaitingEditSpell } from '@/lib/spell-exclusive'
 import { FREE_MOUSE_ADOPTED_KEY, adoptFreeMouseDefault, baseCameraOf, cameraKeyAction, isFreeMouseMode, nextWalkingView, noclipToggle, type ControlMode } from '@/lib/camera-modes'
 import { getPlayerAvatarPose, markPlayerWorldPlayable, requestPlayerAvatarWorldSpawn, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { thirdPersonAimNear } from '@/lib/aim-near'
@@ -128,18 +131,21 @@ import { readLatestFps, trackFrame } from '../lib/fps-meter'
 import { ReloadResume } from './forge/ReloadResume'
 import { BrowserWindowFocus } from './forge/BrowserWindowFocus'
 import { postEffectsNeeded } from '../lib/post-effects'
+import { bloomDrawn, displayedDeckId, getDeckBloomHand, setDeckOnScreen, subscribeDeckBloom } from '@/lib/deck-bloom'
+import { usePlaceMode } from '@/lib/slide-show'
 import { VillageVoiceWidget } from './village/VillageVoiceWidget'
 import { VillageScreenBackdrop } from './village/VillageScreenBackdrop'
 import { ConnectionWarning } from './forge/ConnectionWarning'
 import { getVillageScreen, openVillagePicker, subscribeVillageScreen } from './village/village-actions'
-import { setPlayModeActive } from '../lib/play-mode'
+import { deriveWorldPlayOnly, setPlayModeActive, stripLegacyPlayModeSetting } from '../lib/play-mode'
 import { openSummonMenu } from './village/summon-request'
 import { openKeychain } from './village/keychain-store'
-import { REALTIME_KEYCHAIN_ID } from '@/lib/feature-keys'
-import { getFeatureKeyStates } from '@/lib/feature-keys-client'
+import { FEATURE_KEY_RULES, REALTIME_KEYCHAIN_ID } from '@/lib/feature-keys'
+import { getFeatureKeyStates, hasFreshFeatureKeyStates, peekFeatureKeyState } from '@/lib/feature-keys-client'
 import { useAcademyEnabled } from './village/academy-store'
 import { installTestHarness } from '@/lib/test-harness'
-import { HOSTED_USER_LOCKED_SPELL_IDS, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, hostedNotInBuild, isHostedUserLockedSpell, isSpellId, type SpellId } from '@/lib/spellbook'
+import { HOSTED_LOCKED_SPELL_LINE, HOSTED_USER_LOCKED_SPELL_IDS, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, hostedNotInBuild, isHostedUserLockedSpell, isSpellId, type SpellId } from '@/lib/spellbook'
+import { isHostedServerLockedSpell } from '@/lib/spell-pick'
 import { armCombatSpellSelection, createDeferredSpellSelection, playSpellSelectSoundSafe } from '@/lib/spell-select'
 import { mediaUploadsOnNow, useMediaUploadsOn } from '@/lib/media-uploads-client'
 import { useWorldEvents } from '@/hooks/useWorldEvents'
@@ -193,12 +199,13 @@ import { AgentSelectionLayer } from './village/AgentSelectionLayer'
 import { GameTooltip } from './forge/GameTooltip'
 import { AnimationBrowser } from './forge/AnimationBrowser'
 import { SkyTransition } from './forge/SkyTransition'
-import { KitConfirmHost } from './ui-kit'
+import { KitConfirmHost, useKitStyle } from './ui-kit'
 import { settingsLookStyle, useSettingsLook } from '@/lib/settings-look'
 import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { MobileOasisControls, useIsMobileOasis } from './forge/MobileOasisControls'
 import { EmoteDanceButton } from './forge/EmoteDanceButton'
 import { FormArrivalHint } from './forge/FormArrivalHint'
+import { FormSubmittedBrowser3D } from './forge/FormSubmittedBrowser3D'
 import { CombatBoltLayer } from './forge/CombatBoltLayer'
 import { MediaKeysPrompt } from './forge/MediaKeysPrompt'
 import { SkyLeapBurst } from './forge/SkyLeapBurst'
@@ -210,10 +217,12 @@ import { ThreeSpellsOverlay } from './forge/three-spells/ThreeSpellsOverlay'
 import { FirstQuestsLayer } from './forge/first-quests/FirstQuestsLayer'
 import { KeepIt } from './forge/keep/KeepIt'
 import { TargetDummy } from './forge/first-minute/TargetDummy'
+import { resolveInitialShowKeyHints } from '@/lib/key-hints-default'
 import { QuestWorldLayer } from './forge/first-quests/QuestWorldLayer'
 import { FirstMinuteOverlay } from './forge/FirstMinuteOverlay'
 import { PlayerVitalsHud } from './forge/PlayerVitalsHud'
 import { PresentationLayer, useIsSlideDeckWorld, usePresenting } from './forge/PresentationLayer'
+import { isPowerpointSite } from '@/lib/powerpoint-host'
 import { PvPOverlay } from './forge/PvPOverlay'
 import { ChatRailButton, WorldChatOverlay } from './forge/WorldChatOverlay'
 import { RailPlateFit } from './forge/GameMenuButton'
@@ -224,6 +233,10 @@ import { UploadPanel } from './forge/UploadPanel'
 import { QuestProgressTracker } from './forge/QuestProgressTracker'
 import { QuestZeroNpcExclamation } from './forge/QuestZeroNpcExclamation'
 import { WORLD_Z_RANGE, isLayerOpen, layerZ, subscribeLayers, useLayer } from '@/lib/ui-kit/layers'
+import { displayedWorldIdForPanels, usePhoneFullPanel } from '@/lib/phone-panel-lock'
+import { closeCharacter } from './village/character-store'
+import { useGameMenu } from '@/lib/game-menu/menu-store'
+import { useWorldChat } from '@/lib/world-chat'
 import { CANVAS_START_CAMERA_POSITION } from '@/lib/landing-camera'
 
 
@@ -525,13 +538,14 @@ function getDeviceDefaultSettings(): OasisSettings {
   }
 }
 
-function mergeSettingsWithDefaults(deviceDefaults: OasisSettings, saved: Partial<OasisSettings>): OasisSettings {
+function mergeSettingsWithDefaults(deviceDefaults: OasisSettings, saved: Partial<OasisSettings> & { rp1Mode?: unknown }): OasisSettings {
   const savedSpellSounds = saved.spellSounds && typeof saved.spellSounds === 'object'
     ? saved.spellSounds
     : {}
+  const cleanSaved = stripLegacyPlayModeSetting(saved)
   return {
     ...deviceDefaults,
-    ...saved,
+    ...cleanSaved,
     spellSounds: {
       ...DEFAULT_SPELL_SOUNDS,
       ...savedSpellSounds,
@@ -664,6 +678,11 @@ function ModeSwitchLabel() {
   useEffect(() => {
     if (inputState !== prevState.current) {
       prevState.current = inputState
+      // Arming the welcome Firebolt changes camera automatically. Keep the crosshair clear.
+      if (inputState === 'third-person' && isWelcomeShoot(getFirstQuests())) {
+        setVisible(false)
+        return
+      }
       const name = MODE_NAMES[inputState]
       if (name) {
         setLabel(name)
@@ -753,6 +772,7 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
   const villageAgents = useOasisStore(s => s.agentEngine.order.length > 0)
   const hasSlides = useOasisStore(s => s.placedCatalogAssets.some(asset => Boolean(asset.imageUrl || asset.videoUrl)))
   const flopLevel = useFlopCaps().level
+  const hudKit = useKitStyle()
   // The Academy's way in: K opens the Character menu (level, skills, keys).
   const academy = useAcademyEnabled()
   if (mobileOasis) return null
@@ -792,7 +812,20 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
         </>
       )}
       {flopLevel > 0 && (
-        <span data-testid="oasis-flop-saver" className="col-span-2 text-right text-[9.5px] leading-[15px]" style={{ ...GAME_HUD_TEXT, color: '#fbbf24' }}>
+        <span
+          data-testid="oasis-flop-saver"
+          data-kit-style={hudKit}
+          className={`col-span-2 justify-self-end text-right text-[9.5px] leading-[15px] ${hudKit !== 'forged' ? 'px-2 py-0.5 font-bold uppercase tracking-[0.08em]' : ''}`}
+          style={
+            hudKit === 'parchment'
+              ? { borderRadius: 3, border: '1px solid #6b4423', background: 'rgba(248,238,210,0.94)', color: '#7c2d12', fontFamily: "var(--font-cinzel), Georgia, serif", boxShadow: '0 2px 6px rgba(42,24,6,0.35)' }
+              : hudKit === 'glass'
+                ? { borderRadius: 7, border: '1px solid rgba(210,236,255,0.38)', background: 'rgba(12,20,34,0.68)', WebkitBackdropFilter: 'blur(4px)', backdropFilter: 'blur(4px)', color: '#fde68a', textShadow: '0 1px 2px rgba(0,0,0,0.9)', fontFamily: "var(--font-space-grotesk), 'Segoe UI', system-ui, sans-serif" }
+                : hudKit === 'terminal'
+                  ? { borderRadius: 0, border: '1px solid #fbbf24', background: '#050b07', color: '#fbbf24', fontFamily: "var(--font-jetbrains-mono), ui-monospace, Consolas, monospace" }
+                  : { ...GAME_HUD_TEXT, color: '#fbbf24' }
+          }
+        >
           Flop saver {flopLevel}/5
         </span>
       )}
@@ -805,14 +838,15 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
       {selectedObjectId && hint(kb('handle-move'), 'Move')}
       {selectedObjectId && hint(kb('handle-turn'), 'Rotate')}
       {selectedObjectId && hint(kb('handle-scale'), 'Size')}
+      {/* Top of the key list: E (talk / use), Space (jump), Shift (run), then camera and menus; Sit sits lower. */}
+      {walking && hint(kb('use'), village && villageNearby && nearbyName ? `Talk · ${nearbyName}` : 'Talk / Use')}
+      {walking && hint(kb('jump'), 'Jump')}
+      {walking && hint(kb('run'), 'Run')}
       {/* C alone no longer changes the view: Shift+C does (lib/camera-modes.ts). With a free mouse there is no mouse to
           give back, so no Esc / Mouse hint. */}
       {kb('camera-mode') && hint(`Shift ${kb('camera-mode')}`, 'Camera')}
-      {/* A shortcut that cannot do anything now is not listed (the owner, 13 Dec: no Focus agent with no agents, no Next pic with no pictures). */}
-      {walking && hint(kb('run'), 'Sprint')}
-      {canSit && hint(kb('sit'), 'Sit')}
       {(village || (!freeMouse && pointerLocked)) && hint('Esc', village ? 'Back' : 'Mouse')}
-      {village && villageNearby && hint(kb('talk'), nearbyName ? `Talk · ${nearbyName}` : 'Talk')}
+      {village && villageNearby && hint(kb('talk'), nearbyName ? `Voice · ${nearbyName}` : 'Voice')}
       {!village && hint(kb('dance'), 'Dance')}
       {village
         ? villageAgents && hint(kb('next-agent'), 'Next Agent')
@@ -820,6 +854,8 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
       {boundKeys.map && hint(kb('map'), 'Map')}
       {hasSlides && hint(kb('picture-next'), 'Next Pic')}
       {village && academy && hint(kb('character'), 'Character', { accent: '#fbbf24' })}
+      {canSit && hint(kb('sit'), 'Sit')}
+      {boundKeys['key-hints'] && hint(kb('key-hints'), 'Hide keys')}
       </>}
     </div>
   )
@@ -830,7 +866,17 @@ function PostProcessing() {
   const { settings: saved } = useContext(SettingsContext)
   // Flop saver (src/lib/flop-saver.ts) holds post effects down while the frame rate is low.
   const caps = useFlopCaps()
-  const bloomEnabled = saved.bloomEnabled && caps.bloom
+  // The place stage, or a gallery deck that is presenting: bloom stays off until this visit flips it.
+  // The flip is read for the displayed deck only, so the next deck does not inherit it.
+  // saved.bloomEnabled is only read. Other worlds keep drawing that switch.
+  const placesOn = usePlaceMode()
+  const presenting = usePresenting()
+  const deckOn = placesOn || presenting
+  const displayedId = useOasisStore(displayedDeckId)
+  const hand = useSyncExternalStore(subscribeDeckBloom, () => getDeckBloomHand(displayedId), () => null)
+  useEffect(() => { setDeckOnScreen(deckOn, displayedId) }, [deckOn, displayedId])
+  useEffect(() => () => { setDeckOnScreen(false) }, [])
+  const bloomEnabled = bloomDrawn(deckOn, saved.bloomEnabled, hand, caps.bloom)
   const vignetteEnabled = saved.vignetteEnabled && caps.vignette
   const chromaticEnabled = saved.chromaticEnabled && caps.chromatic
   // Phones choke on the sprint boost (60 → 12 FPS the moment Dash fires): no boost there. A sprint only strengthens
@@ -878,7 +924,7 @@ function FPSDisplay({ enabled, fontSize }: { enabled: boolean; fontSize: number 
   return (
     <div
       data-testid="oasis-fps-display"
-      className={`fixed top-4 right-4 z-[calc(var(--z-hud)_+_3)] font-mono font-bold pointer-events-none select-none ${mobileOasis ? '' : 'hidden max-[700px]:block'} max-[700px]:right-[10px] max-[700px]:top-[56px] [@media(max-height:480px)_and_(pointer:coarse)]:right-[10px] [@media(max-height:480px)_and_(pointer:coarse)]:top-[46px]`}
+      className={`fixed top-4 right-4 z-[calc(var(--z-hud)_+_3)] font-mono font-bold pointer-events-none select-none ${mobileOasis ? '' : 'hidden max-[700px]:block'} max-[700px]:right-[10px] max-[700px]:top-[var(--oasis-mobile-top-right-clear,60px)] [@media(max-height:480px)_and_(pointer:coarse)]:right-[10px] [@media(max-height:480px)_and_(pointer:coarse)]:top-[var(--oasis-mobile-top-right-clear,46px)]`}
       style={{
         fontSize: `${fontSize}px`,
         color: fpsColor(fps),
@@ -1182,7 +1228,7 @@ interface SceneCanvasProps {
   hostedMode: boolean
   oldOnboarding: boolean
   settings: OasisSettings
-  effectiveRp1Mode: boolean
+  worldReadOnly: boolean
   localOasis: boolean
   mobileOasis: boolean
   activeWorldIsGoogleForm: boolean
@@ -1191,7 +1237,7 @@ interface SceneCanvasProps {
 }
 
 const SceneCanvas = memo(function SceneCanvas({
-  vrActive, awayResting, capFps, selectObject, worldSkyBackground, skyAfterWalkable, playableWorldReady, playableWorldId, slideDeck, hostedMode, oldOnboarding, settings, effectiveRp1Mode, localOasis, mobileOasis, activeWorldIsGoogleForm, collabPage, activeWorldId,
+  vrActive, awayResting, capFps, selectObject, worldSkyBackground, skyAfterWalkable, playableWorldReady, playableWorldId, slideDeck, hostedMode, oldOnboarding, settings, worldReadOnly, localOasis, mobileOasis, activeWorldIsGoogleForm, collabPage, activeWorldId,
 }: SceneCanvasProps) {
   // Panels drawn in the world read the keys as they draw (controlCode), so a rebinding has to redraw the world.
   useControlCodes()
@@ -1268,7 +1314,7 @@ const SceneCanvas = memo(function SceneCanvas({
         {oldOnboarding && <OnboardingSpawnPrimer controlMode={settings.controlMode} />}
         {settings.controlMode === 'noclip' && <SprintParticles />}
 
-        {settings.showGrid && !effectiveRp1Mode && (
+        {settings.showGrid && !worldReadOnly && !activeWorldIsGoogleForm && (
           <Grid
             position={[0, 0, 0]}
             args={[50, 50]}
@@ -1289,23 +1335,24 @@ const SceneCanvas = memo(function SceneCanvas({
         {/* ─═̷─═̷─🌍─═̷─═̷─ THE FORGE ─═̷─═̷─🌍─═̷─═̷─ */}
         <Suspense fallback={null}>
           <ForgeRealm />
+          <FormSubmittedBrowser3D />
           {oldOnboarding && <RookieMerlinWorldPrompt />}
         </Suspense>
         {/* ─═̷─═̷─🏘 VILLAGE — engine agents at desks around the spawn point ─═̷─═̷─🏘 */}
         {localOasis && <VillageIdentityGate><VillageWorld /></VillageIdentityGate>}
         {/* The 3D Pill Deck: the world "ASI Pill <date>" shows that day's Daily Pill (local only; components/forge/pill-deck/). */}
         {!hostedMode && <PillDeckLayer enabled />}
-        {!vrActive && !mobileOasis && <WorldMapHost />}
-        {/* ─═̷─═̷─⚔ Combat-bolt dispatcher — replaces the legacy FireboltLayer
-            and routes to the 10 designs in src/components/forge/bolts/ based
-            on settings.{spell}Design. Mounted only when RP1/exploration mode
-            is active. In the village too: bolts hit the agents there (cosmetic HP, village-combat.ts). ─═̷─═̷─⚔ */}
-        <CombatBoltLayer enabled={effectiveRp1Mode} settings={settings} warmOnLoad={!activeWorldIsGoogleForm && !slideDeck} />
+        {!vrActive && <WorldMapHost />}
+        {/* ─═̷─═̷─⚔ Combat-bolt dispatcher — routes to the 10 designs in
+            src/components/forge/bolts/ based on settings.{spell}Design.
+            Enabled in non-form, non-slide worlds (writable and read-only) so arming
+            a combat spell casts immediately with no Play/Build switch. ─═̷─═̷─⚔ */}
+        <CombatBoltLayer enabled={!activeWorldIsGoogleForm && !slideDeck} settings={settings} warmOnLoad={!activeWorldIsGoogleForm && !slideDeck} />
         <SkyLeapBurst />
         <MediaKeysPrompt />
         {/* Hold-to-fire hitscan gun (spellbook → Combat → Machine Gun). */}
-        <MachineGunLayer enabled={effectiveRp1Mode} />
-        <MeleeLayer enabled={effectiveRp1Mode} />
+        <MachineGunLayer enabled={!activeWorldIsGoogleForm && !slideDeck} />
+        <MeleeLayer enabled={!activeWorldIsGoogleForm && !slideDeck} />
         {/* The first-minute prototype (off unless ?first-minute=1): a straw dummy and a bolt in hand on landing. */}
         {!collabPage && <FirstMinuteLayer />}
         {/* Three spells to choose from (off unless its switch: src/lib/three-spells.ts): when the world has loaded. */}
@@ -1371,6 +1418,8 @@ export default function Scene() {
   const localOasis = !hostedMode && isLocalOasisPage()
   // Room play (PvP) and world chat: who has them is decided in lib/collab/collab-session.ts.
   const collabRole = useCollabSession(s => s.role)
+  const collabRestoringLocal = useCollabSession(s => s.restoringLocal)
+  const collabOnlineCanEdit = useCollabSession(s => s.onlineCanEdit)
   const roomPlay = roomPlayOn(localOasis, collabRole)
   const roomChat = roomChatOn(localOasis, collabRole)
   const capabilities = useOasisCapabilities()
@@ -1401,6 +1450,7 @@ export default function Scene() {
         try {
           const parsed = JSON.parse(saved) as Partial<OasisSettings>
           const next = adoptFreeMouse(mergeSettingsWithDefaults(deviceDefaults, parsed), parsed.controlMode)
+          next.showKeyHints = resolveInitialShowKeyHints(saved)
           if (isProbablyMobileDevice() && localStorage.getItem(MOBILE_POSTFX_DEFAULTS_KEY) !== '1') {
             next.bloomEnabled = false
             next.vignetteEnabled = false
@@ -1413,12 +1463,12 @@ export default function Scene() {
           }
           return next
         } catch {
-          return deviceDefaults
+          return { ...deviceDefaults, showKeyHints: resolveInitialShowKeyHints(null) }
         }
       }
       // A fresh start already has the counter on: record that now, so a later Off survives the next reload.
       if (isProbablyMobileDevice()) { try { localStorage.setItem(MOBILE_FPS_DEFAULT_KEY, String(1)) } catch {} }
-      return adoptFreeMouse(deviceDefaults, undefined)
+      return adoptFreeMouse({ ...deviceDefaults, showKeyHints: resolveInitialShowKeyHints(null) }, undefined)
     }
     return deviceDefaults
   })
@@ -1427,10 +1477,6 @@ export default function Scene() {
   // ─═̷─═̷─⚔️─═̷─═̷─{ QUEST TRACKER — auto-detect onboarding actions }─═̷─═̷─⚔️─═̷─═̷─
   useQuestTracker(oldOnboarding)
   const controlModeRef = useRef(settings.controlMode)
-  const autoBuildWorldRef = useRef<string | null>(null)
-  /** Writable worlds he set to play this session. Coming back does not force build. */
-  const ownerPlayWorldsRef = useRef<Set<string>>(new Set())
-  const ownerModeWorldRef = useRef<string | null>(null)
 
   useEffect(() => {
     void syncOnlyWhatShips()
@@ -1447,7 +1493,10 @@ export default function Scene() {
   const selectedObjectId = useOasisStore(s => s.selectedObjectId)
   const inspectedObjectId = useOasisStore(s => s.inspectedObjectId)
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
-  const worldSkyBackground = useOasisStore(s => s.worldSkyBackground)
+  const storedSky = useOasisStore(s => s.worldSkyBackground)
+  // A place deck draws its own sky. A gallery deck keeps the world's sky, exactly as before.
+  const placeSky = useSlideShow(s => s.skyId)
+  const worldSkyBackground = placeSky || storedSky
   // InputManager is THE authority for what controls are active
   const inputState = useInputManager(s => s.inputState)
   const isAgentFocused = inputState === 'agent-focus'
@@ -1463,9 +1512,24 @@ export default function Scene() {
   const worldRegistry = useOasisStore(s => s.worldRegistry)
   // Static form mode: a Google Form world has a clean HUD (Menu, World, Character) and no spells, vitals or quests.
   const activeWorldIsGoogleForm = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
-  // A slide-deck world (powerpoint door) is a presentation: only Menu stays on the rail, and while presenting there is no thumbstick.
-  const slideDeck = useIsSlideDeckWorld()
+  // Mark form worlds on <html> so upright phones keep only MENU on the left rail (globals.css).
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    if (activeWorldIsGoogleForm) document.documentElement.setAttribute('data-form-world', '1')
+    else document.documentElement.removeAttribute('data-form-world')
+    return () => { document.documentElement.removeAttribute('data-form-world') }
+  }, [activeWorldIsGoogleForm])
+  // A slide-deck world (powerpoint door) or the dedicated powerpoint.04515.xyz host is a presentation:
+  // only Menu stays on the rail from frame 1 (no demo credits or chrome flash before load), and while presenting there is no thumbstick.
+  const powerpointSite = isPowerpointSite()
+  const slideDeck = useIsSlideDeckWorld() || powerpointSite
   const presenting = usePresenting()
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    if (slideDeck) document.documentElement.setAttribute('data-slide-deck', '1')
+    else document.documentElement.removeAttribute('data-slide-deck')
+    return () => { document.documentElement.removeAttribute('data-slide-deck') }
+  }, [slideDeck])
 
   const activeWorldMeta = worldRegistry.find(world => world.id === activeWorldId)
   // A Collab Room guest page is read-only for its whole life (lib/collab/collab-session.ts): play mode, no build tools.
@@ -1473,20 +1537,23 @@ export default function Scene() {
   // The collab site (guests only; without an invite OasisClient shows the invite card instead of this scene): no first
   // minute, three spells, first quests or welcome links, a guest comes to see the host's world (Anorakdev P0, 18 Dec).
   const collabPage = isCollabSite()
-  const activeWorldCanWrite = !collabGuest && visitCanWrite({ isAdmin, homeMetaCanWrite: Boolean(activeWorldMeta?.canWrite), isViewMode, isViewModeEditable })
-  const activeWorldWriteKnown = collabGuest || Boolean(activeWorldMeta) || isViewMode
-  const readOnlyForcesRp1 = Boolean(activeWorldWriteKnown && !activeWorldCanWrite)
-  const effectiveRp1Mode = settings.rp1Mode || readOnlyForcesRp1
-  // Play mode hides the build tools: every way into building leaves play first (the spellbook does it per spell).
-  const rp1ModeRef = useRef(settings.rp1Mode)
-  rp1ModeRef.current = settings.rp1Mode
-  const leavePlayForBuilding = useCallback(() => {
-    setSettings(prev => prev.rp1Mode ? { ...prev, rp1Mode: false } : prev)
-  }, [])
-  // What a click may select follows the mode (lib/play-mode.ts, read by event-bus.ts).
+  const {
+    canWrite: activeWorldCanWrite,
+    writeKnown: activeWorldWriteKnown,
+    playOnly: worldReadOnly,
+  } = deriveWorldPlayOnly({
+    collabGuest,
+    isOnlineWorld: collabRole === 'online' || collabRestoringLocal,
+    onlineWorldCanEdit: collabRole === 'online' && !collabRestoringLocal && collabOnlineCanEdit,
+    homeMetaCanWrite: Boolean(activeWorldMeta?.canWrite),
+    isViewMode,
+    isViewModeEditable,
+    hasActiveWorldMeta: Boolean(activeWorldMeta),
+  })
+  // What a click may select follows the world's edit right (lib/play-mode.ts, read by event-bus.ts).
   useEffect(() => {
-    setPlayModeActive(effectiveRp1Mode)
-    if (!effectiveRp1Mode) return
+    setPlayModeActive(worldReadOnly)
+    if (!worldReadOnly) return
     const store = useOasisStore.getState()
     store.selectObject(null)
     store.setInspectedObject(null)
@@ -1494,7 +1561,7 @@ export default function Scene() {
     if (store.paintBrushPanelOpen) store.setPaintBrushPanelOpen(false)
     if (store.terrainBrushPanelOpen) store.setTerrainBrushPanelOpen(false)
     if (store.paintMode) store.exitPaintMode()
-  }, [effectiveRp1Mode])
+  }, [worldReadOnly])
   // Online, the active world is still the one this page came from: the Online World on screen is no welcome hub.
   const worldFromRoom = useOasisStore(s => s._worldFromRoom)
   const isPortalZeroWorld = activeWorldId === WELCOME_HUB_WORLD_ID && !worldFromRoom
@@ -1524,8 +1591,7 @@ export default function Scene() {
   // Settings stays separate: camera/UI preferences are always available.
   const hideEditTools = Boolean(
     !activeWorldWriteKnown ||
-    (activeWorldWriteKnown && !activeWorldCanWrite) ||
-    effectiveRp1Mode,
+    worldReadOnly,
   )
   const canShowWizardConsole = Boolean(!hideEditTools && canUseFullWizard)
   // While the edit tools are unmounted (world access not known yet, a read-only world, play mode) no spell window may be left 'open' in the
@@ -1553,6 +1619,7 @@ export default function Scene() {
   const railMenuOpen = useSyncExternalStore(subscribeLayers, () => RAIL_MENU_IDS.some(isLayerOpen), () => false)
   // The menu layer (src/lib/ui-kit/layers.ts), above the main menu that opens it: Esc closes Help first.
   useLayer('help', 'menu', helpOpen, () => setHelpOpen(false))
+  usePhoneFullPanel(helpOpen, 'help-panel')
   // The main menu's Help tile opens it; Escape closes it (before Escape means the main menu again).
   useEffect(() => {
     const open = () => setHelpOpen(true)
@@ -1573,6 +1640,21 @@ export default function Scene() {
   const [spellbookOpen, setSpellbookOpen] = useState(false)
   const [deferredSpell] = useState(createDeferredSpellSelection)
   useEffect(() => () => deferredSpell.cancel(), [activeWorldId, deferredSpell])
+  // Switching worlds (including hosted read-only visits via enterViewMode) closes any open large
+  // panel so all phone screen furniture returns immediately in the new world.
+  const displayedWorldId = displayedWorldIdForPanels({ isViewMode, viewingWorldId, activeWorldId })
+  const prevWorldIdForPanelsRef = useRef<string | null>(displayedWorldId)
+  useEffect(() => {
+    if (prevWorldIdForPanelsRef.current && displayedWorldId && prevWorldIdForPanelsRef.current !== displayedWorldId) {
+      setSpellbookOpen(false)
+      setHelpOpen(false)
+      closeCharacter()
+      useGameMenu.getState().closeMenu()
+      useWorldChat.getState().setOpen(false)
+      window.dispatchEvent(new CustomEvent('oasis:close-config'))
+    }
+    if (displayedWorldId) prevWorldIdForPanelsRef.current = displayedWorldId
+  }, [displayedWorldId])
   // oasis:open-spellbook opens the book (its detail.page, if any, is read by the book); the book's opening is told
   // back as oasis:spellbook-opened (the first-minute prototype ends its guided part on it).
   useEffect(() => {
@@ -1721,7 +1803,7 @@ export default function Scene() {
   useEffect(() => {
     if (typeof window === 'undefined') return
     // Also what completes the first quest, now that the Wizard button on the rail is gone.
-    const open = () => { leavePlayForBuilding(); setWizardOpen(true); completeQuest('open-wizard') }
+    const open = () => { setWizardOpen(true); completeQuest('open-wizard') }
     window.addEventListener('oasis:open-wizard', open)
     return () => window.removeEventListener('oasis:open-wizard', open)
   }, [])
@@ -1729,28 +1811,14 @@ export default function Scene() {
   // New event hooks for the standalone Sky / Lights panels.
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const openSky = () => { leavePlayForBuilding(); setSkyPanelOpen(true) }
-    const openLights = () => { leavePlayForBuilding(); setLightsPanelOpen(true) }
+    const openSky = () => { setSkyPanelOpen(true) }
+    const openLights = () => { setLightsPanelOpen(true) }
     window.addEventListener('oasis:open-sky-panel', openSky)
     window.addEventListener('oasis:open-lights-panel', openLights)
     return () => {
       window.removeEventListener('oasis:open-sky-panel', openSky)
       window.removeEventListener('oasis:open-lights-panel', openLights)
     }
-  }, [])
-
-  // The Place menu is not mounted in play (hideEditTools): a request for it in play leaves play and is sent again
-  // once the menu is there, instead of opening nothing (Battlemage's "click does nothing", 24 Nov).
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onPlace = (event: Event) => {
-      const detail = (event as CustomEvent<Record<string, unknown> | undefined>).detail
-      if (!rp1ModeRef.current || detail?.afterLeavingPlay) return
-      leavePlayForBuilding()
-      window.setTimeout(() => window.dispatchEvent(new CustomEvent('oasis:open-place-menu', { detail: { ...(detail || {}), afterLeavingPlay: true } })), 60)
-    }
-    window.addEventListener('oasis:open-place-menu', onPlace)
-    return () => window.removeEventListener('oasis:open-place-menu', onPlace)
   }, [])
 
   // Panel toggle with sound
@@ -1822,17 +1890,20 @@ export default function Scene() {
     if (waitingEditSpell.current) clearTimeout(waitingEditSpell.current.timer)
     waitingEditSpell.current = null
   }
-  const handleSpellbookCast = (spellId: SpellId) => {
+  const handleSpellbookCast = (spellId: SpellId, skipHostedKeyWait = false) => {
     deferredSpell.cancel()
     stopWaitingEditSpell()
     const store = useOasisStore.getState()
     const isCombat = SPELL_DEFS[spellId]?.category === 'combat'
-    const hostedUserLocked = !canUseFullWizard && isHostedUserLockedSpell(spellId)
+    const needsHostedKeyCheck = hostedMode && !canUseFullWizard && Object.hasOwn(FEATURE_KEY_RULES, spellId)
+    const hostedUserLocked = !canUseFullWizard && (
+      isHostedUserLockedSpell(spellId) ||
+      isHostedServerLockedSpell(hostedMode, peekFeatureKeyState(spellId))
+    )
     // The public Oasis offers no agent, browser window or upload (greyed in the book; this holds for any other way in).
     const refused = hostedMode ? hostedNotInBuild(mediaUploadsOnNow())[spellId] : undefined
     if (refused) {
       playSpellbookSound(spellId)
-      store.setSelectedSpellId(spellId)
       setSpellbookOpen(false)
       showNotice(refused, 'warn', { hint: true })
       return
@@ -1840,24 +1911,51 @@ export default function Scene() {
 
     if (hostedUserLocked) {
       playSpellbookSound(spellId)
-      store.setSelectedSpellId(spellId)
       setSpellbookOpen(false)
-      showNotice('That spell is local/admin only for now', 'warn', { hint: true })
+      showNotice(HOSTED_LOCKED_SPELL_LINE, 'warn', { hint: true })
+      return
+    }
+
+    // On the public Oasis, wait for /api/keys/status before arming a keyed spell (e.g. Text to Music, Text to Pic)
+    // while availability is pending or stale, so an unready spell never replaces the ready slot in flight.
+    if (!skipHostedKeyWait && needsHostedKeyCheck && !hasFreshFeatureKeyStates()) {
+      const worldId = store.activeWorldId
+      void deferredSpell.run(getFeatureKeyStates(), keys => {
+        if (useOasisStore.getState().activeWorldId !== worldId) return
+        if (isHostedServerLockedSpell(hostedMode, keys[spellId])) {
+          playSpellbookSound(spellId)
+          setSpellbookOpen(false)
+          showNotice(HOSTED_LOCKED_SPELL_LINE, 'warn', { hint: true })
+          return
+        }
+        handleSpellbookCast(spellId, true)
+      })
       return
     }
 
     if (isCombat) {
-      // Combat: arm the spell, enable RP1 so LMB / VR trigger casts, and clear any pending placement.
-      // Selection audio failures are caught inside armCombatSpellSelection so RP1 and placement cancel still run.
+      // Combat: arm the spell and clear any pending placement.
+      // Selection audio failures are caught inside armCombatSpellSelection so placement cancel still runs.
       armCombatSpellSelection({
         spellId,
         playSound: () => playSpellbookSoundRaw(spellId),
         setSelectedSpellId: id => store.setSelectedSpellId(id),
         closeSpellbook: () => setSpellbookOpen(false),
-        readOnlyForcesRp1,
-        enableRp1: () => setSettings(prev => prev.rp1Mode ? prev : { ...prev, rp1Mode: true }),
         cancelPlacement: () => store.cancelPlacement(),
       })
+      return
+    }
+
+    // ─═̷─ Read-only world gate. When the player can't write to the active
+    // world, every non-combat spell mutates state the world won't accept —
+    // and worse, the spell's panel is unmounted by hideEditTools so it
+    // would just look broken. Block at the spellbook level + flash a
+    // notice instead without replacing the ready spell. Combat still flows
+    // (visual-only, no world mutations).
+    if (worldReadOnly && !isCombat) {
+      playSpellbookSound(spellId)
+      setSpellbookOpen(false)
+      showNotice("You don't have write access to this world", 'warn', { hint: true })
       return
     }
 
@@ -1880,36 +1978,9 @@ export default function Scene() {
       return
     }
 
-    // ─═̷─ Read-only world gate. When the player can't write to the active
-    // world, every non-combat spell mutates state the world won't accept —
-    // and worse, the spell's panel is unmounted by hideEditTools so it
-    // would just look broken. Block at the spellbook level + flash a
-    // notice instead. Combat still flows (visual-only, no world mutations).
-    // Also short-circuits the elevation-brush-mode-without-panel leak: the
-    // store side-effects don't run at all here. ─═̷─
-    if (readOnlyForcesRp1 && !isCombat) {
-      showNotice("You don't have write access to this world", 'warn', { hint: true })
-      return
-    }
-
-    // ─═̷─ RP1 exit gate. RP1 hides every edit/creation panel via hideEditTools
-    // (Scene.tsx ~line 1641: hideEditTools = ... || effectiveRp1Mode). If the
-    // player is in RP1 and clicks a creation spell, WizCon / TerrainBrushPanel /
-    // SkyPanel etc would all be invisible → spell appears to "do nothing /
-    // throws you back to third person." Toggle RP1 off here for every
-    // non-combat spell. Combat spells (firebolt/lightning/ice) need RP1 ON
-    // so the LMB cast pipeline fires — those are handled below.
-    if (!isCombat && settings.rp1Mode && !readOnlyForcesRp1) {
-      setSettings(prev => prev.rp1Mode ? { ...prev, rp1Mode: false } : prev)
-    }
-
     // ─═̷─ Defer cross-component window events one tick so React's pending
-    // re-render (from updateSetting/setSpellbookOpen above) commits first
-    // and the listening panel — PlaceMenu, UploadPanel, WizardConsole — has
-    // actually mounted before the event fires. Without this, exiting RP1
-    // unmasks a panel via hideEditTools toggling, but the dispatchEvent
-    // races ahead of the panel's useEffect registering its listener and
-    // the event is lost. That's the "click does nothing" complaint.
+    // re-render (from setSpellbookOpen above) commits first and the listening
+    // panel — PlaceMenu, UploadPanel, WizardConsole — is ready.
     const dispatchNextTick = (event: Event) => {
       setTimeout(() => window.dispatchEvent(event), 0)
     }
@@ -2026,18 +2097,11 @@ export default function Scene() {
   }, [])
 
 
-  ownerModeWorldRef.current = activeWorldCanWrite && !readOnlyForcesRp1 ? (playableWorldId || activeWorldId || null) : null
   // Stable, so the settings context (and the Canvas, which reads every context above it) changes only with the settings.
   const updateSetting = useCallback(<K extends keyof OasisSettings>(key: K, value: OasisSettings[K]) => {
     // Sync InputManager when control mode changes
     if (key === 'controlMode') {
       useInputManager.getState().syncFromControlMode(value as ControlMode)
-    }
-    // Remember which worlds he set to play this session.
-    const worldKey = ownerModeWorldRef.current
-    if (key === 'rp1Mode' && typeof value === 'boolean' && worldKey) {
-      if (value) ownerPlayWorldsRef.current.add(worldKey)
-      else ownerPlayWorldsRef.current.delete(worldKey)
     }
     setSettings(prev => ({ ...prev, [key]: value }))
   }, [])
@@ -2052,20 +2116,6 @@ export default function Scene() {
     })
     return () => { off(); publishVrVolumes(null) }
   }, [])
-
-  useEffect(() => {
-    if (!playableWorldReady || !activeWorldCanWrite || readOnlyForcesRp1) return
-    const worldKey = playableWorldId || activeWorldId
-    if (!worldKey || autoBuildWorldRef.current === worldKey) return
-    autoBuildWorldRef.current = worldKey
-    // A writable world starts in build, so a click selects the object. A hosted read-only world never
-    // reaches here and stays in play. A world he already set to play this session stays in play.
-    if (ownerPlayWorldsRef.current.has(worldKey)) {
-      setSettings(prev => prev.rp1Mode ? prev : { ...prev, rp1Mode: true })
-      return
-    }
-    setSettings(prev => prev.rp1Mode ? { ...prev, rp1Mode: false } : prev)
-  }, [activeWorldCanWrite, activeWorldId, playableWorldId, playableWorldReady, readOnlyForcesRp1])
 
   // ─═̷─═̷─🎮─═̷─═̷─{ CAMERA KEYS: Shift+C cycles the walking views, Ctrl+Shift+C toggles noclip }─═̷─═̷─🎮─═̷─═̷─
   // The owner, 3 Dec 2026: C alone no longer cycles the views ("not something you accidentally hit and you're in
@@ -2085,6 +2135,12 @@ export default function Scene() {
     }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || isTypingTarget(e.target) || useInputManager.getState().hasActiveUILayer()) return
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && matchesControl(e.code, 'key-hints')) {
+        if (useInputManager.getState().inputState === 'agent-focus') return
+        e.preventDefault()
+        setSettings(prev => ({ ...prev, showKeyHints: !prev.showKeyHints }))
+        return
+      }
       const action = cameraKeyAction({ cameraKey: matchesControl(e.code, 'camera-mode'), shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey })
       if (!action) return
       e.preventDefault()
@@ -2235,11 +2291,11 @@ export default function Scene() {
 
   // The two contexts above the Canvas keep one value until what they carry changes (see SceneCanvas).
   const settingsValue = useMemo(
-    () => ({ settings, effectiveRp1Mode, rp1Locked: readOnlyForcesRp1, updateSetting }),
-    [settings, effectiveRp1Mode, readOnlyForcesRp1, updateSetting],
+    () => ({ settings, worldReadOnly, updateSetting }),
+    [settings, worldReadOnly, updateSetting],
   )
   const dragValue = useMemo(() => ({ isDragging, setIsDragging }), [isDragging])
-  const showCenterCrosshair = (
+  const showCenterCrosshair = !slideDeck && (
     ((settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person') && (pointerLocked || mobileOasis)) ||
     inputState === 'paint'
   )
@@ -2266,7 +2322,7 @@ export default function Scene() {
           hostedMode={hostedMode}
           oldOnboarding={oldOnboarding}
           settings={settings}
-          effectiveRp1Mode={effectiveRp1Mode}
+          worldReadOnly={worldReadOnly}
           localOasis={localOasis}
           mobileOasis={mobileOasis}
           activeWorldIsGoogleForm={activeWorldIsGoogleForm}
@@ -2277,27 +2333,28 @@ export default function Scene() {
       <MobileOasisControls
         enabled={mobileOasis && touchLookEnabled}
         lookEnabled={touchLookEnabled}
-        spellControlsEnabled={effectiveRp1Mode && !activeWorldIsGoogleForm && !slideDeck}
+        readOnly={worldReadOnly}
+        spellControlsEnabled={!activeWorldIsGoogleForm && !slideDeck}
       />
       {/* HP / mana / XP. In the village only while a combat spell is armed. */}
       <PlayerVitalsHud
-        visible={effectiveRp1Mode && !isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck}
+        visible={!isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck}
         combatOnly={localOasis}
         dockVisible={!isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck}
         onCastSpell={pickSpell}
         // The hand: a Real-time key check still pending must not arm Real-time after it (the check answers later; cancel() makes it stale).
         onDisarmSpell={() => { deferredSpell.cancel(); useOasisStore.getState().setSelectedSpellId(null) }}
-        readOnly={readOnlyForcesRp1}
+        readOnly={worldReadOnly}
         lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
         notInBuild={hostedMode ? hostedRefusals : undefined}
       />
       {!mobileOasis && !activeWorldIsGoogleForm && !slideDeck && <EmoteDanceButton variant="desktop" />}
-      {roomPlay && <PvPOverlay visible={effectiveRp1Mode && !isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck} />}
+      {roomPlay && <PvPOverlay visible={!isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck} />}
       {roomChat && <WorldChatOverlay visible={Boolean(activeWorldId) && !activeWorldIsGoogleForm && !slideDeck} />}
       {/* The agent engine's socket: on every local page, whatever else mounts (One Oasis, 19 Dec). */}
       {/* Hardening (Hacker, 19 Dec): the village profile check carries the 04515.xyz hostname check too. */}
       {localOasis && <AgentEngineMount />}
-      {localOasis && (
+      {localOasis && !slideDeck && (
         <>
           <VillageController />
           <VillageHud />
@@ -2322,20 +2379,24 @@ export default function Scene() {
         isOpen={spellbookOpen && !slideDeck}
         onOpenChange={setSpellbookOpen}
         onCastSpell={pickSpell}
-        readOnly={readOnlyForcesRp1}
+        readOnly={worldReadOnly}
         lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
         notInBuild={hostedMode ? hostedRefusals : undefined}
         canOpenWizard={canShowWizardConsole}
+        onMakeOwnWorld={!collabGuest ? () => {
+          setSpellbookOpen(false)
+          useOasisStore.getState().createNewWorld('My World', '🌍')
+        } : undefined}
       />
       {!hideEditTools && <PlaceMenuHost />}
       <GlobalNotice />
       {/* Red, at the top, while the Oasis server, the agent engine or the relay is offline. */}
-      <ConnectionWarning local={!hostedMode} />
+      <ConnectionWarning local={!hostedMode} hideAgentEngine={activeWorldIsGoogleForm} />
       <ForkWelcomeModal />
       {oldOnboarding && !activeWorldIsGoogleForm && !slideDeck && <QuestProgressTracker activeWorldId={activeWorldId} />}
 
       {/* ─═̷─═̷─⚡ FPS DISPLAY ─═̷─═̷─⚡ */}
-      <FPSDisplay enabled={settings.fpsCounterEnabled} fontSize={settings.fpsCounterFontSize} />
+      <FPSDisplay enabled={settings.fpsCounterEnabled && !slideDeck} fontSize={settings.fpsCounterFontSize} />
       <AwayOverlay />
 
       {/* ─═̷─═̷─🎯 CROSSHAIR — Noclip + TPS when pointer locked (desktop) OR
@@ -2352,13 +2413,15 @@ export default function Scene() {
       )}
 
       {/* ─═̷─═̷─🎮 MODE SWITCH LABEL ─═̷─═̷─🎮 */}
-      <MouseLookDebugOverlay />
-      <ModeSwitchLabel />
-      <SmoothUiFlag />
-      <DesktopHudCorner>
-        <VREntryButton />
-        <DesktopKeyHints village={localOasis} fpsFontSize={settings.fpsCounterEnabled ? settings.fpsCounterFontSize : null} showKeys={settings.showKeyHints === true} />
-      </DesktopHudCorner>
+      {!slideDeck && <MouseLookDebugOverlay />}
+      {!slideDeck && !activeWorldIsGoogleForm && <ModeSwitchLabel />}
+      {!slideDeck && <SmoothUiFlag />}
+      {!slideDeck && !activeWorldIsGoogleForm && (
+        <DesktopHudCorner>
+          <VREntryButton />
+          <DesktopKeyHints village={localOasis} fpsFontSize={settings.fpsCounterEnabled ? settings.fpsCounterFontSize : null} showKeys={settings.showKeyHints === true} />
+        </DesktopHudCorner>
+      )}
       <PortalTransitionOverlay />
       {/* The loading panel is a debugger: off unless Settings > Misc > Loading debugger (the owner, 28 Nov: 'by default, definitely off') */}
       {settings.loadingDebugger && <WorldLoadingBar />}
@@ -2371,13 +2434,13 @@ export default function Scene() {
         />
       )}
 
-      {/* Main game rail: the HUD layer; the place layer while Settings, World or Profile is open (src/lib/ui-kit/layers.ts). */}
+      {/* Main game rail: bare in Google Form worlds (desktop hides the whole rail, Esc still opens Menu; phone keeps only Menu to leave). */}
       <div data-rail="" style={{ zIndex: railMenuOpen ? layerZ('place') : layerZ('hud', 50) }} className="fixed left-4 top-4 flex flex-col gap-2 select-none max-[700px]:left-2 max-[700px]:top-2 max-[700px]:gap-1.5 [@media(max-height:480px)_and_(pointer:coarse)]:left-2 [@media(max-height:480px)_and_(pointer:coarse)]:top-2 [@media(max-height:480px)_and_(pointer:coarse)]:gap-1">
-        {/* Always on screen: Menu, World, Spells, Character, Agents. Profile, Settings and Help open from the main menu. */}
-        <GameMenuRailButton />
+        {/* Always on screen except desktop Google Form worlds (Esc opens GameMenu). */}
+        {(!activeWorldIsGoogleForm || mobileOasis) && <GameMenuRailButton />}
         <ProfileButton hideRailButton />
 
-        {!slideDeck && (<>
+        {!slideDeck && !activeWorldIsGoogleForm && (<>
         {/* The Wizard button left the rail: the console opens from Spells (and `oasis:open-wizard`). */}
         <WorldMenuHost
           actionLogControl={canUseLocalPanels && !hideEditTools ? (
@@ -2422,14 +2485,14 @@ export default function Scene() {
         <RailPlateFit />
         {/* The Spells nudge: a newcomer who has never opened Spells sees it glow, with "Cast a spell" leaning on it (SpellsNudge.tsx). */}
         {!activeWorldIsGoogleForm && !slideDeck && !collabPage && <SpellsNudge hosted={hostedMode} />}
-        <PhonePlacementBar />
+        {!slideDeck && <PhonePlacementBar />}
         {!activeWorldIsGoogleForm && !slideDeck && !collabPage && <ControlsHint hosted={hostedMode} />}
 
-        {/* The deployed Oasis's credits, always in view under the rail, taking no taps (DemoCreditsChip; nothing elsewhere). */}
-        <DemoCreditsChip />
+        {/* The deployed Oasis's credits, always in view under the rail, taking no taps (DemoCreditsChip; hidden in Forms and slide decks where spells are hidden). */}
+        {!activeWorldIsGoogleForm && !slideDeck && <DemoCreditsChip />}
 
         {/* A built, proven new version waits: one flashing button, press to switch and reload (src/lib/oasis-update-client.ts). */}
-        {!hostedMode && <UpgradeRailButton />}
+        {!hostedMode && !slideDeck && !activeWorldIsGoogleForm && <UpgradeRailButton />}
 
         <SettingsMenu opacity={settingsMenuOpacity}>
           <ConfigMenu
@@ -2491,7 +2554,7 @@ export default function Scene() {
       {!slideDeck && <RoomChip />}
       {!slideDeck && <RoomWaitLine />}
       {/* In an online world: its name, who is there, and Go Local. */}
-      <OnlineSign />
+      {!slideDeck && <OnlineSign />}
 
       {/* ⏪ Action Log */}
       {canUseLocalPanels && (
@@ -2540,24 +2603,22 @@ export default function Scene() {
       {/* A browser window in the world: E opens it, its page gets the keys and the wheel, Esc leaves at once. */}
       <BrowserWindowFocus />
       {/* One mode (Settings > Experiments, off by default): the bar naming what the keys act on, and its keys. */}
-      <OneModeActionBar />
+      {!slideDeck && <OneModeActionBar />}
       {/* First quests (a fresh install, ?quests=1, Help > Replay): one quest at a time, top right. */}
-      {!collabPage && <WelcomeConnections />}
-      {!activeWorldIsGoogleForm && !collabPage && <QuestTracker />}
+      {!slideDeck && !collabPage && <WelcomeConnections />}
+      {!slideDeck && !activeWorldIsGoogleForm && !collabPage && <QuestTracker />}
       {/* A guest on the collab site: "Joining..." until the host's world is in, then the room's two Mindcraft buttons. */}
       {collabRole && <CollabPlayback />}
       {collabPage && collabGuest && <CollabJoiningOverlay />}
       {collabPage && collabGuest && <CollabMindcraftButtons />}
       {/* The reward moment: a bolt, +XP and a level line when a quest's XP is booked. */}
-      {!activeWorldIsGoogleForm && !collabPage && <QuestXpStrike />}
+      {!slideDeck && !activeWorldIsGoogleForm && !collabPage && <QuestXpStrike />}
       {/* The level-up banner: two seconds, once per level reached, from any XP source. */}
-      <LevelUpBanner />
+      {!slideDeck && <LevelUpBanner />}
 
       <ObjectHtmlOverlay />
 
-      {/* No play/build button on the screen (the owner, 24 Nov: "remove the build mode from the main screen"):
-          play is the default, the switch is in the World menu (Build / Play), and every way into placing or moving
-          things (a creation spell, Place, Wizard, Sky, Lights) leaves play by itself. */}
+      {/* The world's edit right decides play vs build — no manual Play/Build switch. */}
 
       {/* ░▒▓ AGENT WINDOW PORTALS — offscreen DOM for 3D window textures (lazy-loaded when placed) ▓▒░ */}
       {hasActiveAgentWindows && <AgentWindowPortals />}
@@ -2567,7 +2628,6 @@ export default function Scene() {
         <ImageDropZone
           closed={!activeWorldWriteKnown ? 'The world is still opening. Drop it again in a moment.'
             : !activeWorldCanWrite ? 'You can only look around in this world, so nothing can be dropped here.' : null}
-          beforePlacing={leavePlayForBuilding}
         />
       )}
 
@@ -2598,10 +2658,10 @@ export default function Scene() {
 // ░▒▓ Covers the whole page; what lands where, and what is said when it does not: lib/forge/drop-on-page.ts ▓▒░
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/** `closed`: why nothing can be dropped here now (said at the drop). In Play mode a drop leaves play first, like every way into building. */
-function ImageDropZone({ closed, beforePlacing }: { closed: string | null; beforePlacing: () => void }) {
-  const doorRef = useRef({ closed, beforePlacing })
-  doorRef.current = { closed, beforePlacing }
+/** `closed`: why nothing can be dropped here now (said at the drop). */
+function ImageDropZone({ closed }: { closed: string | null }) {
+  const doorRef = useRef({ closed })
+  doorRef.current = { closed }
   const [dropping, setDropping] = useState(false)
   const [uploading, setUploading] = useState(false)
   const dragCountRef = useRef(0)
@@ -2654,7 +2714,6 @@ function ImageDropZone({ closed, beforePlacing }: { closed: string | null; befor
             })
           },
           tell: line => showNotice(line, 'warn', { sticky: true }),
-          before: () => doorRef.current.beforePlacing(),
         })
       } finally {
         setUploading(false)
@@ -2709,6 +2768,7 @@ function SettingsMenu({ children, opacity }: { children: React.ReactNode; opacit
   const settingsLook = useSettingsLook()
   const menuRef = useRef<HTMLDivElement>(null)
   useUILayer('settings-menu', isOpen)
+  usePhoneFullPanel(isOpen, 'settings-menu')
   const close = useCallback(() => setIsOpen(false), [])
   useRailMenuExclusion('settings', isOpen, close)
   // The place layer (src/lib/ui-kit/layers.ts): Esc closes Settings when it is the topmost thing.

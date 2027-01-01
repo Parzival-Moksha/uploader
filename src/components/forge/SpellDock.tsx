@@ -8,6 +8,8 @@
 // its touch controls. Drawn from props by PlayerVitalsHud, which owns the vitals; the rules are in src/lib/spell-dock.ts.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useKitStyle } from '@/components/ui-kit'
+import type { MenuStyleId } from '@/lib/ui-kit/menu-look'
 import { useUILayer } from '@/lib/input-manager'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { useAudioManager } from '@/lib/audio-manager'
@@ -16,8 +18,8 @@ import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { openKeychain } from '@/components/village/keychain-store'
 import { showNotice } from '@/components/forge/GlobalNotice'
 import { showFullOasisNote } from './full-oasis-note'
-import { lockedReason, spellPickAction } from '@/lib/spell-pick'
-import { SPELLBOOK_PAGES, SPELLBOOK_PAGE_ICON, SPELLBOOK_PAGE_IDS, SPELL_DEFS, spellTileSrc, type SpellbookPageId, type SpellId } from '@/lib/spellbook'
+import { isHostedServerLockedSpell, lockedReason, spellPickAction } from '@/lib/spell-pick'
+import { HOSTED_LOCKED_SPELL_LINE, SPELLBOOK_PAGES, SPELLBOOK_PAGE_ICON, SPELLBOOK_PAGE_IDS, SPELL_DEFS, spellTileSrc, type SpellbookPageId, type SpellId } from '@/lib/spellbook'
 import { chapterSpellGroups, dockPercent, dockSpellLocked, healthTooltip, levelTooltip, manaTooltip, pressIsDismissOnly, swallowDismissPress, vitalLevel, type VitalLevel } from '@/lib/spell-dock'
 import { levelProgressNumbers } from '@/lib/village/character-menu'
 import { openCharacter } from '@/components/village/character-store'
@@ -52,6 +54,71 @@ export interface SpellDockProps {
 
 const GOLD_RING = '0 0 0 2px #5a3d16, 0 0 0 3px #e0b765, 0 5px 14px rgba(0,0,0,0.65)'
 
+const DOCK_THEME: Record<MenuStyleId, {
+  ring: string
+  slotBg: string
+  slotText: string
+  selectBg: string
+  itemRing: string
+  itemActiveRing: string
+  xpTrackBg: string
+  xpTrackShadow: string
+  xpFill: string
+  levelClass: string
+  levelStyle?: React.CSSProperties
+}> = {
+  forged: {
+    ring: GOLD_RING,
+    slotBg: 'linear-gradient(180deg, #2a2016, #0e0a06)',
+    slotText: '#fef3c7',
+    selectBg: 'rgba(20,14,8,0.8)',
+    itemRing: '0 0 0 1px rgba(201,162,86,0.55)',
+    itemActiveRing: '0 0 0 2px #f5c96a, 0 0 12px rgba(245,201,106,0.65)',
+    xpTrackBg: 'rgba(255,255,255,0.15)',
+    xpTrackShadow: 'inset 0 0 0 1px rgba(0,0,0,0.5), 0 0 0 1px rgba(224,183,101,0.45)',
+    xpFill: 'linear-gradient(90deg, #b8801f, #ffd66b)',
+    levelClass: 'text-amber-100',
+  },
+  terminal: {
+    ring: '0 0 0 2px #050b07, 0 0 0 3px #22c55e, 0 5px 14px rgba(0,0,0,0.75)',
+    slotBg: '#050b07',
+    slotText: '#4ade80',
+    selectBg: '#07140c',
+    itemRing: '0 0 0 1px #22c55e',
+    itemActiveRing: '0 0 0 2px #fbbf24, 0 0 12px rgba(251,191,36,0.5)',
+    xpTrackBg: '#030805',
+    xpTrackShadow: 'inset 0 0 0 1px #22c55e',
+    xpFill: 'repeating-linear-gradient(90deg, #22c55e 0 8px, #050b07 8px 10px)',
+    levelClass: 'text-[#4ade80]',
+    levelStyle: { fontFamily: "var(--font-jetbrains-mono), ui-monospace, Consolas, monospace" },
+  },
+  parchment: {
+    ring: '0 0 0 2px #6e4a22, 0 0 0 3px #e8d3a4, 0 4px 12px rgba(60,35,10,0.45)',
+    slotBg: 'linear-gradient(180deg, #f3e4c2, #d8bc86)',
+    slotText: '#3f270c',
+    selectBg: '#f3e4c2',
+    itemRing: '0 0 0 1px #6e4a22',
+    itemActiveRing: '0 0 0 2px #9b2a1c, 0 0 8px rgba(155,42,28,0.4)',
+    xpTrackBg: '#c8b083',
+    xpTrackShadow: 'inset 0 1px 2px rgba(60,35,10,0.5), 0 0 0 1px #6e4a22',
+    xpFill: 'linear-gradient(90deg, #8b5a1e, #c8913a)',
+    levelClass: 'text-[#3f270c]',
+    levelStyle: { background: 'rgba(243,228,194,0.94)', boxShadow: '0 0 0 1px #6e4a22', borderRadius: 3, padding: '0 4px' },
+  },
+  glass: {
+    ring: '0 0 0 1.5px rgba(143,211,255,0.7), 0 6px 18px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.28)',
+    slotBg: 'rgba(18,28,40,0.58)',
+    slotText: '#d7f3ff',
+    selectBg: 'rgba(18,28,40,0.68)',
+    itemRing: '0 0 0 1px rgba(143,211,255,0.45)',
+    itemActiveRing: '0 0 0 2px #8fd3ff, 0 0 14px rgba(143,211,255,0.6)',
+    xpTrackBg: 'rgba(18,28,40,0.55)',
+    xpTrackShadow: 'inset 0 0 0 1px rgba(143,211,255,0.45)',
+    xpFill: 'linear-gradient(90deg, #38bdf8, #8fd3ff)',
+    levelClass: 'text-[#e0f2fe]',
+  },
+}
+
 const ORB_LOOK: Record<'hp' | 'mana', { liquid: string; surface: string; glow: string; warn: string; well: string }> = {
   hp: {
     liquid: 'linear-gradient(180deg, #ff5a5a 0%, #d01f2e 38%, #7d0c1c 100%)',
@@ -78,9 +145,18 @@ const STYLES = `
 [data-spell-dock] [data-dock-orb][data-vital-level="low"] [data-orb-glass] { animation: oasisDockPulseLow 1.6s ease-in-out infinite; }
 [data-spell-dock] [data-dock-orb][data-vital-level="critical"] [data-orb-glass] { animation: oasisDockPulseCritical 0.8s ease-in-out infinite; }
 /* The dock's own buttons. Not the shared kit-tile: that is a 120px-tall picture card (min-height 120, column flex) and stretched every slot on the real page. Strict sizes come from the h-/w- classes; nothing here may change them. */
-/* The flyout bars (the chapters and a chapter's spells): the Forged plate edge of the kit's tiles on a dark ground, in place of the old black glass. The square buttons inside keep their exact sizes. */
+/* The flyout bars (the chapters and a chapter's spells): follow the active kit style while keeping exact button sizes. */
 [data-spell-dock] .dock-bar { border: 3px solid transparent; border-image: url(/ui/rail/plate-gold.png) 46 / 14px / 2px stretch; background: linear-gradient(180deg, rgba(14,15,20,0.96), rgba(8,9,13,0.98)); padding: 9px; box-shadow: 0 8px 26px rgba(0,0,0,0.6); }
+[data-spell-dock][data-kit-style="terminal"] .dock-bar { border: 1px solid #22c55e; border-image: none; border-radius: 0; background: rgba(5,11,7,0.97); box-shadow: 0 10px 26px rgba(0,0,0,0.75), inset 0 0 0 1px rgba(34,197,94,0.22); padding: 11px; }
+[data-spell-dock][data-kit-style="parchment"] .dock-bar { border: 2px solid #6e4a22; border-image: none; border-radius: 4px; background: linear-gradient(180deg, rgba(243,228,194,0.97), rgba(216,188,134,0.98)); box-shadow: inset 0 1px 0 rgba(255,248,224,0.85), 0 8px 22px rgba(60,35,10,0.42); padding: 10px; }
+[data-spell-dock][data-kit-style="glass"] .dock-bar { border: 1px solid rgba(143,211,255,0.42); border-image: none; border-radius: 12px; background: rgba(18,28,40,0.58); box-shadow: 0 14px 36px rgba(0,0,0,0.48), inset 0 1px 0 rgba(255,255,255,0.22); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); padding: 11px; }
 [data-spell-dock] .dock-sep { width: 1px; height: 28px; background: rgba(185,138,58,0.55); }
+[data-spell-dock][data-kit-style="terminal"] .dock-sep { background: rgba(34,197,94,0.45); }
+[data-spell-dock][data-kit-style="parchment"] .dock-sep { background: rgba(110,74,34,0.45); }
+[data-spell-dock][data-kit-style="glass"] .dock-sep { background: rgba(143,211,255,0.35); }
+[data-spell-dock][data-kit-style="terminal"] [data-dock-tip] { border-radius: 0; border-color: #22c55e; background: #050b07; color: #b8f8c8; font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; }
+[data-spell-dock][data-kit-style="parchment"] [data-dock-tip] { border-color: #6e4a22; background: #f3e4c2; color: #34230f; }
+[data-spell-dock][data-kit-style="glass"] [data-dock-tip] { border-color: rgba(143,211,255,0.45); background: rgba(18,28,40,0.88); color: #f4fbff; border-radius: 6px; }
 [data-spell-dock] .dock-btn { flex: none; min-width: 0; min-height: 0; padding: 0; margin: 0; box-sizing: border-box; cursor: pointer; transition: filter 120ms ease-out, opacity 120ms ease-out; }
 [data-spell-dock] .dock-btn:hover { filter: brightness(1.2) drop-shadow(0 0 7px #f5c96a); }
 [data-spell-dock] .dock-btn:active { opacity: 0.8; }
@@ -99,7 +175,7 @@ function Tip({ children }: { children: string }) {
   )
 }
 
-function Orb({ kind, percent, level, tip, hint, recharging }: { kind: 'hp' | 'mana'; percent: number; level: VitalLevel; tip: string; hint?: string | null; recharging?: boolean }) {
+function Orb({ kind, percent, level, tip, hint, recharging, ring }: { kind: 'hp' | 'mana'; percent: number; level: VitalLevel; tip: string; hint?: string | null; recharging?: boolean; ring: string }) {
   const look = ORB_LOOK[kind]
   return (
     <div
@@ -113,7 +189,7 @@ function Orb({ kind, percent, level, tip, hint, recharging }: { kind: 'hp' | 'ma
       <div
         data-orb-glass=""
         className="relative h-full w-full overflow-hidden rounded-full"
-        style={{ background: look.well, '--ring': GOLD_RING, '--warn': look.warn, boxShadow: recharging ? `${GOLD_RING}, 0 0 14px 2px ${look.glow}` : GOLD_RING } as React.CSSProperties}
+        style={{ background: look.well, '--ring': ring, '--warn': look.warn, boxShadow: recharging ? `${ring}, 0 0 14px 2px ${look.glow}` : ring } as React.CSSProperties}
       >
         <div
           data-orb-liquid=""
@@ -171,6 +247,8 @@ export function SpellDock({
   selectedSpellId, onCastSpell, onDisarmSpell, readOnly = false, lockedSpellIds, notInBuild, fontFamily,
   initialOpen = false, initialChapter = null,
 }: SpellDockProps) {
+  const kit = useKitStyle()
+  const theme = DOCK_THEME[kit]
   const [open, setOpen] = useState(initialOpen)
   const [chapter, setChapter] = useState<SpellbookPageId | null>(initialChapter)
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -211,18 +289,19 @@ export function SpellDock({
   // The same checks as a click in the book (src/lib/spell-pick.ts). A refusal says why and changes nothing: the armed tile stays.
   const pick = (id: SpellId) => {
     const def = SPELL_DEFS[id]
+    const hostedServerLocked = isHostedServerLockedSpell(hosted, featureKeys[id])
     const action = spellPickAction({
       notYet: notInBuild?.[id],
       hosted,
-      locked: dockSpellLocked(id, { readOnly, lockedSpellIds }),
-      needsKey: featureKeys[id]?.ready === false,
+      locked: dockSpellLocked(id, { readOnly, lockedSpellIds }) || hostedServerLocked,
+      needsKey: featureKeys[id]?.ready === false && !hostedServerLocked,
       armLocked: false,
     })
     if (action === 'full-oasis-note') { void showFullOasisNote(def.name); close(); return }
     if (id !== 'text-to-pic') useAudioManager.getState().play('buttonClick') // Text to Pic: no sound in any context
     if (action === 'not-in-build') { showNotice(`${def.name}: ${notInBuild?.[id]}`, 'info', { hint: true }); close(); return }
     if (action === 'needs-key') { openKeychain(featureKeys[id]?.keychainKey || null); close(); return }
-    if (action === 'locked') { showNotice(lockedReason(id, { readOnly, lockedSpellIds, combat: def.category === 'combat' }), 'warn', { hint: true }); close(); return }
+    if (action === 'locked') { showNotice(lockedReason(id, { readOnly, lockedSpellIds, hostedServerLocked, combat: def.category === 'combat' }), 'warn', { hint: true }); close(); return }
     onCastSpell?.(id)
     close()
   }
@@ -236,6 +315,7 @@ export function SpellDock({
     <div
       ref={rootRef}
       data-spell-dock=""
+      data-kit-style={kit}
       data-ui-panel="spell-dock"
       // Open, above the spell windows and the village prompt banner that stands over it (hud + 10); closed, below the banner.
       className="pointer-events-none fixed bottom-3 left-1/2 z-[calc(var(--z-hud)_+_6)] -translate-x-1/2 select-none"
@@ -244,7 +324,7 @@ export function SpellDock({
       <style>{STYLES}</style>
       <div className="relative grid grid-cols-[50px_52px_50px] items-center gap-x-[18px] gap-y-1.5">
         <div className="pointer-events-auto justify-self-center">
-          <Orb kind="hp" percent={hpPercent} level={vitalLevel(hpPercent)} tip={healthTooltip(hp, maxHp)} />
+          <Orb kind="hp" percent={hpPercent} level={vitalLevel(hpPercent)} tip={healthTooltip(hp, maxHp)} ring={theme.ring} />
         </div>
 
         <div className="pointer-events-auto relative justify-self-center">
@@ -256,8 +336,9 @@ export function SpellDock({
                     <div key={groupIndex} className="flex items-center gap-1.5">
                       {groupIndex > 0 ? <span aria-hidden="true" className="dock-sep" /> : null}
                       {group.map(id => {
-                        const needsKey = featureKeys[id]?.ready === false
-                        const locked = dockSpellLocked(id, { notInBuild, readOnly, lockedSpellIds }) || needsKey
+                        const hostedServerLocked = isHostedServerLockedSpell(hosted, featureKeys[id])
+                        const needsKey = featureKeys[id]?.ready === false && !hostedServerLocked
+                        const locked = dockSpellLocked(id, { notInBuild, readOnly, lockedSpellIds }) || hostedServerLocked || needsKey
                         const current = id === selectedSpellId
                         const def = SPELL_DEFS[id]
                         return (
@@ -267,11 +348,11 @@ export function SpellDock({
                             data-dock-spell={id}
                             {...(id === 'text-to-pic' ? { 'data-ui-sound': 'off' } : {})}
                             data-locked={locked ? 'true' : 'false'}
-                            title={notInBuild?.[id] ? `${def.name}: ${notInBuild[id]}` : needsKey ? (featureKeys[id]?.line || `${def.name}: needs a key`) : def.name}
+                            title={notInBuild?.[id] ? `${def.name}: ${notInBuild[id]}` : hostedServerLocked ? HOSTED_LOCKED_SPELL_LINE : needsKey ? (featureKeys[id]?.line || `${def.name}: needs a key`) : def.name}
                             aria-label={def.name}
                             onClick={() => pick(id)}
                             className={`dock-btn relative h-10 w-10 overflow-hidden rounded-lg ${locked ? 'opacity-40 grayscale' : ''}`}
-                            style={{ boxShadow: current ? '0 0 0 2px #f5c96a, 0 0 12px rgba(245,201,106,0.65)' : '0 0 0 1px rgba(201,162,86,0.55)' }}
+                            style={{ boxShadow: current ? theme.itemActiveRing : theme.itemRing }}
                           >
                             <SpellTile id={id} />
                           </button>
@@ -289,8 +370,8 @@ export function SpellDock({
                   title="Select / interact (no spell)"
                   aria-label="Select / interact (no spell)"
                   onClick={disarm}
-                  className={`dock-btn flex h-10 w-10 items-center justify-center rounded-full text-amber-100 ${selectedSpellId ? '' : 'bg-amber-200/15'}`}
-                  style={{ boxShadow: selectedSpellId ? '0 0 0 1px rgba(201,162,86,0.55)' : '0 0 0 2px #f5c96a, 0 0 12px rgba(245,201,106,0.55)', background: 'rgba(20,14,8,0.8)' }}
+                  className={`dock-btn flex h-10 w-10 items-center justify-center rounded-full ${selectedSpellId ? '' : 'bg-amber-200/15'}`}
+                  style={{ boxShadow: selectedSpellId ? theme.itemRing : theme.itemActiveRing, background: theme.selectBg, color: theme.slotText }}
                 >
                   <HandIcon />
                 </button>
@@ -309,7 +390,7 @@ export function SpellDock({
                       onFocus={() => setChapter(pageId)}
                       onClick={() => setChapter(pageId)}
                       className="dock-btn h-10 w-10 overflow-hidden rounded-full"
-                      style={{ boxShadow: selected ? '0 0 0 2px #f5c96a, 0 0 12px rgba(245,201,106,0.6)' : '0 0 0 1px rgba(201,162,86,0.55)' }}
+                      style={{ boxShadow: selected ? theme.itemActiveRing : theme.itemRing }}
                     >
                       <img src={spellTileSrc(SPELLBOOK_PAGE_ICON[pageId])} alt="" draggable={false} className="h-full w-full object-cover object-[50%_35%]" />
                     </button>
@@ -327,8 +408,8 @@ export function SpellDock({
             aria-label={armed ? `Active spell: ${armed.name}. Click to change.` : 'No spell: select and interact. Click to pick a spell.'}
             title={armed ? `${armed.name} (click to change)` : 'Select / interact (click to pick a spell)'}
             onClick={toggle}
-            className="dock-btn relative flex h-[52px] w-[52px] items-center justify-center overflow-hidden rounded-xl text-amber-100"
-            style={{ boxShadow: GOLD_RING, background: 'linear-gradient(180deg, #2a2016, #0e0a06)' }}
+            className="dock-btn relative flex h-[52px] w-[52px] items-center justify-center overflow-hidden rounded-xl"
+            style={{ boxShadow: theme.ring, background: theme.slotBg, color: theme.slotText }}
           >
             {selectedSpellId ? <SpellTile id={selectedSpellId} /> : <HandIcon className="h-7 w-7" />}
           </button>
@@ -342,6 +423,7 @@ export function SpellDock({
             tip={manaTooltip(mana, maxMana, manaPerSecond, recharging)}
             hint={manaHint ? 'Out: hold M' : null}
             recharging={recharging}
+            ring={theme.ring}
           />
         </div>
 
@@ -352,12 +434,12 @@ export function SpellDock({
           onClick={() => openCharacter('character')}
           className="group pointer-events-auto relative col-span-3 flex items-center gap-1.5 px-0.5"
         >
-          <span data-dock-level="" className="text-[11px] font-black leading-none tracking-wide text-amber-100">Lv {level}</span>
-          <span className="relative h-[7px] flex-1 overflow-hidden rounded-full bg-white/15 shadow-[inset_0_0_0_1px_rgba(0,0,0,0.5),0_0_0_1px_rgba(224,183,101,0.45)]">
+          <span data-dock-level="" className={`text-[11px] font-black leading-none tracking-wide ${theme.levelClass}`} style={theme.levelStyle}>Lv {level}</span>
+          <span className="relative h-[7px] flex-1 overflow-hidden rounded-full" style={{ background: theme.xpTrackBg, boxShadow: theme.xpTrackShadow }}>
             <span
               data-dock-xp-fill=""
               className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-500 ease-out"
-              style={{ width: `${Math.round((xp.into / xp.span) * 100)}%`, background: 'linear-gradient(90deg, #b8801f, #ffd66b)' }}
+              style={{ width: `${Math.round((xp.into / xp.span) * 100)}%`, background: theme.xpFill }}
             />
           </span>
           <Tip>{levelTooltip(level, xp.into, xp.span)}</Tip>

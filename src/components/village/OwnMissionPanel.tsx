@@ -86,7 +86,7 @@ export function RunningMission({ snapshot }: { snapshot: WorkSnapshot }) {
     setDraft('')
   }, [busy, draft])
   if (!active || !run) return null
-  const clock = runClock(active.startedAt, run, Date.now())
+  const clock = runClock(active.startedAt, run, Date.now(), snapshot.sleeps || [])
   // End: done or not. A task of his list done: the next Now opens with its "What to do".
   const finish = async (done: boolean) => {
     const forTask = Boolean(run.forFile)
@@ -190,7 +190,7 @@ export function TimeUpBar({ snapshot, place }: { snapshot: WorkSnapshot; place: 
   if (!active || !run || run.plannedSeconds === null || run.pausedAt !== null) return null
   if (place.deferred) return null
   const now = Date.now()
-  if (!runClock(active.startedAt, run, now).over) return null
+  if (!runClock(active.startedAt, run, now, snapshot.sleeps || []).over) return null
   return (
     <div
       data-own-mission="time-up-bar"
@@ -502,7 +502,7 @@ export function CommitDueBar({ snapshot, place }: { snapshot: WorkSnapshot; plac
 export function runningClock(snapshot: WorkSnapshot | null, now: number): { title: string; seconds: number; share: number | null; over: boolean; paused: boolean } | null {
   const active = snapshot?.active
   if (!active?.run) return null
-  const clock = runClock(active.startedAt, active.run, now)
+  const clock = runClock(active.startedAt, active.run, now, snapshot?.sleeps || [])
   return { title: active.title, ...clock, paused: active.run.pausedAt !== null }
 }
 

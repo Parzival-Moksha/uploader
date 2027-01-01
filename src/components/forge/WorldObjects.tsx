@@ -11,6 +11,7 @@
 'use client'
 
 import { matchesControl } from '@/lib/controls/keybindings'
+import { claimLeftPointer } from '@/lib/free-mouse-turn'
 import React, { Suspense, useRef, useState, useEffect, useLayoutEffect, useCallback, useContext, useMemo } from 'react'
 import { studioPicturesHidden } from '@/lib/studio/result-places'
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
@@ -83,6 +84,7 @@ import { MindcraftGallery } from '../village/VillageMissionWall'
 import { MINDCRAFT_GALLERY_WORLD_ID } from '../../lib/village/mindcraft-gallery'
 import { useIsHostedOasis } from '../../lib/oasis-mode-client'
 import { AgentWindow3D } from './lazy-panels'
+import { isGoogleFormWorldObjects } from '../../lib/spatial-web'
 import { SpatialWebObject3D } from './SpatialWebObject3D'
 import { PaintStrokeMesh } from './PaintStrokeMesh'
 import { Text3DObjectMesh } from './Text3DObjectMesh'
@@ -114,7 +116,7 @@ import { getLiveObjectTransform, setLiveObjectTransform } from '../../lib/live-o
 import { getVillageAnchors } from '../village/village-actions'
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
 import { bodyStep } from '../../lib/forge/jump'
-import { floorAt, standingClear, type SolidIndex } from '../../lib/forge/solids'
+import { standingClear, supportFloorAt, type SolidIndex } from '../../lib/forge/solids'
 import {
   AGENT_SPOT_MIN_GAP,
   createAgentFloorLandingState,
@@ -320,15 +322,13 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   }, [])
   const { setIsDragging } = useContext(DragContext)
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
-  const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
-  const { effectiveRp1Mode } = useContext(SettingsContext)
-  const isRp1 = effectiveRp1Mode
+  const { worldReadOnly } = useContext(SettingsContext)
   const touchSurface = useMobileControls(s => selected ? s.lookSurface : null)
   const menuStyle = useMenuLook().style
   const setGizmo = useGizmo(menuStyle, touchSurface)
   useEffect(() => () => {
     if (touchSurface?.dataset.transforming === id) delete touchSurface.dataset.transforming
-  }, [touchSurface, id, isRp1, allowTransform])
+  }, [touchSurface, id, worldReadOnly, allowTransform])
   const isAgentFocused = useInputManager(s => s.inputState === 'agent-focus')
   const materialization = useOasisStore(s => s.agentMaterializations[id])
   const clearAgentMaterialization = useOasisStore(s => s.clearAgentMaterialization)
@@ -463,7 +463,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
           solidsNow
           && !solidsNow.loading
           && (!standingClear(solidsNow, useX, useZ, resolvedY)
-            || (solidsNow.groundless && floorAt(solidsNow, useX, useZ, resolvedY) === null)),
+            || (solidsNow.groundless && supportFloorAt(solidsNow, useX, useZ, resolvedY, sampleTerrainHeightAt(terrainHeightsRef.current, useX, useZ)) === null)),
         )
         if (stillStuck && solidsNow) {
           const occupied: Array<{ x: number; z: number; minGap?: number }> = []
@@ -552,7 +552,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
         freedForSolidsRef.current = solidsNow
         if (
           !standingClear(solidsNow, p.x, p.z, p.y)
-          || (solidsNow.groundless && floorAt(solidsNow, p.x, p.z, p.y) === null)
+          || (solidsNow.groundless && supportFloorAt(solidsNow, p.x, p.z, p.y, sampleTerrainHeightAt(terrainHeightsRef.current, p.x, p.z)) === null)
         ) {
           const storeNow = useOasisStore.getState()
           const occupied: Array<{ x: number; z: number; minGap?: number }> = []
@@ -687,16 +687,16 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   // ─══ॐ══─ Respect visibility toggle from ObjectInspector ─══ॐ══─
   const isVisible = behavior?.visible !== false
   const handleSelect = useCallback((event: { stopPropagation: () => void }, inspectNow: boolean) => {
-    if (isRp1) return
+    if (worldReadOnly) return
     event.stopPropagation()
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur()
     }
     onSelect(id)
-    if (inspectNow && !isReadOnly && !useInputManager.getState().pointerLocked) {
+    if (inspectNow && !useInputManager.getState().pointerLocked) {
       setInspectedObject(id)
     }
-  }, [id, isReadOnly, isRp1, onSelect, setInspectedObject])
+  }, [id, worldReadOnly, onSelect, setInspectedObject])
 
   return (
     <>
@@ -712,17 +712,23 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
         // prop is now ignored for inspector summoning; we keep the same gesture
         // everywhere so muscle memory carries across camera modes. ▓▒░
         onDoubleClick={(e) => {
-          if (isRp1) return
+          if (worldReadOnly) return
           if (useOasisStore.getState().placementPending) return // a pending placement takes this click (placement-surface.ts)
           e.stopPropagation()
           if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
             document.activeElement.blur()
           }
           onSelect(id)
-          if (!isReadOnly) setInspectedObject(id)
+          setInspectedObject(id)
+        }}
+        onPointerDown={(e) => {
+          if (worldReadOnly) return
+          if (e.nativeEvent.button === 0 && !clickedGround(groupRef.current, e.ray)) {
+            claimLeftPointer(e.nativeEvent.pointerId)
+          }
         }}
         onClick={(e) => {
-          if (isRp1) return
+          if (worldReadOnly) return
           if (useOasisStore.getState().placementPending) return // a pending placement takes this click (placement-surface.ts)
           e.stopPropagation()
           if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
@@ -742,7 +748,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
 
       {/* TransformControls — callback ref ensures listener attaches on mount */}
       {/* Hidden in agent-focus mode — gizmo would obstruct the zoomon view */}
-      {selected && allowTransform && groupRef.current && !isReadOnly && !isRp1 && !isAgentFocused && (
+      {selected && allowTransform && groupRef.current && !worldReadOnly && !isAgentFocused && (
         <TransformControls
           ref={controlsCallbackRef}
           domElement={touchSurface ?? undefined}
@@ -750,6 +756,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
           mode={transformMode}
           size={0.6}
           onPointerDown={(event) => {
+            if (event.nativeEvent.button === 0) claimLeftPointer(event.nativeEvent.pointerId)
             event.stopPropagation()
             transformDraggingRef.current = true
             setIsDragging(true)
@@ -862,10 +869,13 @@ export function ImagePlaneRenderer({
   buildingFrameColor = '#f97316',
   buildingFrameThickness = 0.16,
   boardAspect,
+  onAspect,
 }: {
   imageUrl: string
   scale: number
   boardAspect?: number
+  /** The loaded picture's width over height. Called only once the file has a real size. */
+  onAspect?: (aspect: number) => void
   displayMode?: '2d' | '3d'
   frameStyle?: string
   frameThickness?: number
@@ -879,7 +889,11 @@ export function ImagePlaneRenderer({
   texture.colorSpace = THREE.SRGBColorSpace
   const opacity = normalizeMediaOpacity(mediaOpacity)
 
-  const aspect = texture.image ? texture.image.width / texture.image.height : 1
+  const image = texture.image as { width?: number; height?: number } | undefined
+  const aspect = image?.width && image?.height ? image.width / image.height : 1
+  useLayoutEffect(() => {
+    if (image?.width && image?.height) onAspect?.(image.width / image.height)
+  }, [image, image?.width, image?.height, onAspect])
   // A board with its own shape (a slide: lib/slide-gallery.ts) is drawn at exactly that shape and the whole picture is fitted inside it.
   const { w, h, fitW, fitH, letterboxed } = fitPictureInBoard(aspect, boardAspect, scale)
   const isBuilding = displayMode === '3d' || (!displayMode && frameStyle === 'building')
@@ -916,7 +930,7 @@ export function ImagePlaneRenderer({
       {letterboxed && (
         <mesh position={[0, 0, -0.004]}>
           <planeGeometry args={[w, h]} />
-          <meshStandardMaterial color="#10141c" side={THREE.DoubleSide} roughness={0.9} metalness={0.0} />
+          <meshStandardMaterial color="#10141c" side={THREE.DoubleSide} roughness={0.9} metalness={0.0} transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} />
         </mesh>
       )}
       <mesh>
@@ -1384,6 +1398,9 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
         {/* Seek hitbox — invisible wider bar for clicking */}
         <mesh
           position={[0, 0, 0.002]}
+          onPointerDown={(e) => {
+            if (e.nativeEvent.button === 0) claimLeftPointer(e.nativeEvent.pointerId)
+          }}
           onClick={(e) => {
             e.stopPropagation()
             if (!e.uv) return
@@ -2762,29 +2779,30 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
 
   return (
     <group ref={groupRef}>
-      {/* Transparent bounding box — cheap raycast target */}
+      {/* Keep the grip proxy for VR. VillageStation already handles the pointer on its moving
+          body. A second listener here would swallow clicks with no placed object to select. */}
       <mesh
         userData={{ oasisAvatarGripProxy: true }}
         ref={catalogProxyRef}
         position={[bounds.center.x * scale, bounds.center.y * scale, bounds.center.z * scale]}
-        onClick={(e) => {
+        onClick={lifeId ? undefined : (e) => {
           if (useOasisStore.getState().placementPending) return // a pending placement takes this click (placement-surface.ts)
           e.stopPropagation()
           if (objectId) dispatch({ type: 'SELECT_OBJECT', payload: { id: objectId } })
         }}
-        onDoubleClick={(e) => {
+        onDoubleClick={lifeId ? undefined : (e) => {
           e.stopPropagation()
           if (objectId) {
             dispatch({ type: 'SELECT_OBJECT', payload: { id: objectId } })
             dispatch({ type: 'INSPECT_OBJECT', payload: { id: objectId } })
           }
         }}
-        onPointerOver={(e) => {
+        onPointerOver={lifeId ? undefined : (e) => {
           e.stopPropagation()
           if (useInputManager.getState().pointerLocked) return
           setHovered(true)
         }}
-        onPointerOut={(e) => {
+        onPointerOut={lifeId ? undefined : (e) => {
           e.stopPropagation()
           if (useInputManager.getState().pointerLocked) return
           setHovered(false)
@@ -2917,9 +2935,8 @@ export function TransformKeyHandler() {
         return
       }
 
-      // Block ALL edit shortcuts in read-only view mode
-      const { isViewMode: vm, isViewModeEditable: vme } = useOasisStore.getState()
-      if ((vm && !vme) || isPlayModeActive()) return
+      // Block ALL edit shortcuts when the world is read-only
+      if (isPlayModeActive()) return
 
       // ░▒▓ Ctrl+Z / Ctrl+Shift+Z — Undo/Redo via EventBus ▓▒░
       if ((e.ctrlKey || e.metaKey) && key === 'z') {
@@ -3710,9 +3727,9 @@ function LightHelperOrb({ light }: { light: WorldLight }) {
   const [hovered, setHovered] = useState(false)
   // The orb, ring and cone are a builder's handle. The spell in hand is the mode (the owner, 29 Nov): with a
   // combat spell armed, or in a world one can only visit, nobody is building, so only the light is drawn.
-  const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
-  const { effectiveRp1Mode } = useContext(SettingsContext)
-  const building = !isReadOnly && !effectiveRp1Mode
+  const isFormWorld = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
+  const { worldReadOnly } = useContext(SettingsContext)
+  const building = !worldReadOnly && !isFormWorld
   // A helper removed under the pointer gets no pointer-out: without this its label would come back with it.
   useEffect(() => { if (!building) setHovered(false) }, [building])
 
@@ -4366,7 +4383,7 @@ function PersistedPaintStroke({ stroke, selected, onSelect }: {
 }) {
   const playback = useOasisStore(s => s.paintStrokePlayback?.[stroke.id])
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
-  const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
+  const { worldReadOnly } = useContext(SettingsContext)
   return (
     <PaintStrokeMesh
       strokeId={stroke.id}
@@ -4380,8 +4397,8 @@ function PersistedPaintStroke({ stroke, selected, onSelect }: {
       showLeadingSparkler={playback !== undefined && (playback.progress ?? 0) < 1}
       leadingSparklerColor={stroke.authorColor || stroke.color}
       selected={selected}
-      onSelect={isReadOnly ? undefined : () => onSelect(stroke.id)}
-      onInspect={isReadOnly ? undefined : () => { onSelect(stroke.id); setInspectedObject(stroke.id) }}
+      onSelect={worldReadOnly ? undefined : () => onSelect(stroke.id)}
+      onInspect={worldReadOnly ? undefined : () => { onSelect(stroke.id); setInspectedObject(stroke.id) }}
     />
   )
 }

@@ -7,6 +7,7 @@
 // Faces local +z. Per-frame work: the auto breath and, for a second after a change, the effect.
 
 import { Text } from '@react-three/drei'
+import { TextLoadGuard } from './TextLoadGuard'
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
@@ -90,24 +91,28 @@ export function SpatialStation3D({ object, accent, canClickInteract, runInteract
             <boxGeometry args={[1.98, 0.64, 0.05]} />
             <meshStandardMaterial color={lit} emissive={lit} emissiveIntensity={0.25} />
           </mesh>
-          {WORDS.map(word => {
-            const on = word.mode === look.mode
-            return (
-              <Text key={word.mode} position={[word.x, 0.05, 0.05]} fontSize={on ? 0.24 : 0.18} anchorX="center" anchorY="middle" outlineWidth={on ? 0.01 : 0} outlineColor="#05050a">
-                {word.text}
-                <meshBasicMaterial color={on ? '#ffffff' : '#4b5563'} toneMapped={false} />
-              </Text>
-            )
-          })}
+          <TextLoadGuard>
+            {WORDS.map(word => {
+              const on = word.mode === look.mode
+              return (
+                <Text key={word.mode} position={[word.x, 0.05, 0.05]} fontSize={on ? 0.24 : 0.18} anchorX="center" anchorY="middle" outlineWidth={on ? 0.01 : 0} outlineColor="#05050a">
+                  {word.text}
+                  <meshBasicMaterial color={on ? '#ffffff' : '#4b5563'} toneMapped={false} />
+                </Text>
+              )
+            })}
+          </TextLoadGuard>
           <mesh position={[chosen.x, -0.12, 0.05]}>
             <boxGeometry args={[chosen.text.length * 0.13 + 0.1, 0.035, 0.01]} />
             <meshStandardMaterial ref={underline} color={lit} emissive={lit} emissiveIntensity={1.5} />
           </mesh>
           {look.mode === 'on' && look.label !== 'ON' && (
-            <Text position={[0, -0.21, 0.05]} fontSize={0.09} anchorX="center" anchorY="middle">
-              {look.label.replace(/^ON · /, '')}
-              <meshBasicMaterial color={accent} toneMapped={false} />
-            </Text>
+            <TextLoadGuard>
+              <Text position={[0, -0.21, 0.05]} fontSize={0.09} anchorX="center" anchorY="middle">
+                {look.label.replace(/^ON · /, '')}
+                <meshBasicMaterial color={accent} toneMapped={false} />
+              </Text>
+            </TextLoadGuard>
           )}
         </group>
         {/* the stand */}
@@ -122,10 +127,12 @@ export function SpatialStation3D({ object, accent, canClickInteract, runInteract
         <meshBasicMaterial ref={ringMat} color={lit} transparent opacity={0} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
       </mesh>
       {interactionHint && (
-        <Text position={[0, 0.55, 0.05]} fontSize={0.2} anchorX="center" anchorY="middle" outlineWidth={0.012} outlineColor="#05050a">
-          {keyLabel}
-          <meshBasicMaterial color="#ffffff" toneMapped={false} />
-        </Text>
+        <TextLoadGuard>
+          <Text position={[0, 0.55, 0.05]} fontSize={0.2} anchorX="center" anchorY="middle" outlineWidth={0.012} outlineColor="#05050a">
+            {keyLabel}
+            <meshBasicMaterial color="#ffffff" toneMapped={false} />
+          </Text>
+        </TextLoadGuard>
       )}
     </group>
   )

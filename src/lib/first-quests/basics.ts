@@ -6,9 +6,16 @@
 // Anorakdev, 14 Dec (the owner's phone playtest): Jump and Dash are steps too, right after moving, each with its button
 // lit up on a phone while it waits.
 
-export type BasicStep = 'move' | 'look' | 'zoom' | 'jump' | 'dash'
+export type BasicStep = 'move' | 'look' | 'zoom' | 'jump' | 'dash' | 'talk-anorak'
 /** Every step the server books (POST /api/xp/first-step). Order here is not the order shown: basicStepsFor is. */
-export const BASIC_STEPS: readonly BasicStep[] = ['move', 'look', 'zoom', 'jump', 'dash']
+export const BASIC_STEPS: readonly BasicStep[] = ['move', 'look', 'zoom', 'jump', 'dash', 'talk-anorak']
+
+export type MoveDirection = 'forward' | 'left' | 'back' | 'right'
+export const MOVE_DIRECTIONS: readonly MoveDirection[] = ['forward', 'left', 'back', 'right']
+
+/** The 5 newcomer mission boxes in top-right order (Anorakdev 1846). */
+export type NewcomerMissionId = 'move' | 'look' | 'dash' | 'jump' | 'talk-anorak'
+export const NEWCOMER_MISSIONS: readonly NewcomerMissionId[] = ['move', 'look', 'dash', 'jump', 'talk-anorak']
 
 /** Walked this far from where the quest began: move is done. */
 export const MOVE_STEP_M = 1.5
@@ -63,9 +70,10 @@ export function basicStepLabel(step: BasicStep, touch: boolean, freeMouse = fals
     return touch ? 'Jump' : `${ctx.jumpKey ?? 'Space'}: jump`
   }
   if (step === 'dash') {
-    if (touch) return 'Dash'
-    return ctx.dashKey === null ? 'Dash: set a key' : `${ctx.dashKey ?? 'Shift'}: dash`
+    if (touch) return 'Run'
+    return ctx.dashKey === null ? 'Run: set a key' : `${ctx.dashKey ?? 'Shift'}: run`
   }
+  if (step === 'talk-anorak') return touch ? 'Talk to Anorak' : 'E: talk to Anorak'
   return 'Pinch: zoom'
 }
 

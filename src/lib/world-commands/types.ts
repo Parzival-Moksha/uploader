@@ -6,6 +6,7 @@ import type { PortalGate } from '@/lib/portal-gates'
 import type { SpatialWebObject, SpatialWebValue } from '@/lib/spatial-web'
 import type { AgentAvatar, AgentWindow } from '@/lib/agent-window-types'
 import type { PlacementVfxType } from '@/lib/forge/placement-types'
+import type { WorldSpawn } from '@/lib/world-spawn'
 
 export type Vec3 = [number, number, number]
 export type ScalarOrVec3 = number | Vec3
@@ -37,6 +38,7 @@ export type WorldCommandKind =
   | 'light.remove'
   | 'sky.set'
   | 'ambience.set'
+  | 'spawn.set'
   | 'stroke.start'
   | 'stroke.point'
   | 'stroke.end'
@@ -53,6 +55,7 @@ export type WorldCommandKind =
   | 'agent.avatar.remove'
   | 'media.playback.set'
   | 'placement.vfx'
+  | 'object.grab'
 
 export type SpatialWebStateScope = 'world' | 'session' | 'actor'
 export type PlaybackScope = 'shared' | 'local'
@@ -155,6 +158,7 @@ export type WorldCommandPayloadByKind = {
   'light.remove': { id: string }
   'sky.set': { skyBackgroundId: string }
   'ambience.set': { ambience: string }
+  'spawn.set': { spawn: WorldSpawn | null }
 
   'stroke.start': { strokeId: string; authorId: string; authorColor: string; style: PaintStrokeStyle }
   'stroke.point': { strokeId: string; point: Vec3 }
@@ -188,10 +192,12 @@ export type WorldCommandPayloadByKind = {
   }
 
   'placement.vfx': { position: Vec3; typeOverride?: PlacementVfxType }
+  'object.grab': { id: string; holder: string; active: boolean; position?: Vec3; rotation?: Vec3; scale?: Vec3 | number }
 }
 
 export function commandTouchesDurableWorldState(kind: WorldCommandKind): boolean {
   return kind !== 'placement.vfx'
+    && kind !== 'object.grab'
     && kind !== 'stroke.start'
     && kind !== 'stroke.point'
 }

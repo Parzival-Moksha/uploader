@@ -3,6 +3,7 @@
 // world, such as the Council's): a portal opens at his back where he appears, he rolls out of it, it closes.
 
 import { useOasisStore } from '../store/oasisStore'
+import { openWorldDestination } from './world-open'
 import { PORTAL_REVEAL_ROLL_EVENT, readPortalTransitionSettings } from './portal-transition-settings'
 import { getPlayerCinematic, setPlayerCinematic, type PlayerAvatarPose } from './player-avatar-runtime'
 import { exitPortal, TRAVEL } from './world-travel'
@@ -38,10 +39,11 @@ export function isWorldTravelActive(): boolean {
  */
 export function travelToWorld(worldId: string, worldName?: string): void {
   const store = useOasisStore.getState()
-  if (!worldId || worldId === store.activeWorldId) return
+  const currentWorldId = store.isViewMode && store.viewingWorldId ? store.viewingWorldId : store.activeWorldId
+  if (!worldId || worldId === currentWorldId) return
   if (travelling) return
   if (!directorMounted || !readPortalTransitionSettings().walkThroughPortal) {
-    store.switchWorld(worldId)
+    openWorldDestination(worldId)
     return
   }
   window.dispatchEvent(new CustomEvent<WorldTravelRequest>(WORLD_TRAVEL_EVENT, { detail: { worldId, worldName } }))
@@ -96,7 +98,8 @@ export function closeTravelPortal(gateId: string, options: { effect?: boolean } 
   const store = useOasisStore.getState()
   const gate = store.localPortalGates.find(candidate => candidate.id === gateId)
   if (!gate) return
-  if (options.effect !== false && standsIn(gate, store.activeWorldId)) store.spawnPlacementVfx(gate.position)
+  const currentWorldId = store.isViewMode && store.viewingWorldId ? store.viewingWorldId : store.activeWorldId
+  if (options.effect !== false && standsIn(gate, currentWorldId)) store.spawnPlacementVfx(gate.position)
   store.removeLocalPortalGate(gateId)
 }
 

@@ -7,7 +7,7 @@
 // - the relay (local only): through /api/relay/local-dev every 15 s, once it was seen running, with Start.
 // It replaces the old Village bar's engine pill. An engine restart it reports is said once, as a notice.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { requestConfigTab } from './config/config-tab-request'
 
 import { useOasisStore } from '../../store/oasisStore'
@@ -19,14 +19,23 @@ import { showNotice } from './GlobalNotice'
 import { SecurityNotices } from './SecurityNotices'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
 import { isHostedBuild } from '../../lib/hosted-build'
+import { computePhoneConnectionWarningClearPx, PHONE_CONNECTION_WARNING_CLEAR_VAR } from '../../lib/map/phone-top-clear'
 
 const questCard = '[data-first-quests]:not([data-first-quests="welcome"])'
 const questRetry = `body:has(${questCard}) [data-engine-retry]`
 
-/** The warning cards stay red (it is an alarm); in Forged they wear the red plate edge, their buttons are slim kit buttons. */
+/** The warning cards stay red (it is an alarm); each theme dresses its frame, type and kit buttons without changing size or placement. */
 const WARNING_CSS = `
-[data-connection-warning] [data-warning][data-kit-style="forged"] { border: 3px solid transparent; border-image: url(/ui/rail/plate-red.png) 46 / 14px / 2px stretch; border-radius: 0; background: linear-gradient(180deg, rgba(40,8,8,0.97), rgba(22,4,4,0.98)); backdrop-filter: none; padding: 3px 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5), 0 0 24px rgba(239,68,68,0.3); }
+[data-connection-warning] [data-warning][data-kit-style="forged"] { border: 3px solid transparent; border-image: url(/ui/rail/plate-red.png) 46 / 14px / 2px stretch; border-radius: 0; background: linear-gradient(180deg, rgba(40,8,8,0.97), rgba(22,4,4,0.98)); backdrop-filter: none; padding: 3px 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5), 0 0 24px rgba(239,68,68,0.3); font-family: var(--font-eb-garamond), Georgia, serif; }
+[data-connection-warning] [data-warning][data-kit-style="glass"] { border: 1px solid rgba(252,165,165,0.58); border-radius: 12px; background: linear-gradient(180deg, rgba(120,18,22,0.72), rgba(78,10,14,0.78)); -webkit-backdrop-filter: var(--kit-glass-blur, blur(8px)); backdrop-filter: var(--kit-glass-blur, blur(8px)); color: #fef2f2; text-shadow: 0 1px 2px rgba(0,0,0,0.85); box-shadow: 0 12px 32px rgba(0,0,0,0.48), inset 0 1px 0 rgba(255,220,220,0.2), 0 0 22px rgba(239,68,68,0.32); }
+[data-connection-warning] [data-warning][data-kit-style="parchment"] { border: 2px solid #7b1d14; border-radius: 4px; background: linear-gradient(180deg, rgba(138,24,18,0.96), rgba(98,16,12,0.98)); backdrop-filter: none; color: #fff4e0; font-family: var(--font-eb-garamond), 'Palatino Linotype', Palatino, Georgia, serif; box-shadow: 0 8px 24px rgba(34,20,6,0.45), inset 0 0 0 1px rgba(243,228,194,0.45), 0 0 20px rgba(155,42,28,0.38); }
+[data-connection-warning] [data-warning][data-kit-style="terminal"] { border: 1px solid #f87171; border-radius: 0; background: #1f0707; backdrop-filter: none; color: #fecaca; font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; box-shadow: 0 10px 28px rgba(0,0,0,0.72), inset 0 0 0 1px rgba(248,113,113,0.34), 0 0 22px rgba(239,68,68,0.36); }
+[data-connection-warning] [data-warning][data-kit-style="terminal"] [data-warning-title] { font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; letter-spacing: 0.08em; color: #fca5a5; }
+[data-connection-warning] [data-warning][data-kit-style="parchment"] [data-warning-title] { font-family: var(--font-cinzel), Georgia, serif; letter-spacing: 0.1em; color: #ffeed2; }
 [data-connection-warning] [data-warning] .kit-btn { padding: 5px 12px 4px; font-size: 11px; letter-spacing: 0.08em; white-space: nowrap; }
+@media (max-width: 700px) {
+  [data-connection-warning][data-kit-style="parchment"] { top: calc(var(--oasis-mobile-top-right-clear, 60px) + 12px); }
+}
 /* A single offline engine warning beside the quest, clear of the rail and the widest closing card (168 + 350 + 12). */
 @media (min-width: 1200px) {
   ${questRetry} { left: 168px; right: 530px; width: auto; margin-inline: auto; transform: none; }
@@ -77,7 +86,7 @@ function usePoll(check: () => void | Promise<void>, everyMs: number, enabled: bo
   }, [everyMs, enabled])
 }
 
-export function ConnectionWarning({ local }: { local: boolean }) {
+export function ConnectionWarning({ local, hideAgentEngine = false }: { local: boolean; hideAgentEngine?: boolean }) {
   const connection = useOasisStore(s => s.agentEngine.connection)
   const kitLook = useKitStyle()
   const online = useCollabSession(s => (s.visitor ? 'visitor' as const : s.role ? 'own' as const : null))
@@ -150,9 +159,11 @@ export function ConnectionWarning({ local }: { local: boolean }) {
 
   const lines = connectionWarnings({
     now: Math.max(now, engineDownSince.current ?? 0),
-    engine: { status: connection.status, since: engineDownSince.current ?? now, nextRetryAt: connection.nextRetryAt, error: connection.error },
+    engine: hideAgentEngine
+      ? { status: 'open', since: now, nextRetryAt: null, error: null }
+      : { status: connection.status, since: engineDownSince.current ?? now, nextRetryAt: connection.nextRetryAt, error: connection.error },
     serverFailures,
-    relay: local ? relay : null,
+    relay: local && !hideAgentEngine ? relay : null,
     engineOutdated,
     engineBlocked,
     listBroken: restart?.listBroken ?? null,
@@ -162,6 +173,48 @@ export function ConnectionWarning({ local }: { local: boolean }) {
     otherDevice: openedOnAnotherDevice(),
     online,
   })
+  const warningRef = useRef<HTMLDivElement | null>(null)
+  const warningVisible = lines.length > 0
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return
+    const root = document.documentElement
+    if (!warningVisible) {
+      root.style.removeProperty(PHONE_CONNECTION_WARNING_CLEAR_VAR)
+      return
+    }
+    let raf = 0
+    const sync = () => {
+      const rect = warningRef.current?.getBoundingClientRect()
+      const clearPx = rect && rect.height > 0 ? computePhoneConnectionWarningClearPx(rect.bottom) : null
+      if (clearPx !== null) root.style.setProperty(PHONE_CONNECTION_WARNING_CLEAR_VAR, `${clearPx}px`)
+      else root.style.removeProperty(PHONE_CONNECTION_WARNING_CLEAR_VAR)
+    }
+    const scheduleSync = () => {
+      if (raf) window.cancelAnimationFrame(raf)
+      raf = window.requestAnimationFrame(() => { raf = 0; sync() })
+    }
+    sync()
+    const resizeObserver = typeof ResizeObserver !== 'undefined' && warningRef.current
+      ? new ResizeObserver(sync)
+      : null
+    if (resizeObserver && warningRef.current) resizeObserver.observe(warningRef.current)
+    // When --oasis-mobile-top-right-clear changes (e.g. Map opens/closes), ConnectionWarning moves vertically
+    // without changing height; observe :root style mutations so GlobalNotice tracks the new bottom immediately.
+    const styleObserver = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(scheduleSync)
+      : null
+    styleObserver?.observe(root, { attributes: true, attributeFilter: ['style'] })
+    window.addEventListener('resize', sync)
+    window.addEventListener('orientationchange', sync)
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf)
+      resizeObserver?.disconnect()
+      styleObserver?.disconnect()
+      window.removeEventListener('resize', sync)
+      window.removeEventListener('orientationchange', sync)
+      root.style.removeProperty(PHONE_CONNECTION_WARNING_CLEAR_VAR)
+    }
+  }, [warningVisible, lines.length, kitLook])
   if (!lines.length) return <SecurityNotices />
   const engineRetry = lines.length === 1 && lines[0].action === 'retry-engine'
 
@@ -195,9 +248,11 @@ export function ConnectionWarning({ local }: { local: boolean }) {
     <SecurityNotices />
     <style>{WARNING_CSS}</style>
     <div
+      ref={warningRef}
       data-connection-warning
+      data-kit-style={kitLook}
       data-engine-retry={engineRetry ? '' : undefined}
-      className="pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_15)] flex w-max max-w-[min(760px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1.5 max-[700px]:left-[116px] max-[700px]:right-2 max-[700px]:top-[60px] max-[700px]:w-auto max-[700px]:max-w-none max-[700px]:translate-x-0 [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:left-[168px] [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:right-2 [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:top-[60px] [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:w-auto [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:max-w-none [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:translate-x-0"
+      className="pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_15)] flex w-max max-w-[min(760px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1.5 max-[700px]:left-[116px] max-[700px]:right-2 max-[700px]:top-[var(--oasis-mobile-top-right-clear,60px)] max-[700px]:w-auto max-[700px]:max-w-none max-[700px]:translate-x-0 [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:left-[168px] [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:right-2 [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:top-[var(--oasis-mobile-top-right-clear,60px)] [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:w-auto [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:max-w-none [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:translate-x-0"
       role="alert"
     >
       {lines.map(line => (
@@ -210,7 +265,7 @@ export function ConnectionWarning({ local }: { local: boolean }) {
         >
           <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-red-500 shadow-[0_0_10px_#ef4444]" />
           {engineRetry && <span data-engine-short aria-hidden className="hidden text-[12px] font-black" title={line.detail}>Agents offline</span>}
-          <span data-warning-copy className="shrink-0 text-[12px] font-black uppercase tracking-[0.12em] max-[700px]:shrink">{line.title}</span>
+          <span data-warning-copy data-warning-title className="shrink-0 text-[12px] font-black uppercase tracking-[0.12em] max-[700px]:shrink">{line.title}</span>
           <span data-warning-copy className="min-w-0 text-[12px] text-red-100/85 [overflow-wrap:anywhere]">{line.detail}</span>
           {button(line)}
         </div>

@@ -7,7 +7,7 @@
 import { useOasisStore } from '../../store/oasisStore'
 import type { EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
-import { isAcpRuntime } from '../../lib/agent-engine-types'
+import { isAcpRuntime, runtimeWord } from '../../lib/agent-engine-types'
 import { accountChoices, shownAccounts } from '../../lib/village/village-accounts'
 import { showNotice } from '../forge/GlobalNotice'
 import { KitSelectField } from '@/components/ui-kit'
@@ -20,7 +20,9 @@ export function AccountSelect({ agent }: { agent: Pick<EngineAgentState, 'id' | 
   const choices = accountChoices(view)
   const running = agent.account?.label || 'none yet'
   const title = agent.parked
-    ? `Every account is out of usage: it waits${agent.parked.until ? ` until ${new Date(agent.parked.until).toTimeString().slice(0, 5)} at the latest` : ''}, then goes on by itself. The engine checks every 10 minutes, and at once when you write to it.`
+    ? agent.parked.movingTo
+      ? `Moving to ${runtimeWord(agent.parked.movingTo)} with the queued messages.`
+      : `No Claude login can run this model right now.${agent.parked.until ? ` Claude is expected back at ${new Date(agent.parked.until).toTimeString().slice(0, 5)}.` : ''} You can choose another runtime above.`
     : `Its process runs on ${running}. "auto" follows the village; a pick pins this agent (it moves to another account only when that one is out).`
   return (
     <KitSelectField

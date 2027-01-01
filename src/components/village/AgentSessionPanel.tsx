@@ -35,6 +35,7 @@ import {
 import { AgentUnbuiltNote } from './AgentUnbuiltNote'
 import { VillageComposer } from './VillageComposer'
 import { EffortSelect } from './EffortSelect'
+import { ContextWindowSelect } from './ContextWindowSelect'
 import { AccountSelect } from './AccountSelect'
 import { EyesToggle } from './EyesToggle'
 import { ChromeToggle } from './ChromeToggle'
@@ -56,8 +57,161 @@ import { useKitStyle } from '@/components/ui-kit'
 import { raiseLayer, useLayer } from '@/lib/ui-kit/layers'
 import { isAcpRuntime, RUNTIME_LABEL, type EngineRuntime } from '../../lib/agent-engine-types'
 import { runtimeMenuBlocked } from './runtime-choice'
-import { keptNothing, moveMenu, moveModeWords, savableMode, saveMoveMode, savedMoveMode, withoutThere, type MenuLine, type MoveOffer, type MoveOffers } from './runtime-modes'
+import { keptNothing, moveMenu, moveModeWords, NEON_HIGH, NEON_LABEL, runtimeMoveArgs, savableMode, saveMoveMode, savedMoveMode, withoutThere, type MenuLine, type MoveOffer, type MoveOffers } from './runtime-modes'
 
+
+const SESSION_THEME_CSS = `
+/* Visible keyboard focus across all 4 themes in Agent Thread + Settings + Composer. */
+[data-ui-panel="village-session"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select):is(:focus, :focus-visible) {
+  border-color: #f0d78a !important;
+  box-shadow: 0 0 0 2px rgba(240, 215, 138, 0.34) !important;
+  outline: none;
+}
+[data-ui-panel="village-session"] button:focus-visible { outline: 2px solid #f0d78a; outline-offset: 2px; }
+
+/* ── TERMINAL: obsidian & phosphor green inputs, selects and amber focus rings ── */
+[data-ui-panel="village-session"][data-kit-style="terminal"] { font-family: var(--font-jetbrains-mono), ui-monospace, 'Cascadia Mono', Consolas, monospace !important; }
+[data-ui-panel="village-session"][data-kit-style="terminal"] :is(textarea.mc-input, input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select) {
+  background: #030805 !important;
+  border-color: #22c55e !important;
+  border-radius: 0 !important;
+  color: #dcfce7 !important;
+  caret-color: #4ade80 !important;
+  font-family: var(--font-jetbrains-mono), ui-monospace, 'Cascadia Mono', Consolas, monospace !important;
+}
+[data-ui-panel="village-session"][data-kit-style="terminal"] :is(input, textarea)::placeholder { color: rgba(134, 239, 172, 0.58) !important; opacity: 1 !important; }
+[data-ui-panel="village-session"][data-kit-style="terminal"] select option { background: #050b07; color: #dcfce7; }
+[data-ui-panel="village-session"][data-kit-style="terminal"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select):is(:focus, :focus-visible) {
+  border-color: #fbbf24 !important;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.36) !important;
+  outline: none;
+}
+[data-ui-panel="village-session"][data-kit-style="terminal"] button:focus-visible { outline: 2px solid #fbbf24; outline-offset: 2px; }
+
+/* ── PARCHMENT: illuminated vellum & crisp oak ink across thread, composer and settings ── */
+[data-ui-panel="village-session"][data-kit-style="parchment"] { color: #241608 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is([class*="text-white"], [class*="text-slate-50"], [class*="text-slate-100"], [class*="text-slate-200"], [class*="text-slate-300"], [class*="text-gray-200"], [class*="text-gray-300"]) { color: #241608 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is([class*="text-white/4"], [class*="text-white/5"], [class*="text-white/6"], [class*="text-white/7"], [class*="text-slate-400"], [class*="text-slate-500"], [class*="text-gray-400"], [class*="text-gray-500"]) { color: #4a3216 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is([class*="text-amber-"], [class*="text-yellow-"]) { color: #7c2d12 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [class*="text-emerald-"] { color: #065f46 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is([class*="text-sky-"], [class*="text-blue-"], [class*="text-cyan-"]) { color: #1e3a8a !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is(a, button.underline:not([data-mission-link]):not([data-mission-card]):not(.kit-btn):not(.kit-chip)) {
+  color: #172554 !important;
+  text-decoration-color: currentColor !important;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is(a, button.underline:not([data-mission-link]):not([data-mission-card]):not(.kit-btn):not(.kit-chip)):hover {
+  color: #0b1335 !important;
+  text-decoration-thickness: 2px;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is([class*="text-rose-"], [class*="text-red-"], [class*="text-fuchsia-"]) { color: #9f1239 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [class*="text-violet-"] { color: #5b21b6 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [class*="border-white/"] { border-color: rgba(110, 74, 34, 0.34) !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [class*="bg-white/15"],
+[data-ui-panel="village-session"][data-kit-style="parchment"] [class*="bg-white/20"] { background: rgba(110, 74, 34, 0.32) !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [class*="bg-white/10"] { background: rgba(110, 74, 34, 0.16) !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [class*="bg-white/5"] { background: rgba(255, 250, 236, 0.85) !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is([class*="bg-black/50"], [class*="bg-black/60"], [class*="bg-black/45"], [class*="bg-black/30"], [class*="bg-slate-950/90"], [class*="bg-slate-900/"], [class*="bg-slate-800/"], [class*="bg-sky-950/40"]) {
+  background: rgba(255, 250, 236, 0.9) !important;
+  border-color: rgba(110, 74, 34, 0.42) !important;
+  color: #241608 !important;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] [class*="bg-sky-400/10"] {
+  background: rgba(30, 58, 138, 0.1) !important;
+  border-color: rgba(30, 58, 138, 0.34) !important;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] pre {
+  background: rgba(110, 74, 34, 0.11) !important;
+  border-color: rgba(110, 74, 34, 0.35) !important;
+  color: #241608 !important;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] [data-agent-status-pill="working"] { background: rgba(4, 120, 87, 0.14) !important; color: #065f46 !important; border-color: rgba(4, 120, 87, 0.5) !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [data-agent-status-pill="needs-decision"] { background: rgba(180, 83, 9, 0.16) !important; color: #7c2d12 !important; border-color: rgba(180, 83, 9, 0.55) !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [data-agent-status-pill="error"] { background: rgba(153, 27, 27, 0.14) !important; color: #991b1b !important; border-color: rgba(153, 27, 27, 0.5) !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [data-agent-status-pill="waiting"],
+[data-ui-panel="village-session"][data-kit-style="parchment"] [data-agent-status-pill="idle"] { background: rgba(110, 74, 34, 0.14) !important; color: #3f270c !important; border-color: rgba(110, 74, 34, 0.45) !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [data-agent-status-pill] > span { box-shadow: none !important; background: currentColor !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] [data-drag-handle] { background: #6e4a22 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is(textarea.mc-input, input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select) {
+  background: rgba(255, 252, 242, 0.96) !important;
+  border-color: #6e4a22 !important;
+  color: #241608 !important;
+  caret-color: #241608 !important;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is(input, textarea)::placeholder { color: #6e5232 !important; opacity: 1 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] select option { background: #f3e4c2; color: #241608; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select):is(:focus, :focus-visible) {
+  border-color: #9a3412 !important;
+  box-shadow: 0 0 0 2px rgba(154, 52, 18, 0.34) !important;
+  outline: none;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] textarea.mc-input + button {
+  border-color: #6b4423 !important;
+  border-radius: 4px !important;
+  background: linear-gradient(180deg, rgba(255,250,236,0.9), rgba(232,212,172,0.92)) !important;
+  color: #2b1808 !important;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] button[class*="bg-emerald-400/20"] {
+  background: linear-gradient(180deg, #75461a, #522f0e) !important;
+  border-color: #3d2108 !important;
+  border-radius: 4px !important;
+  color: #fff6df !important;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] button[class*="bg-emerald-400/20"]:disabled { opacity: 0.58 !important; }
+[data-ui-panel="village-session"][data-kit-style="parchment"] button[class*="bg-rose-400/10"] {
+  background: linear-gradient(180deg, rgba(255,248,232,0.88), rgba(235,214,174,0.92)) !important;
+  border-color: #7b1d14 !important;
+  border-radius: 4px !important;
+  color: #7b1d14 !important;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] button[class*="bg-rose-400/10"]:disabled {
+  background: rgba(110, 74, 34, 0.08) !important;
+  border-color: rgba(110, 74, 34, 0.35) !important;
+  color: #6e5232 !important;
+}
+[data-ui-panel="village-session"][data-kit-style="parchment"] :is(a, button):focus-visible { outline: 2px solid #9a3412; outline-offset: 2px; }
+
+/* ── GLASS: real translucent frosted glass (readable over daylight sky & dark night) keeping agent colour in the edge ── */
+[data-ui-panel="village-session"][data-kit-style="glass"] {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.02) 34%, rgba(8, 14, 26, 0.28) 100%), var(--kit-glass-bg, rgba(12, 20, 34, 0.56)) !important;
+  -webkit-backdrop-filter: var(--kit-glass-blur, blur(6px)) !important;
+  backdrop-filter: var(--kit-glass-blur, blur(6px)) !important;
+  border-color: rgba(210, 236, 255, 0.34) !important;
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.42), 0 18px 44px rgba(0, 0, 0, 0.46) !important;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  color: #f4fbff !important;
+}
+[data-ui-panel="village-session"][data-kit-style="glass"] :is([class*="text-white/4"], [class*="text-white/5"], [class*="text-white/6"], [class*="text-white/7"], [class*="text-slate-400"], [class*="text-gray-400"], .kit-hint) {
+  color: rgba(226, 242, 255, 0.88) !important;
+}
+[data-ui-panel="village-session"][data-kit-style="glass"] :is(textarea.mc-input, input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select) {
+  background: rgba(8, 14, 24, 0.78) !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  color: #ffffff !important;
+  caret-color: #8fd3ff !important;
+}
+[data-ui-panel="village-session"][data-kit-style="glass"] :is(input, textarea)::placeholder { color: rgba(215, 243, 255, 0.68) !important; opacity: 1 !important; }
+[data-ui-panel="village-session"][data-kit-style="glass"] select option { background: #101824; color: #f4fbff; }
+[data-ui-panel="village-session"][data-kit-style="glass"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select):is(:focus, :focus-visible) {
+  border-color: rgba(143, 211, 255, 0.92) !important;
+  box-shadow: 0 0 0 2px rgba(143, 211, 255, 0.36) !important;
+  outline: none;
+}
+[data-ui-panel="village-session"][data-kit-style="glass"] button:focus-visible { outline: 2px solid #8fd3ff; outline-offset: 2px; }
+
+/* Upright phone (<=700px): keep all 5 header chips including Close inside the frame across all 4 themes. */
+@media (max-width: 700px) {
+  [data-ui-panel="village-session"] [data-session-header-actions] {
+    flex-wrap: wrap !important;
+    justify-content: flex-end;
+    max-width: 100%;
+    gap: 4px !important;
+  }
+  [data-ui-panel="village-session"] [data-session-header-actions] .kit-chip {
+    padding-inline: 7px !important;
+    font-size: 10.5px !important;
+  }
+}
+`
 
 function useViewport() {
   const [size, setSize] = useState(() => ({
@@ -199,7 +353,7 @@ export function AgentSessionPanel() {
   return (
     <div
       data-ui-panel="village-session"
-      data-kit-style={textured ? menuStyle : undefined}
+      data-kit-style={menuStyle}
       className={textured
         ? `kit-panel fixed flex flex-col gap-2 p-3 text-white ${VILLAGE_TYPE_CLASS}`
         : `fixed flex flex-col gap-2 rounded-xl border bg-slate-950/95 p-3 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)] backdrop-blur-xl ${VILLAGE_TYPE_CLASS}`}
@@ -208,6 +362,7 @@ export function AgentSessionPanel() {
         : { ...style, ...panelLook, borderColor: `${color}88`, boxShadow: `inset 0 3px 0 ${panelAccent}, 0 24px 70px rgba(0,0,0,0.55)`, fontFamily: VILLAGE_FONT_BODY }}
       onPointerDown={() => raiseLayer('village-session', 'panel')}
     >
+      <style>{SESSION_THEME_CSS}</style>
       {geometry.side === 'right' && (
         <div
           onPointerDown={startWidthDrag}
@@ -215,7 +370,7 @@ export function AgentSessionPanel() {
           title="Drag to make the panel wider or narrower (double-click: automatic)"
           className="group absolute -left-1.5 bottom-6 top-6 z-10 flex w-3 cursor-ew-resize touch-none items-center justify-center"
         >
-          <span className="h-16 w-1 rounded-full bg-white/15 transition group-hover:bg-white/50" />
+          <span data-drag-handle="" className="h-16 w-1 rounded-full bg-white/15 transition group-hover:bg-white/50" />
         </div>
       )}
       {/* The name keeps its room: with Mindcraft and Settings in the header the buttons go to a second line on a
@@ -236,7 +391,7 @@ export function AgentSessionPanel() {
             {mazed ? 'Mazed · live voice' : (cwdLabel(agent.cwd) || 'unknown folder')}
           </div>
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <div data-session-header-actions="" className="ml-auto flex shrink-0 items-center gap-1">
           {/* Its pages: Mindcraft (its missions for you) and Settings; the thread when neither is pressed. */}
           <AgentPanelHeaderTabs missions={agent.openMissions || 0} build={hasBuildView(agent) ? { state: agent.build?.state || (agent.builds.some(b => b.state === 'building') ? 'building' : 'done'), observerId: 'any' } : null} />
           <KitChip tone="danger" disabled={busy} onClick={dismiss} title={mazed ? 'They leave the village and the call ends' : agent.owned ? 'Stop this agent and remove it from the village' : 'Stop observing'}>
@@ -425,7 +580,7 @@ function useRuntimeMove(agent: EngineAgentState) {
   useEffect(() => { runtimeMoves.dispatch({ type: 'observe', agentId: agent.id, runtime: runtimeNow, phase, reason: agent.statusReason || undefined }) }, [agent.id, runtimeNow, phase, agent.statusReason])
   const run = (target: string, label: string, lands: string, call: MoveCall) => beginMove(runtimeMoves, {
     agent: { id: agent.id, name: agent.name, runtime: runtimeNow },
-    target, label, lands, call,
+    target, label, lands, call, redirecting: Boolean(agent.parked?.movingTo),
     fromLabel: RUNTIME_LABEL[runtimeNow as EngineRuntime] || runtimeNow,
     describe: describeError,
     say: (text, kind) => showNotice(text, kind, kind === 'info' ? { hint: true } : undefined),
@@ -530,7 +685,9 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
       ? 'It is working. Pick a runtime and it moves at its next pause.'
       : 'Same avatar, home, memory and mission. A fresh session on the runtime you pick. It is told its handover file, up to 20 recent messages, excerpts of up to 10 of your recent requests (400 characters each), and a short summary of its recent history when one could be written. The rest of the older thread stays on disk; the new session does not read it.'
   useEffect(() => { setPicked(null) }, [agent.id, current])
-  const lines = moveMenu(offers, PANEL_RUNTIMES, current, savedMoveMode)
+  const neonHigh = useOasisStore(s => current !== 'gemini' && Object.values(s.agentEngine.agents).some(a =>
+    a.runtime === 'gemini' && !a.remoteHost && a.models?.some(m => m.value === NEON_HIGH)))
+  const lines = moveMenu(offers, PANEL_RUNTIMES, current, savedMoveMode, neonHigh)
   const moveTo = (line: MenuLine) => {
     if (remember) {
       // Not every line has a mode to keep: then nothing is kept, and a pick he saved before stays as it is.
@@ -540,7 +697,7 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
       setNotKept(keep ? null : { agent: agent.id, text: keptNothing(labelOf(line.runtime), earlier ? withoutThere(moveModeWords(line.runtime, earlier)) : null) })
       setRemember(false)
     } else setNotKept(null)
-    run(line.runtime, labelOf(line.runtime), line.words ? withoutThere(line.words) : '', () => getAgentEngineClient().cmd('changeRuntime', { agentId: agent.id, runtime: line.runtime, book: true, ...(line.mode ? { mode: line.mode } : {}), ...(line.lands ? { promised: line.lands } : {}) }))
+    run(line.runtime, line.model === NEON_HIGH ? NEON_LABEL : labelOf(line.runtime), line.words ? withoutThere(line.words) : '', () => getAgentEngineClient().cmd('changeRuntime', runtimeMoveArgs(agent.id, line)))
   }
   const savedForAny = (['gemini', 'grok', 'codex', 'hermes'] as const).filter(r => savedMoveMode(r))
   const refused = offers && offers !== 'unknown' ? [...new Set(Object.values(offers.offers).filter(o => o.refused && !o.pick).map(o => o.refused as string))] : []
@@ -566,7 +723,9 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
         {!PANEL_RUNTIMES.some(([id]) => id === current) && <option value={current}>{RUNTIME_LABEL[current]}</option>}
         {/* Its own line while a move runs: an app may have only lines with a mode, and none of them says that it is on its way. */}
         {switching && <option value={MOVING}>Moving to {switching.label}...</option>}
-        {lines.map(line => <option key={line.value} value={line.value} disabled={line.disabled}>{line.label}</option>)}
+        {lines.map(line => <option key={line.value} value={line.value} disabled={line.disabled}>
+          {line.runtime === current && current === 'gemini' && agent.resolvedModel === NEON_HIGH ? NEON_LABEL : line.label}
+        </option>)}
       </KitSelectField>
       {can && !switching && refused.length > 0 && <div data-runtime-refused className="text-[12px] opacity-80">{refused.join(' ')}</div>}
       {can && !switching && offers === 'unknown' && <div data-runtime-unknown className="text-[12px] opacity-80">The engine is older than this page and cannot say what an agent asks after a move. Pick how it should work there.</div>}
@@ -583,7 +742,7 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
       )}
       {booked && (
         <div data-runtime-booked={booked.runtime} className="flex flex-wrap items-center gap-2 text-[12px]">
-          <span>Moves to {labelOf(booked.runtime)} at its next pause{booked.mode ? ` (${withoutThere(moveModeWords(booked.runtime, booked.mode))})` : booked.promised === 'nothing' ? ' (asks nothing)' : ''}.</span>
+          <span>{agent.parked?.movingTo ? 'Moving' : 'Next pause'} → {booked.model === NEON_HIGH ? NEON_LABEL : labelOf(booked.runtime)}{booked.mode ? ` (${withoutThere(moveModeWords(booked.runtime, booked.mode))})` : booked.promised === 'nothing' ? ' (asks nothing)' : ''}.</span>
           <KitButton type="button" variant="plain" disabled={pending} onClick={takeBack}>Take it back</KitButton>
         </div>
       )}
@@ -668,6 +827,7 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
           })()}
           <EffortSelect agent={agent} />
           </div>
+          <ContextWindowSelect agent={agent} />
           {/* Locked by the owner (Citizens' a82d764e): one word, and his own unlock (the engine takes it only from his page). */}
           <LockedRow agent={agent} />
           <BuildRow agent={agent} />

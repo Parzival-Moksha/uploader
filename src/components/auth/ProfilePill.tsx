@@ -179,11 +179,11 @@ function ProfilePillActive({
 
   const wrapperClass = className ?? [
     'pointer-events-auto fixed top-3 right-3 z-[calc(var(--z-hud)+20)]',
-    // Phones: the corner holds Fullscreen and the FPS there, so it sits below them, and a finger can hit it.
-    'max-[700px]:right-[10px] max-[700px]:top-[84px] max-[700px]:[&_button]:min-h-[36px]',
+    // Phones: the corner holds Fullscreen, Map and the FPS there, so it sits below them, and a finger can hit it.
+    'max-[700px]:right-[10px] max-[700px]:top-[calc(var(--oasis-mobile-top-right-clear,60px)_+_24px)] max-[700px]:[&_button]:min-h-[36px]',
     // A phone's quest card takes the whole width there, with its "skip" under this button: the button steps aside until it closes.
     'max-[700px]:[:root:has([data-first-quests])_&]:hidden',
-    '[@media(max-height:480px)_and_(pointer:coarse)]:right-[10px] [@media(max-height:480px)_and_(pointer:coarse)]:top-[72px] [@media(max-height:480px)_and_(pointer:coarse)]:[&_button]:min-h-[36px]',
+    '[@media(max-height:480px)_and_(pointer:coarse)]:right-[10px] [@media(max-height:480px)_and_(pointer:coarse)]:top-[calc(var(--oasis-mobile-top-right-clear,48px)_+_22px)] [@media(max-height:480px)_and_(pointer:coarse)]:[&_button]:min-h-[36px]',
   ].join(' ')
 
   return (

@@ -1,8 +1,9 @@
 import 'server-only'
 
-import { randomUUID } from 'crypto'
-import { mkdir, readFile, rename, unlink, writeFile } from 'fs/promises'
+import * as fsPromises from 'fs/promises'
+import { readFile, rename } from 'fs/promises'
 import { join } from 'path'
+import { writeFileCrashSafe } from './atomic-write'
 
 export interface AgentSessionRecord {
   sessionId: string
@@ -74,39 +75,9 @@ async function readRegistryForWrites(): Promise<Record<string, AgentSessionRecor
   }
 }
 
-// Safe write: the new registry lands in one step. It is first written whole to a temp file,
-// then renamed over the old one, so a crash or a failed rename leaves the old registry
-// untouched and whole instead of a half-written file (follows writeFileAtomic in
-// keychain-server.ts). Both failure stages clean up: a temp write that fails partway
-// (for example ENOSPC after some bytes landed) removes the partial temp file, and a
-// failed rename removes the temp file; in both cases the original error reaches the caller
-// and the live registry keeps its exact previous bytes.
+// Safe write: temp file, fsync to disk, then rename over the old registry with Windows lock retries.
 async function writeRegistry(registry: Record<string, AgentSessionRecord>) {
-  await mkdir(join(process.cwd(), 'prisma', 'data'), { recursive: true })
-  const text = JSON.stringify(registry, null, 2)
-  // pid plus a random uuid: two module copies in one process share a pid, and a shared
-  // temp name made the slower rename fail with ENOENT (112 of 300 paired writes,
-  // Merge Goat, 10 Dec).
-  const temp = `${REGISTRY_PATH}.${process.pid}.${randomUUID()}.tmp`
-  try {
-    await writeFile(temp, text)
-  } catch (error) {
-    await unlink(temp).catch(() => {})
-    throw error
-  }
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await rename(temp, REGISTRY_PATH)
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (attempt >= 4 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) {
-        await unlink(temp).catch(() => {})
-        throw error
-      }
-      await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1)))
-    }
-  }
+  await writeFileCrashSafe(REGISTRY_PATH, JSON.stringify(registry, null, 2), { ops: fsPromises })
 }
 
 export async function getAgentSessionRecord(sessionId: string): Promise<AgentSessionRecord | null> {

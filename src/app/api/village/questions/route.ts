@@ -12,12 +12,15 @@ import path from 'node:path'
 import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
+import { ensureWelcomeMissionsIfFresh } from '@/lib/first-quests/welcome-missions-server'
 import { questionsDir, rewriteBoard, tellAgent, tellAnswer } from '@/lib/village/carbon-server'
 import { ANSWER_MAX, setCarbonScore, nowMissions, answerCarbonMission, askingAgent, formatAnswerForAsker, formatAnswerNote, resolveAsker, formatUnclearNote, formatAttachmentFailedNote, noteAttachmentFailed, isCarbonFile, markUnclear, parseCarbonMission, sortCarbon } from '@/lib/village/carbon-missions'
 import { fromOasisPage } from '@/lib/village/own-mission'
 import { isAutomationRequest } from '@/lib/village/work-vow'
 import { withMissionMedia } from '@/lib/village/mission-media'
 import { withCarbonCoverPreviews } from '@/lib/village/carbon-cover-server'
+import { compareDoneNewestFirst, DONE_PAGE_SIZE, missionDoneStampInFile, paginateDone, resolveMissionDoneStamp } from '@/lib/village/mission-done'
+import { doneListVersion, readGitDoneDates, readMissionHeaderSnippet } from '@/lib/village/mission-done-server'
 import { MissionBusyError, withMissionLock } from '../../../../../packages/oasis-agent-engine/src/mission-file-lock.js'
 
 export const dynamic = 'force-dynamic'
@@ -60,16 +63,126 @@ async function rewrite(file: string, expected: string, compute: (text: string) =
   }
 }
 
+/** Fast header-only check matching parseCarbonMission's `readHeader` state rule. */
+function carbonHeaderIsAnswered(text: string): boolean {
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')
+  let state = ''
+  for (const line of lines) {
+    if (!line.trim()) break
+    const colon = line.indexOf(':')
+    if (colon < 0 || line.startsWith('#')) break
+    if (line.slice(0, colon).trim().toLowerCase() === 'state') {
+      state = line.slice(colon + 1).trim()
+    }
+  }
+  return state === 'answered'
+}
+
 export async function GET(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
+  await ensureWelcomeMissionsIfFresh().catch(() => {})
   const dir = questionsDir()
+  const params = new URL(request.url).searchParams
+
+  // Single-file deep-link lookup (O(1) read when opening a DONE mission from an agent thread before scrolling).
+  const singleFile = params.get('file')
+  if (singleFile !== null) {
+    const target = questionPath(singleFile)
+    if (!target) return NextResponse.json({ error: 'invalid question file' }, { status: 400 })
+    try {
+      const parsed = parseCarbonMission(singleFile, await fs.readFile(target, 'utf8'))
+      const needsGit = parsed.state === 'answered' && !missionDoneStampInFile(parsed.markdown)
+      const gitDates = needsGit ? await readGitDoneDates(dir) : new Map()
+      const stamp = parsed.state === 'answered'
+        ? resolveMissionDoneStamp(parsed.markdown, gitDates.get(singleFile) ?? null)
+        : null
+      const mission = {
+        ...parsed,
+        body: withMissionMedia(parsed.body),
+        ...(stamp ? { doneAt: stamp.at, doneSource: stamp.source } : { doneAt: null, doneSource: null }),
+      }
+      const [withCover] = await withCarbonCoverPreviews([mission], { includeAnswered: true })
+      return NextResponse.json({ dir, mission: withCover })
+    } catch {
+      return NextResponse.json({ error: 'mission not found' }, { status: 404 })
+    }
+  }
+
   let names: string[]
   try {
     names = (await fs.readdir(dir)).filter(isCarbonFile)
   } catch {
     return NextResponse.json({ dir, missions: [], error: 'questions folder not found' })
   }
+
+  const scope = params.get('scope')
+  const wantDone = params.get('done') === '1'
+
+  // ?scope=open: fast initial Mindcraft load — read headers first so answered files are counted without reading/parsing bodies.
+  if (scope === 'open') {
+    let doneCount = 0
+    const openMissions = (await Promise.all(names.map(async name => {
+      try {
+        const fullPath = path.join(dir, name)
+        const { snippet, fullText, headerComplete } = await readMissionHeaderSnippet(fullPath)
+        const headerText = headerComplete ? snippet : await fs.readFile(fullPath, 'utf8')
+        if (carbonHeaderIsAnswered(headerText)) {
+          doneCount += 1
+          return null
+        }
+        const raw = fullText ?? (headerComplete ? await fs.readFile(fullPath, 'utf8') : headerText)
+        const mission = parseCarbonMission(name, raw)
+        return { ...mission, body: withMissionMedia(mission.body) }
+      } catch {
+        return null
+      }
+    }))).filter((m): m is NonNullable<typeof m> => m !== null)
+    return NextResponse.json({ dir, missions: sortCarbon(openMissions), doneCount })
+  }
+
+  // ?done=1&offset=0&limit=35: lazy-loaded DONE section, ordered by real completion time (newest first by default).
+  if (wantDone) {
+    const answered = (await Promise.all(names.map(async name => {
+      try {
+        const fullPath = path.join(dir, name)
+        const { snippet, fullText, headerComplete } = await readMissionHeaderSnippet(fullPath)
+        const headerText = headerComplete ? snippet : await fs.readFile(fullPath, 'utf8')
+        if (!carbonHeaderIsAnswered(headerText)) return null
+        const raw = fullText ?? (headerComplete ? await fs.readFile(fullPath, 'utf8') : headerText)
+        const mission = parseCarbonMission(name, raw)
+        return { ...mission, body: withMissionMedia(mission.body) }
+      } catch {
+        return null
+      }
+    }))).filter((m): m is NonNullable<typeof m> => m !== null)
+    const needsGit = answered.some(m => !missionDoneStampInFile(m.markdown))
+    const gitDates = needsGit ? await readGitDoneDates(dir) : new Map()
+    const stamped = answered.map(m => {
+      const s = resolveMissionDoneStamp(m.markdown, gitDates.get(m.file) ?? null)
+      return { ...m, doneAt: s?.at ?? null, doneSource: s?.source ?? null }
+    })
+    const oldest = params.get('order') === 'oldest'
+    stamped.sort((a, b) => {
+      if (!oldest) return compareDoneNewestFirst(a, b)
+      if (!a.doneAt && !b.doneAt) return a.file.localeCompare(b.file)
+      if (!a.doneAt) return 1
+      if (!b.doneAt) return -1
+      return compareDoneNewestFirst(b, a)
+    })
+    const page = paginateDone(stamped, params.get('offset'), params.get('limit') ?? DONE_PAGE_SIZE)
+    const withCovers = await withCarbonCoverPreviews(page.items, { includeAnswered: true })
+    return NextResponse.json({
+      dir,
+      missions: withCovers,
+      total: page.total,
+      offset: page.offset,
+      limit: page.limit,
+      hasMore: page.hasMore,
+      version: doneListVersion(stamped),
+    })
+  }
+
   const missions = (await Promise.all(names.map(async name => {
     try {
       const mission = parseCarbonMission(name, await fs.readFile(path.join(dir, name), 'utf8'))
@@ -79,9 +192,10 @@ export async function GET(request: NextRequest) {
       return null
     }
   }))).filter((m): m is NonNullable<typeof m> => m !== null)
+
   // ?now=1: only Now, the open ones Anorak marked 1 to 3, in his order (the counter shows the first).
-  const params = new URL(request.url).searchParams
   if (params.get('now')) return NextResponse.json({ now: nowMissions(missions) })
+
   const sorted = sortCarbon(missions)
   return NextResponse.json({
     dir,

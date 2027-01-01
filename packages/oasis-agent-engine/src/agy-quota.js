@@ -35,15 +35,17 @@ export function quotaRefusal(text, { fromError = false } = {}) {
   if (!fromError && (!line.startsWith('⚠') || line.length > 400)) return null;
   if (fromError ? !ERROR_LIMIT.test(line) : !(REPLY_LIMIT.test(line) && REPLY_TAIL.test(line))) return null;
   const resetMs = resetIn(line);
+  // A bare HTTP 429 can be a request burst. Retry it here without exhausting a whole model pool.
+  if (fromError && /\b429\b/i.test(line) && !/quota|usage limit|exhausted your capacity/i.test(line)) {
+    return { window: 'short', rate: true, resetMs, line: line.slice(0, 400) };
+  }
   const window = /week|7[- ]?day/i.test(line) ? 'weekly' : /\d{1,4}[- ]?hour/i.test(line.replace(/resets? .*$/i, '')) ? '5-hour' : 'short';
   return { window, resetMs, line: line.slice(0, 400) };
 }
 
 /** When the refusal names no reset time: how long before agy is asked again. */
 const DEFAULT_MS = { '5-hour': 60 * 60_000, weekly: 6 * 60 * 60_000, short: 15 * 60_000 };
-/** A limit that is back sooner than this is waited out: not worth another model. */
-export const SHORT_MS = 5 * 60_000;
-/** Another harness loses the Antigravity conversation: only for a limit longer than this (Anorak, 11 Dec). */
+/** Prefer a return to the original Claude login over an in-session Gemini stand-in on longer outages. */
 export const MOVE_MS = 30 * 60_000;
 
 /**

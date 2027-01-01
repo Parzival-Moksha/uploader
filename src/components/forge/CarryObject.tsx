@@ -24,7 +24,8 @@ import { useOasisStore } from '../../store/oasisStore'
 import type { CraftedScene } from '../../lib/conjure/types'
 import { collabRoomInView } from '../../lib/collab/collab-session'
 import {
-  beganAsGift, CARRY_MAX_SIZE, CARRY_STORAGE_KEY, clearCarried, drawnSceneSize, giftFromPattern, isGift, isGiftOf, pickedUpId,
+  beganAsGift, CARRY_REACH, CARRY_STORAGE_KEY, clearCarried, craftedSceneBounds, drawnSceneSize,
+  findNearestCarryableScene, giftFromPattern, isGift, isGiftOf, pickedUpId,
   readCarried, sanitizeCarried, scaleFactor, setDownId, withArticle, writeCarried,
   type CarriedObject, type CarryPending, type CarryStorage, type Vec3,
 } from '../../lib/forge/carried-object'
@@ -45,8 +46,6 @@ import { CraftedSceneRenderer } from './CraftedSceneRenderer'
 
 export type { CarriedObject } from '../../lib/forge/carried-object'
 
-/** How near (on the ground, metres) the thing's middle must be to pick it up. */
-const REACH = 2.6
 /** Held in front of him, shrunk to at most this size. */
 const HELD_SIZE = 1.1
 /** How long a carry waits for its world's answer; after that it counts as no answer (the marker stays). */
@@ -59,10 +58,29 @@ export const PENDING_FRESH_MS = 30_000
 const listeners = new Set<() => void>()
 const notify = () => listeners.forEach(fn => fn())
 
+/** Subscribe to changes in what this browser currently carries (gifts and Shift+G carried scenes). */
+export function subscribeCarried(fn: () => void): () => void {
+  listeners.add(fn)
+  return () => { listeners.delete(fn) }
+}
+
+/** Snapshot for mobile controls: whether something is in hand, whether it is a gift, and whether it can be set down here. */
+export function carriedUiState(): { held: CarriedObject | null; isGift: boolean; canPutDown: boolean } {
+  const now = readHeld()
+  const held = now?.pending?.kind === 'placing' ? null : now
+  return {
+    held,
+    isGift: Boolean(held && isGift(held)),
+    canPutDown: Boolean(held && !cannotPutDownHere()),
+  }
+}
+
 function carryStorage(): CarryStorage | null {
   if (typeof window === 'undefined') return null
   try { return window.localStorage } catch { return null }
 }
+
+const isMobileNow = (): boolean => { try { return isProbablyMobileDevice() } catch { return false } }
 
 /** Read fresh every time: another tab may have picked something up or set it down. */
 function readHeld(): CarriedObject | null {
@@ -170,19 +188,7 @@ async function answered<T>(marker: CarryPending | null, work: () => Promise<T>):
 // ─── size and middle of a crafted scene, in its own space ───
 
 function sceneBounds(scene: CraftedScene): { center: Vec3; size: number } {
-  const box = new THREE.Box3()
-  for (const o of scene.objects || []) {
-    const p = (o.position || [0, 0, 0]) as Vec3
-    const s = (Array.isArray(o.scale) ? o.scale : [1, 1, 1]) as Vec3
-    // A rotated primitive can reach as far as its longest side in any direction.
-    const r = Math.max(Math.abs(s[0]), Math.abs(s[1]), Math.abs(s[2])) / 2
-    box.expandByPoint(new THREE.Vector3(p[0] - r, p[1] - r, p[2] - r))
-    box.expandByPoint(new THREE.Vector3(p[0] + r, p[1] + r, p[2] + r))
-  }
-  if (box.isEmpty()) return { center: [0, 0, 0], size: 0 }
-  const c = box.getCenter(new THREE.Vector3())
-  const d = box.getSize(new THREE.Vector3())
-  return { center: [c.x, c.y, c.z], size: Math.max(d.x, d.y, d.z) }
+  return craftedSceneBounds(scene.objects || [])
 }
 
 // ─── pick up and set down ───
@@ -191,23 +197,13 @@ function nearestCarryable(): { scene: CraftedScene; distance: number } | null {
   const pose = getPlayerAvatarPose()
   if (!pose) return null
   const state = useOasisStore.getState()
-  // What a gift button gives copies of stays: a coin put down beside its chest is taken along again, not the chest's own.
-  const patterns = new Set((state.spatialWebObjects ?? []).filter(o => o.action?.type === 'gift').map(o => o.action?.targetObjectId))
-  let best: { scene: CraftedScene; distance: number } | null = null
-  for (const scene of state.craftedScenes) {
-    if (!scene.objects?.length || patterns.has(scene.id)) continue
-    const t = state.transforms[scene.id]
-    const factor = scaleFactor(t?.scale)
-    const { center, size } = sceneBounds(scene)
-    if (size * factor > CARRY_MAX_SIZE) continue
-    const base = (t?.position || scene.position || [0, 0, 0]) as Vec3
-    const x = base[0] + center[0] * factor
-    const z = base[2] + center[2] * factor
-    const distance = Math.hypot(x - pose.position[0], z - pose.position[2])
-    if (distance > REACH) continue
-    if (!best || distance < best.distance) best = { scene, distance }
-  }
-  return best
+  return findNearestCarryableScene({
+    craftedScenes: state.craftedScenes,
+    transforms: state.transforms,
+    spatialWebObjects: state.spatialWebObjects,
+    position: pose.position,
+    reach: CARRY_REACH,
+  })
 }
 
 /** `visit`: the visit G was pressed in (the key handler's); without one, the world on screen now. */
@@ -294,21 +290,25 @@ export async function pickUp(visit?: WorldVisit): Promise<void> {
 export function takeGift(patternId: string): boolean {
   if (collabRefuses() || travelRefuses(busyNow())) return false
   const refuse = (why: string) => { showNotice(why, 'warn', { hint: true }); return false }
-  // A phone or a headset has no key that sets a thing down: it would stay in his hands for good.
-  if (isProbablyMobileDevice()) return refuse('This gift needs a keyboard: on a phone you could not put it down.')
   if (useOasisVR.getState().active) return refuse('This gift needs a keyboard: in VR you could not put it down.')
   if (carryInFlight) return refuse('Still waiting for the world to answer. Try again in a moment.')
   const state = useOasisStore.getState()
   const worldId = mediaWorldNow(state)
   if (!worldId) return false
+  const mobile = isMobileNow()
   const g = keyShort(controlCode('carry'))
   const inHand = (name: string) => showNotice(
-    `You have ${withArticle(name)}. ${g} puts it down${state.canWriteCurrentWorld() ? '' : ' in a world where you may build'}.`, 'info', { hint: true })
+    mobile
+      ? `You have ${withArticle(name)}. Tap Put down${state.canWriteCurrentWorld() ? '' : ' in a world where you may build'}.`
+      : `You have ${withArticle(name)}. ${g} puts it down${state.canWriteCurrentWorld() ? '' : ' in a world where you may build'}.`,
+    'info',
+    { hint: true },
+  )
   const storage = carryStorage()
   // Read fresh: another tab may hold something. What he holds is never replaced.
   const { held } = readCarried(storage)
   if (held && isGiftOf(held, patternId, worldId)) { inHand(held.scene.name); return true }
-  if (held) return refuse(`Your hands are full: you carry "${held.scene.name}". Put it down with ${g} first.`)
+  if (held) return refuse(mobile ? `Your hands are full: you carry "${held.scene.name}". Tap Put down first.` : `Your hands are full: you carry "${held.scene.name}". Put it down with ${g} first.`)
   const pattern = state.craftedScenes.find(scene => scene.id === patternId)
   if (!pattern) return refuse('There is no gift here any more.')
   const gift = giftFromPattern(pattern, state.transforms[patternId], worldId, getPlayerAvatarPose()?.yaw ?? 0)
@@ -338,8 +338,9 @@ const cannotPutDownHere = () => collabRoomInView() || !useOasisStore.getState().
  * set down, a tap says so and keeps it, and the key held for LET_GO_MS lets it go for good.
  */
 async function holdToLetGo(held: CarriedObject, visit: WorldVisit): Promise<void> {
+  const mobile = isMobileNow()
   const g = keyShort(controlCode('carry'))
-  showNotice(`You can't put it down here. Hold ${g} to let it go.`, 'info', { hint: true })
+  showNotice(mobile ? "You can't put it down here. Hold Drop to let it go." : `You can't put it down here. Hold ${g} to let it go.`, 'info', { hint: true })
   if (!downKey) return
   const heldLong = await new Promise<boolean>(resolve => {
     const timer = setTimeout(() => resolve(true), LET_GO_MS)
@@ -416,7 +417,8 @@ export async function setDown(carried: CarriedObject, visit?: WorldVisit): Promi
       if (now && !clearCarried(storage)) {
         showNotice('Set down, but this browser still lists it as held. Press ' + keyShort(controlCode('carry')) + ' to finish.', 'warn', { hint: true })
       } else {
-        showNotice(`Set down "${held.scene.name}".${gift ? ` Shift+${keyShort(controlCode('carry'))} takes it along again.` : ''}`, 'info', { hint: true })
+        const mobile = isMobileNow()
+        showNotice(`Set down "${held.scene.name}".${gift && !mobile ? ` Shift+${keyShort(controlCode('carry'))} takes it along again.` : ''}`, 'info', { hint: true })
       }
     } else if (answer === 'refused') {
       // Not in the world (someone else saved first): back in his hands, and the copy on screen goes, so no later save
@@ -533,6 +535,33 @@ function HeldThing({ carried }: { carried: CarriedObject }) {
       </group>
     </group>
   )
+}
+
+/** Touch equivalent of pressing G while carrying a gift or object on a phone. */
+export function pressCarryButton(): void {
+  const pressed = busyNow()
+  if (pressed) { travelRefuses(pressed); return }
+  if (carryInFlight) {
+    showNotice('Still waiting for the world to answer. Try again in a moment.', 'info', { hint: true })
+    return
+  }
+  const visit = watchWorldVisit()
+  downKey = 'TouchCarry'
+  const act = (): Promise<void> => {
+    const now = readHeld()
+    if (!now) return Promise.resolve()
+    if (now.pending) return checkPending(now, visit)
+    if (isGift(now) && cannotPutDownHere()) return holdToLetGo(now, visit)
+    return setDown(now, visit)
+  }
+  let run: Promise<void>
+  try { run = act() } catch (err) { run = Promise.reject(err) }
+  void run.catch(err => console.error('[Carry]', err)).finally(() => visit.stop())
+}
+
+/** Touch release for the phone Put down / Hold drop button. */
+export function releaseCarryButton(): void {
+  onCarryKeyUp({ code: 'TouchCarry' })
 }
 
 /** The G key (exported for the tests, which replay this exact listener). */

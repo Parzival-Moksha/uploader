@@ -34,6 +34,8 @@ export interface KindLike {
   missing: string
   /** The exact line to paste, when there is one. */
   copy?: string
+  /** Detected desktop app label (e.g. 'Claude desktop app') when its standalone CLI is missing. */
+  desktopApp?: string
 }
 
 export interface ConnectionTile {
@@ -45,6 +47,8 @@ export interface ConnectionTile {
   step: string
   /** The exact line to paste, '' when there is nothing to paste. */
   line: string
+  /** Detected desktop app label, when present without the CLI. */
+  desktopApp?: string
 }
 
 export interface KeyChoice {
@@ -92,8 +96,10 @@ export function connectionTiles(kinds: Partial<Record<HarnessId, KindLike>>, nob
         : presence !== 'installed' ? (kind?.missing || '')
           : choice.id === 'pi' ? 'Nothing to install. Pick it when you summon your first agent.'
             : choice.id === 'claude' ? 'Installed. A test asks it for one word.'
-              : 'Installed. Summon it under Agents once you are in.',
+              : choice.id === 'gemini' ? 'Installed, sign-in not checked. Summon it under Agents once you are in.'
+                : 'Installed. Summon it under Agents once you are in.',
       line: presence === 'missing' || presence === 'sign-in' ? (kind?.copy || '') : '',
+      ...(presence === 'missing' && kind?.desktopApp ? { desktopApp: kind.desktopApp } : {}),
     }
   })
 }

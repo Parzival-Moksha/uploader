@@ -5,14 +5,26 @@
 // subagents, turn outcomes, the context meter and permission / question / plan cards.
 
 import { useControlKey } from '@/lib/controls/use-keybindings'
-import { KitChip } from '@/components/ui-kit'
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { KitChip, useKitStyle } from '@/components/ui-kit'
+import type { MenuStyleId } from '@/lib/ui-kit/menu-look'
+import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { effectiveStatus, selectHistoryCursor, type AgentLogEntry, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { DecisionCard } from './DecisionCards'
 import { OwnerAskShort, OwnerAskThread } from './OwnerAskCard'
-import { MdTargetContext, ToolCallCard, renderMarkdown } from '../../lib/anorak-renderers'
+import { MdInlineContext, MdTargetContext, ToolCallCard, renderMarkdown } from '../../lib/anorak-renderers'
 import { keepsWebWidget, threadFileName, threadTarget } from '../../lib/village/thread-target'
+import {
+  formatMissionMultiplier,
+  missionChipLabel,
+  resolveMissionUrl,
+  splitMissionCardBlocks,
+  splitMissionMentions,
+  type MissionLinkRef,
+} from '../../lib/village/thread-mission-links'
+import { ThreadMissionCard } from './ThreadMissionCard'
+import { openMindcraft } from './MindcraftView'
+import { useEnsureMissionCatalog, useMissionCatalog } from './mission-links-client'
 import type { EngineAttachment } from '../../lib/agent-engine-types'
 import { MediaImageViewerContext } from '../forge/MediaBubble'
 import { TOOL_ICONS_MAP } from '../../lib/anorak-engine'
@@ -120,6 +132,7 @@ export function StatusPill({ status, label }: { status: string; label?: string }
   const color = statusColor(status)
   return (
     <span
+      data-agent-status-pill={status}
       className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.1em]"
       style={{ background: `${color}26`, color, border: `1px solid ${color}66` }}
     >
@@ -224,24 +237,99 @@ function ReminderPill({ reminders }: { reminders: string[] }) {
 const ThreadSentContext = createContext<string>('')
 const sentKey = (file: { name: string; size: number | null }) => `\n${file.name}|${file.size}\n`
 
-/** Claude's markdown (headings, lists, bold, code, tables), the same renderer as Anorak Pro's window. */
-function Markdown({ text, className = '', fileLinks }: { text: string; className?: string; fileLinks?: Record<string, EngineAttachment> }) {
-  const rendered = useMemo(() => renderMarkdown(text), [text])
-  const openImage = useContext(ThreadImagesContext)
-  const sent = useContext(ThreadSentContext)
-  const draw = useCallback(({ image, url, label }: { image: boolean; url: string; label: string }) => {
-    const kind = threadTarget(url)
-    // A web link opens outside the Oasis; pictures, players and embedded pages from the web stay as they are.
-    if (kind === 'web') return keepsWebWidget(url, image) ? undefined : <WebLink url={url} label={label} />
-    if (kind !== 'file') return undefined
-    const file = fileLinks && Object.hasOwn(fileLinks, url) ? fileLinks[url] : undefined
-    return file ? <LinkedFile file={file} label={label} openImage={openImage} carded={sent.includes(sentKey(file))} /> : <span data-thread-file-name title={url} className="text-slate-300">📄 {threadFileName(label, url)}</span>
-  }, [fileLinks, openImage, sent])
-  return <MdTargetContext.Provider value={draw}><div className={`break-words ${className}`}>{rendered}</div></MdTargetContext.Provider>
+/** Clickable Mindcraft mission chip inside an agent thread: jumps straight to that mission in Mindcraft. */
+export function MissionLinkChip({ mission, label, kitStyle = 'forged' }: { mission: MissionLinkRef; label: string; kitStyle?: MenuStyleId }) {
+  const isParchment = kitStyle === 'parchment'
+  const isCarbon = mission.lane === 'carbon'
+  const laneWord = isCarbon ? 'Carbon' : 'Silicon'
+  const multLabel = formatMissionMultiplier(mission.multiplier)
+  const minutesLabel = typeof mission.minutes === 'number' && Number.isFinite(mission.minutes) && mission.minutes > 0
+    ? `${Math.round(mission.minutes)} min`
+    : null
+  const extraHint = [multLabel, minutesLabel].filter(Boolean).join(' · ')
+  const tone = isParchment
+    ? (isCarbon
+      ? 'border-[#7c5527]/55 bg-[#b45309]/12 text-[#5c2b08] hover:border-[#7c5527] hover:bg-[#b45309]/20'
+      : 'border-[#5e4587]/55 bg-[#5b21b6]/10 text-[#4c1d95] hover:border-[#5e4587] hover:bg-[#5b21b6]/18')
+    : (isCarbon
+      ? 'border-amber-300/45 bg-amber-400/15 text-amber-100 hover:border-amber-200/80 hover:bg-amber-400/25'
+      : 'border-violet-300/45 bg-violet-400/15 text-violet-100 hover:border-violet-200/80 hover:bg-violet-400/25')
+  const badgeTone = isParchment
+    ? (isCarbon ? 'text-[#78350f]/80' : 'text-[#4c1d95]/80')
+    : (isCarbon ? 'text-amber-200/80' : 'text-violet-200/80')
+  return (
+    <button
+      type="button"
+      data-mission-link={`${mission.lane}:${mission.file}`}
+      data-mission-lane={mission.lane}
+      onClick={event => {
+        event.stopPropagation()
+        openMindcraft(mission.file, mission.lane)
+      }}
+      title={`Open in Mindcraft (${laneWord} · ${mission.file}${extraHint ? ` · ${extraHint}` : ''})`}
+      className={`mx-0.5 inline-flex max-w-full items-baseline gap-1 rounded-md border px-1.5 py-[1px] align-baseline text-[11.5px] font-medium leading-snug transition cursor-pointer ${tone}`}
+    >
+      <span aria-hidden className={`text-[10px] ${badgeTone}`}>✦</span>
+      <span className="truncate">{label}</span>
+      {multLabel && <span className={`shrink-0 text-[10px] font-semibold tabular-nums ${badgeTone}`}>{multLabel}</span>}
+      <span aria-hidden className={`text-[9.5px] ${badgeTone}`}>↗</span>
+    </button>
+  )
 }
 
+/** Claude's markdown (headings, lists, bold, code, tables), the same renderer as Anorak Pro's window. */
+export function ThreadMarkdown({ text, className = '', fileLinks }: { text: string; className?: string; fileLinks?: Record<string, EngineAttachment> }) {
+  const kitStyle = useKitStyle()
+  const openImage = useContext(ThreadImagesContext)
+  const sent = useContext(ThreadSentContext)
+  const missionCatalog = useMissionCatalog()
+  const rendered = useMemo(() => {
+    const blocks = splitMissionCardBlocks(text, missionCatalog)
+    if (!blocks.some(b => b.type === 'mission-card')) return renderMarkdown(text)
+    return blocks.map((block, index) => (
+      block.type === 'mission-card'
+        ? <ThreadMissionCard key={`mc-${index}-${block.ref.lane}-${block.ref.file}`} mission={block.ref} fallbackLabel={block.fallbackLabel} />
+        : <Fragment key={`md-${index}`}>{renderMarkdown(block.text)}</Fragment>
+    ))
+  }, [text, missionCatalog])
+  const draw = useCallback(({ image, url, label }: { image: boolean; url: string; label: string }) => {
+    if (!image) {
+      const mission = resolveMissionUrl(url, missionCatalog)
+      if (mission) return <MissionLinkChip mission={mission} label={missionChipLabel(label, mission, Boolean(label.trim()))} kitStyle={kitStyle} />
+    }
+    const kind = threadTarget(url)
+    // A web link opens outside the Oasis; pictures, players and embedded pages from the web stay as they are.
+    if (kind === 'web') return keepsWebWidget(url, image) ? undefined : <WebLink url={url} label={label} kitStyle={kitStyle} />
+    if (kind !== 'file') return undefined
+    const file = fileLinks && Object.hasOwn(fileLinks, url) ? fileLinks[url] : undefined
+    return file ? <LinkedFile file={file} label={label} openImage={openImage} carded={sent.includes(sentKey(file))} kitStyle={kitStyle} /> : <span data-thread-file-name title={url} className="text-slate-300">📄 {threadFileName(label, url)}</span>
+  }, [fileLinks, openImage, sent, missionCatalog, kitStyle])
+  const drawInline = useCallback((chunk: string, kind: 'text' | 'code') => {
+    const segments = splitMissionMentions(chunk, kind, missionCatalog)
+    if (!segments) return undefined
+    return (
+      <>
+        {segments.map((seg, i) => (seg.type === 'mission'
+          ? <MissionLinkChip key={i} mission={seg.ref} label={missionChipLabel(seg.text, seg.ref, false)} kitStyle={kitStyle} />
+          : kind === 'code'
+            ? <code key={i} className="px-1 py-0.5 rounded text-sky-300" style={{ background: 'rgba(56,189,248,0.1)' }}>{seg.text}</code>
+            : <span key={i}>{seg.text}</span>))}
+      </>
+    )
+  }, [missionCatalog, kitStyle])
+  return (
+    <MdTargetContext.Provider value={draw}>
+      <MdInlineContext.Provider value={drawInline}>
+        <div className={`break-words ${className}`}>{rendered}</div>
+      </MdInlineContext.Provider>
+    </MdTargetContext.Provider>
+  )
+}
+
+const Markdown = ThreadMarkdown
+
 /** The engine opens it in his default browser; without that (an older engine), a new tab as before. */
-function WebLink({ url, label }: { url: string; label: string }) {
+function WebLink({ url, label, kitStyle = 'forged' }: { url: string; label: string; kitStyle?: MenuStyleId }) {
   const open = (event: React.MouseEvent) => {
     // A phone or another machine opens the link itself: the engine would open it on the PC.
     if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname)) return
@@ -252,17 +340,18 @@ function WebLink({ url, label }: { url: string; label: string }) {
       else noticeForFiles(`The link did not open: ${why}`, 'warn')
     })
   }
-  return <a href={url} target="_blank" rel="noopener noreferrer" onClick={open} title={url} className="underline" style={{ color: '#38bdf8' }}>{label || url}</a>
+  return <a href={url} target="_blank" rel="noopener noreferrer" onClick={open} title={url} className="underline" style={{ color: kitStyle === 'parchment' ? '#172554' : '#38bdf8' }}>{label || url}</a>
 }
 
 /** A file a reply points at, drawn once as what it is. */
-function LinkedFile({ file, label, openImage, carded }: { file: EngineAttachment; label: string; openImage: (fileId: string, name: string) => void; carded: boolean }) {
+function LinkedFile({ file, label, openImage, carded, kitStyle = 'forged' }: { file: EngineAttachment; label: string; openImage: (fileId: string, name: string) => void; carded: boolean; kitStyle?: MenuStyleId }) {
   const kind = attachmentKind(file)
   const url = agentEngineFileUrl(file.id)
+  const linkColor = kitStyle === 'parchment' ? '#172554' : '#38bdf8'
   if (carded && (file.isImage || kind === 'audio' || kind === 'video')) {
     const show = () => (file.isImage ? openImage(file.id, file.name) : openVillageImages([{ url, name: file.name, kind: kind === 'video' ? 'video' : undefined }], 0))
     // The card above plays it; here only its name (sound has no full-screen viewer).
-    return kind === 'audio' ? <span className="text-slate-300">📄 {label || file.name}</span> : <button type="button" onClick={show} title={file.name} className="underline" style={{ color: '#38bdf8' }}>{label || file.name}</button>
+    return kind === 'audio' ? <span className="text-slate-300">📄 {label || file.name}</span> : <button type="button" onClick={show} title={file.name} className="underline" style={{ color: linkColor }}>{label || file.name}</button>
   }
   if (file.isImage) {
     return (
@@ -278,7 +367,7 @@ function LinkedFile({ file, label, openImage, carded }: { file: EngineAttachment
     if (kind === 'text') openMdReader({ fileId: file.id, name: file.name })
     else void openOrDownload(file).catch(error => noticeForFiles(`${file.name}: ${error instanceof Error ? error.message : String(error)}`, 'warn'))
   }
-  return <button type="button" onClick={open} title={file.name} className="underline" style={{ color: '#38bdf8' }}>{label || file.name}</button>
+  return <button type="button" onClick={open} title={file.name} className="underline" style={{ color: linkColor }}>{label || file.name}</button>
 }
 
 function Clip({ text, limit, className = '' }: { text: string; limit: number; className?: string }) {
@@ -892,6 +981,7 @@ function SubagentHeader({ agent, subagent }: { agent: EngineAgentState; subagent
 }
 
 export function AgentSessionView({ agentId, variant, header }: AgentSessionViewProps) {
+  useEnsureMissionCatalog()
   const agent = useOasisStore(s => s.agentEngine.agents[agentId])
   const focusedSubagent = useOasisStore(s => s.agentEngine.focusedSubagent)
   const compact = variant === '3d'

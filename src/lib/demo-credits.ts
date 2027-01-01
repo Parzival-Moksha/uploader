@@ -8,6 +8,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { CREDIT_LOG_KEY, parseCreditLog, recordObservation, type CreditLogEntry } from './credit-log'
 import { isHostedBuild } from './hosted-build'
+import { isPowerpointSite } from './powerpoint-host'
 
 export interface DemoCredits {
   open: boolean
@@ -70,7 +71,7 @@ export function parseDemoCredits(body: unknown): DemoCredits | null {
 
 /** Read the credits again (after a paid spell ends). Calls made while a read runs share it. */
 export function refreshDemoCredits(): Promise<void> {
-  if (!HOSTED || typeof window === 'undefined') return Promise.resolve()
+  if (!HOSTED || typeof window === 'undefined' || isPowerpointSite()) return Promise.resolve()
   // A read asked for while another runs may have been asked for AFTER a spell the running one started before: it queues one more read, run when
   // the running one is done (Merge Kid, 14 Dec: the joined read kept the old balance with no later read). Every joiner shares that one follow-up.
   if (inFlight) return (followUp ??= inFlight.then(() => { followUp = null; return refreshDemoCredits() }))
@@ -101,15 +102,19 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener) }
 }
 
-/** The credits, or null where this Oasis has none (local, or not read yet). */
+/** The credits, or null where this Oasis has none (local, powerpoint host, or not read yet). */
 export function useDemoCredits(): DemoCredits | null {
-  useEffect(() => { if (!state) void refreshDemoCredits() }, [])
-  return useSyncExternalStore(subscribe, () => state, () => null)
+  const pp = isPowerpointSite()
+  useEffect(() => { if (!pp && !state) void refreshDemoCredits() }, [pp])
+  const current = useSyncExternalStore(subscribe, () => state, () => null)
+  return pp ? null : current
 }
 
 /** Hosted Craft waits until it knows whether the credits gate applies. */
 export function useDemoCreditsStatus(): DemoCreditsStatus {
-  return useSyncExternalStore(subscribe, () => status, () => initialStatus)
+  const pp = isPowerpointSite()
+  const current = useSyncExternalStore(subscribe, () => status, () => initialStatus)
+  return pp ? 'not-demo' : current
 }
 
 /** "Your credits come back at 01:00" in the visitor's own clock (the doorman refills them every UTC midnight). */

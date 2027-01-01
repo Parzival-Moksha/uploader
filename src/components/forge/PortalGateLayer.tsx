@@ -7,10 +7,10 @@ import { personalDoorActions } from '../../lib/forge/touch-target'
 import { WORLD_Z_RANGE } from '../../lib/ui-kit/layers'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { endPlayerAvatarGateArrival, getPlayerAvatarPose, requestPlayerAvatarGateArrival, type PlayerAvatarPose } from '../../lib/player-avatar-runtime'
+import { endPlayerAvatarGateArrival, getPlayerAvatarPose, requestPlayerAvatarGateArrival, subscribePlayerAvatarTeleport, type PlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { LANDING_TPS_CAMERA_ELEVATION } from '../../lib/landing-camera'
 import { suspendFallReturn } from '../../lib/forge/fall-return'
-import { holdKeysFor, openTravelExit } from '../../lib/world-travel-exit'
+import { holdKeysFor, isWorldTravelActive, openTravelExit } from '../../lib/world-travel-exit'
 import { getVrPortalTravel } from '../../lib/vr/vr-world-travel'
 import { resetTravelReady, waitTravelReady } from '../../lib/travel-ready'
 /** The overlay's longest tunnel while the world still loads (PortalTransitionOverlay's LOAD_GATED_TUNNEL_MAX_S). */
@@ -34,6 +34,8 @@ import {
   PORTAL_ZERO_RETURN_GATE_ID,
   upsertPortalZeroReturnGate,
 } from '../../lib/portal-zero-return-gate'
+import { settledWorldId } from '../../lib/village/agent-selection'
+import { openWorldDestination } from '../../lib/world-open'
 import { createWorld, loadWorld, saveWorld, watchPortalWorldAvailability } from '../../lib/forge/world-persistence'
 import {
   PORTAL_TRANSITION_READY_EVENT,
@@ -308,15 +310,14 @@ export function settlePortalArrivalCamera(camera: THREE.Camera, pose: PlayerAvat
 
 /** Kept while the world is still on its way: its own spawn comes with it. */
 function endGateArrivalIn(worldId: string | undefined): void {
-  const state = useOasisStore.getState()
-  if (state._worldReady && (!worldId || state.activeWorldId === worldId)) endPlayerAvatarGateArrival()
+  const arrived = settledWorldId(useOasisStore.getState())
+  if (arrived && (!worldId || arrived === worldId)) endPlayerAvatarGateArrival()
 }
 
 async function waitForWorldReady(worldId: string, timeoutMs = 1800): Promise<void> {
   const start = performance.now()
   while (performance.now() - start < timeoutMs) {
-    const state = useOasisStore.getState()
-    if (state.activeWorldId === worldId && state._worldReady) return
+    if (settledWorldId(useOasisStore.getState()) === worldId) return
     await sleep(40)
   }
 }
@@ -539,11 +540,17 @@ export function PortalGateLayer() {
     setObjectTransform(id, { position, rotation, scale })
   }, [setObjectTransform])
 
-  useEffect(() => {
-    preloadPortalGateVisualAssets()
+  useLayoutEffect(() => {
     triggerStatesRef.current = {}
     xrTriggerStatesRef.current = {}
+    // A world can place the player more than once (Quest Zero's spawn, then
+    // the menu arrival). Never join the two poses into a step through a gate.
+    return subscribePlayerAvatarTeleport(() => {
+      for (const state of Object.values(triggerStatesRef.current)) state.lastPlayerPosition = null
+    })
   }, [activeWorldId])
+
+  useEffect(() => { preloadPortalGateVisualAssets() }, [activeWorldId])
 
   useEffect(() => {
     const onReveal = (event: Event) => {
@@ -725,20 +732,22 @@ export function PortalGateLayer() {
       const action = resolvePortalGateAction(gate)
       if (action.type === 'load_world') {
         if (action.worldId) {
-          const targetWorldName = worldRegistry.find(world => world.id === action.worldId)?.name
+          const id = action.worldId
+          const targetWorldName = worldRegistry.find(world => world.id === id)?.name
           const sourceWorldName = worldRegistry.find(world => world.id === activeWorldId)?.name || 'This world'
           const arrivalPosePromise = ensureReturnPortalForArrival({
             sourceGate: gate,
             sourceWorldId: activeWorldId,
             sourceWorldName,
-            targetWorldId: action.worldId,
+            targetWorldId: id,
             targetWorldName,
           })
           await runWorldTransition(gate, targetWorldName, () => {
-            switchWorld(action.worldId!)
-            return action.worldId!
+            // As for a direct /w/ link, a hosted destination outside the registry opens as a visit.
+            openWorldDestination(id)
+            return id
           }, {
-            targetWorldId: action.worldId,
+            targetWorldId: id,
             arrivalPosePromise,
           })
         }
@@ -836,9 +845,8 @@ export function PortalGateLayer() {
 
   useFrame(({ gl }) => {
     if (visibleGates.length === 0) return
-    if (gateGroupRef.current?.visible === false) {
-      // Shader preparation can hide the first gates. Once they are visible, sample a fresh
-      // position before allowing entry so a step across a hidden gate cannot fire on reveal.
+    if (gateGroupRef.current?.visible === false || isWorldTravelActive() || activePortalActionRef.current) {
+      // Neither a hidden gate nor an automated arrival roll is a walk into a portal.
       for (const states of [triggerStatesRef.current, xrTriggerStatesRef.current]) {
         for (const state of Object.values(states)) state.lastPlayerPosition = null
       }

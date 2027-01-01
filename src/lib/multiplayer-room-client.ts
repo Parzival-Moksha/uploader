@@ -134,6 +134,8 @@ interface RoomBoltSchema {
   spell: string
   design: string
   ox: number; oy: number; oz: number
+  hasHand?: boolean
+  hx?: number; hy?: number; hz?: number
   dx: number; dy: number; dz: number
   speed: number
   damage: number
@@ -225,6 +227,9 @@ function remoteBoltFromRoomBolt(bolt: RoomBoltPayload, localSessionId: string): 
     spell,
     design: bolt.design,
     origin: [bolt.ox, bolt.oy, bolt.oz],
+    ...(bolt.hasHand && Number.isFinite(bolt.hx) && Number.isFinite(bolt.hy) && Number.isFinite(bolt.hz)
+      ? { hand: [bolt.hx, bolt.hy, bolt.hz] as [number, number, number] }
+      : {}),
     direction: [bolt.dx, bolt.dy, bolt.dz],
     speed: bolt.speed,
     damage: bolt.damage,

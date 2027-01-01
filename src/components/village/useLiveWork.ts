@@ -7,6 +7,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { formatClock, hourKey, localDay, localMidnight, localOffsetMinutes } from '../../lib/village/work-vow'
+import { awakeIntervals, awakeMsBetween, mergeSleepSpans, type SleepSpan } from '../../lib/village/sleep-clock'
 import { formatLedgerInference, LEDGER_REFRESH, type SiliconNet } from '../../lib/village/ledger-stats'
 import { onLedgerPush } from '../../lib/village/ledger-push'
 import { villageAgentKey } from '../../lib/village/village-layout'
@@ -15,28 +16,31 @@ import { bookKey, type BookKind, type EndedSplit, type RunMark } from './Mindcra
 import { SUBAGENT_STALE_MS } from '../../store/slices/agentEngineSlice'
 import { getWorkVowState, refreshWorkVow, subscribeWorkVow } from './work-vow-client'
 
-/** Seconds of agent turns running now, since the later of their start and the day's start (04:20). */
-export function runningTurnSeconds(working: number[], now: number, dayStart: number): number {
-  return working.reduce((sum, since) => sum + Math.max(0, now - Math.max(since, dayStart)) / 1000, 0)
+/** Awake seconds of agent turns running now, since the later of their start and the day's start (04:20), excluding PC sleep. */
+export function runningTurnSeconds(working: number[], now: number, dayStart: number, sleeps: ReadonlyArray<SleepSpan> = []): number {
+  return working.reduce((sum, since) => sum + awakeMsBetween(Math.max(since, dayStart), now, sleeps) / 1000, 0)
 }
 
 /**
- * The same running time, by local clock hour ("2026-12-17T19"): each run gives each hour only the part that fell in it
- * (the owner, 17 Dec: a turn running since the morning had put sixteen hours into the hour running now), as the book's
+ * The same running time, by local clock hour ("2026-12-17T19"): each run gives each hour only the awake part that fell
+ * in it (excluding PC sleep / hibernation spans, so a turn open across sleep never paints sleeping hours), as the book's
  * addHourly will when the run ends. `floor`: no time before it (for the 24 h chart, liveHourFloor: clock hours, not 04:20).
  */
-export function runningSecondsByHour(working: number[], now: number, floor: number, offsetMinutes = localOffsetMinutes(now)): Record<string, number> {
+export function runningSecondsByHour(working: number[], now: number, floor: number, offsetMinutes = localOffsetMinutes(now), sleeps: ReadonlyArray<SleepSpan> = []): Record<string, number> {
   const out: Record<string, number> = {}
   for (const since of working) {
-    let end = now
     const start = Math.max(since, floor)
-    for (let guard = 0; end > start && guard < 48; guard += 1) {
-      const local = end + offsetMinutes * 60_000
-      const hourStart = Math.floor((local - 1) / 3600_000) * 3600_000 - offsetMinutes * 60_000
-      const from = Math.max(start, hourStart)
-      const key = hourKey(end - 1, offsetMinutes)
-      out[key] = (out[key] || 0) + (end - from) / 1000
-      end = from
+    if (!(now > start)) continue
+    for (const seg of awakeIntervals(start, now, sleeps)) {
+      let end = seg.to
+      for (let guard = 0; end > seg.from && guard < 48; guard += 1) {
+        const local = end + offsetMinutes * 60_000
+        const hourStart = Math.floor((local - 1) / 3600_000) * 3600_000 - offsetMinutes * 60_000
+        const from = Math.max(seg.from, hourStart)
+        const key = hourKey(end - 1, offsetMinutes)
+        out[key] = (out[key] || 0) + (end - from) / 1000
+        end = from
+      }
     }
   }
   return out
@@ -113,9 +117,9 @@ export function liveHourFloor(now: number): number {
  */
 export interface WorkingAgent { id: string; name: string; since: number; sessionId: string; workKey?: string; sinces: number[]; helpersOnly?: boolean }
 
-/** Seconds one working agent has run today so far, not yet in the book. */
-export function runningAgentSeconds(w: Pick<WorkingAgent, 'sinces'>, now: number, dayStart: number): number {
-  return runningTurnSeconds(w.sinces, now, dayStart)
+/** Awake seconds one working agent has run today so far, not yet in the book. */
+export function runningAgentSeconds(w: Pick<WorkingAgent, 'sinces'>, now: number, dayStart: number, sleeps: ReadonlyArray<SleepSpan> = []): number {
+  return runningTurnSeconds(w.sinces, now, dayStart, sleeps)
 }
 
 /** Helpers still running, by start (a lost end stops counting after SUBAGENT_STALE_MS). */
@@ -195,8 +199,9 @@ export function useSiliconNet(enabled: boolean) {
 }
 
 /** Gross book time and running spans stay available for Daily, Stats and the hour chart. */
-export function useLiveWork(): { mine: number; agents: number; agentsRunning: number; agentsByHour: Record<string, number>; agentsEnded: EndedSplit[]; date: string | null; working: WorkingAgent[] } {
+export function useLiveWork(): { mine: number; agents: number; agentsRunning: number; agentsByHour: Record<string, number>; agentsEnded: EndedSplit[]; date: string | null; working: WorkingAgent[]; sleeps: SleepSpan[] } {
   const state = useSyncExternalStore(subscribeWorkVow, getWorkVowState, getWorkVowState)
+  const engineSleeps = useOasisStore(s => s.agentEngine.connection.server?.sleeps)
   // When each working agent's running turn began (not its status: a queued message waits as "working" too); for an agent between turns
   // with helpers still running, when each of them began.
   const working = useOasisStore(s => s.agentEngine.order.map(id => s.agentEngine.agents[id]).flatMap(a => {
@@ -217,6 +222,8 @@ export function useLiveWork(): { mine: number; agents: number; agentsRunning: nu
     return () => window.clearTimeout(timer)
   }, [working])
   const snapshot = state.snapshot
+  // Use host-confirmed sleep spans (engine + page server) so a throttled browser tab never diverges from host time.
+  const sleeps = mergeSleepSpans([...(engineSleeps || []), ...(snapshot?.sleeps || [])])
   const list: WorkingAgent[] = working ? working.split('').map(item => {
     const [id, name, since, sessionId, sinces, helpersOnly, workKey] = item.split('\u0001')
     return { id, name, since: Number(since), sessionId, workKey, sinces: sinces.split(',').map(Number), ...(helpersOnly ? { helpersOnly: true } : {}) }
@@ -230,19 +237,19 @@ export function useLiveWork(): { mine: number; agents: number; agentsRunning: nu
   for (const w of list) {
     for (const since of w.sinces) {
       const key = `${w.id}|${since}`
-      runs[key] = markRun(runsRef.current[key], { name: w.name, kind: w.helpersOnly ? 'helpers' : 'own', byHour: runningSecondsByHour([since], now, liveHourFloor(now)) }, bookDate, booked)
+      runs[key] = markRun(runsRef.current[key], { name: w.name, kind: w.helpersOnly ? 'helpers' : 'own', byHour: runningSecondsByHour([since], now, liveHourFloor(now), undefined, sleeps) }, bookDate, booked)
     }
   }
   endedRef.current = nextEndedRuns(runsRef.current, runs, endedRef.current, now, [localDay(now), bookDate])
   runsRef.current = runs
   const agentsEnded: EndedSplit[] = endedRef.current.map(({ key: _key, ...run }) => run)
-  if (!snapshot) return { mine: 0, agents: 0, agentsRunning: 0, agentsByHour: {}, agentsEnded, date: null, working: list }
+  if (!snapshot) return { mine: 0, agents: 0, agentsRunning: 0, agentsByHour: {}, agentsEnded, date: null, working: list, sleeps }
   const mine = snapshot.today.seconds + state.pendingSeconds
   const dayStart = localMidnight(now)
-  // agentsRunning: today's part not booked yet (from 04:20); agentsByHour: the same runs by clock hour for the 24 h chart.
-  const agentsRunning = list.reduce((sum, w) => sum + runningAgentSeconds(w, now, dayStart), 0)
+  // agentsRunning: today's awake part not booked yet (from 04:20); agentsByHour: the same runs by clock hour for the 24 h chart.
+  const agentsRunning = list.reduce((sum, w) => sum + runningAgentSeconds(w, now, dayStart, sleeps), 0)
   const agents = (snapshot.agentHours?.today || 0) + agentsRunning
   const agentsByHour: Record<string, number> = {}
   for (const run of Object.values(runs)) for (const [hour, seconds] of Object.entries(run.byHour)) agentsByHour[hour] = (agentsByHour[hour] || 0) + seconds
-  return { mine, agents, agentsRunning, agentsByHour, agentsEnded, date: snapshot.date, working: list }
+  return { mine, agents, agentsRunning, agentsByHour, agentsEnded, date: snapshot.date, working: list, sleeps }
 }

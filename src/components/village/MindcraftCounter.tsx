@@ -7,7 +7,7 @@ import { useKitStyle } from '@/components/ui-kit'
 import { playMenuSound } from '@/lib/game-menu/menu-sounds'
 import { useGameMenu } from '@/lib/game-menu/menu-store'
 import type { CarbonMission } from '@/lib/village/carbon-missions'
-import { openMissionCount, totalOpenXp } from '@/lib/village/mission-xp'
+import { openMissionCount } from '@/lib/village/mission-xp'
 import { activeLane, formatClock } from '@/lib/village/work-vow'
 import { getWorkVowState, missionSpentSeconds, subscribeWorkVow } from './work-vow-client'
 import { openMindcraft } from './MindcraftView'
@@ -35,7 +35,12 @@ export function MindcraftCounter() {
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load() }, 30_000)
     const reload = () => { void load() }
     window.addEventListener(NOW_CHANGED, reload)
-    return () => { window.clearInterval(timer); window.removeEventListener(NOW_CHANGED, reload) }
+    window.addEventListener('oasis:profile-updated', reload)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener(NOW_CHANGED, reload)
+      window.removeEventListener('oasis:profile-updated', reload)
+    }
   }, [load])
 
   const work = useSyncExternalStore(subscribeWorkVow, getWorkVowState, getWorkVowState)
@@ -46,7 +51,8 @@ export function MindcraftCounter() {
   const spent = active ? missionSpentSeconds(work, active.file, lane ?? 'silicon') : 0
   const held = Boolean(active?.run?.pausedAt || work.paused)
   const ready = missions !== null
-  const copy = counterCopy(ready ? openMissionCount(missions) : 0, ready ? totalOpenXp(missions) : 0)
+  const earnedXp = work.snapshot?.ownerTotalXp ?? 0
+  const copy = counterCopy(ready ? openMissionCount(missions) : 0, earnedXp)
   const open = () => {
     playMenuSound(useGameMenu.getState().prefs.sound, 'click')
     // While a mission is counted the button goes straight to it (the owner, 10 Dec).
@@ -62,7 +68,7 @@ export function MindcraftCounter() {
       className="mc-counter"
       data-active={active ? '1' : '0'}
       onClick={open}
-      title={active ? `Counting on: ${active.title}. Click to open it.` : 'Open missions, and the XP they add up to. Click to open the list.'}
+      title={active ? `Counting on: ${active.title}. Click to open it.` : 'Open missions, and your Mindcraft XP. Click to open the list.'}
     >
       <span className="mc-counter-icon" aria-hidden="true">
         <svg className="mc-icon mc-icon-glass" viewBox="0 0 48 48">
@@ -80,9 +86,9 @@ export function MindcraftCounter() {
           <path d="M12 12c-3 1-4 4-4 7v12c0 3 1 5 4 6" fill="none" stroke="currentColor" strokeWidth="2.2" />
           <path d="M18 18h14M18 24h14M18 30h9" fill="none" stroke="currentColor" strokeWidth="1.6" />
         </svg>
-        <svg className="mc-icon mc-icon-rune" viewBox="0 0 48 48">
-          <circle cx="24" cy="24" r="16" fill="none" stroke="currentColor" strokeWidth="2.4" />
-          <path d="M24 10v11l9 13M24 21 15 34M17 16h14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="miter" />
+        <svg className="mc-icon mc-icon-terminal" viewBox="0 0 48 48">
+          <rect x="7" y="10" width="34" height="28" fill="none" stroke="currentColor" strokeWidth="2.4" />
+          <path d="M14 20l6 4-6 4M23 28h10" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="square" strokeLinejoin="miter" />
         </svg>
       </span>
       <span className="mc-counter-copy">

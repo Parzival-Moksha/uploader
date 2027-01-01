@@ -37,6 +37,7 @@ async function main() {
           id: seed.id,
           userId: seed.userId || 'local-user',
           name: seed.name,
+          thumbnailUrl: seed.thumbnailUrl || null,
           icon: seed.icon || '🌍',
           visibility: seed.visibility || 'private',
           pvpEnabled: seed.pvpEnabled === true,

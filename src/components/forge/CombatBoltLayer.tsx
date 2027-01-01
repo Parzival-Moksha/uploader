@@ -13,17 +13,19 @@
 //
 // Listens for oasis:cast-firebolt (LMB, mobile Fire: casts the armed spell),
 // oasis:cast-lightning-bolt and oasis:cast-ice-bolt (cast that spell).
-// Lightning A (plasma) is instant along the aim; lightning D (thunderbolt) strikes from the sky
-// at the aimed point.
+// Lightning samples the held ray every frame. Only its 8 Hz pulses spend and hit.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 'use client'
 
 import { DRAWN_AT_ONCE } from '@/lib/forge/scene-warmup-parts'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
+import { LIGHTNING } from '../../../packages/oasis-room-server/src/lightning'
+import { useLightning } from './bolts/lightning-bolt/beam'
+import { LightningView } from './bolts/lightning-bolt/LightningView'
 import { PLAYER_BASE_STATS } from '@/lib/player-progression'
 import { beginManaSpend, holdManaSpend, manaNow, manaViewFromVitals, queueManaSpend, settleManaSpend, type ManaView, type VitalsDetail } from '@/lib/mana-view'
 import { preloadSound, useAudioManager } from '@/lib/audio-manager'
@@ -56,8 +58,8 @@ import {
   recordQuestTargetHit,
 } from './bolts/shared'
 import type { CombatSpellId, SpellCastResponse } from './bolts/types'
-import { castRayFromDetail, collectActorTargets, resolveCombatAim, strikePointFor, worldImpactAlong, type CastRay, type CombatAim } from './bolts/aim'
-import { BOLT_MAX_RANGE_M, createBolt, segmentSphereEntry, stepBolt, type ActorTarget, type FlyingBolt, type Vec3 } from './bolts/flight'
+import { castRayFromDetail, collectActorTargets, resolveCombatAim, worldImpactAlong, type CastRay, type CombatAim } from './bolts/aim'
+import { BOLT_MAX_RANGE_M, createBolt, stepBolt, type ActorTarget, type FlyingBolt, type Vec3 } from './bolts/flight'
 import { ImpactFx, type ImpactFxKind } from './impact-fx/ImpactFx'
 import { noteRemoteCast } from '@/lib/remote-cast'
 import { playBoltSound, preloadBoltSounds } from './bolts/bolt-audio'
@@ -77,21 +79,12 @@ import {
   type PhoenixEmber, type PhoenixExplosion,
 } from './bolts/firebolt/phoenix-feather'
 import { BoltSmoke, emitBoltSmoke, endBoltSmoke } from './bolts/firebolt/bolt-smoke'
+import { vrSmokeSegment } from './bolts/firebolt/vr-firebolt-look'
+import { Prism, landPrism, type PrismState } from './bolts/prism'
+import { drawsFire, Firelight, landFire, type FireState } from './bolts/firebolt/firelight'
+import { useOasisVR } from '@/lib/vr-state'
 import { FLOP_PARTICLE_SHARE } from '@/lib/flop-saver'
 import { useFlopCaps } from '@/lib/use-flop-caps'
-// Lightning designs
-import {
-  PlasmaFilamentImpactMesh, PlasmaFilamentMesh, buildPlasmaBolt,
-  type PlasmaFilamentBolt, type PlasmaFilamentImpact,
-} from './bolts/lightning-bolt/plasma-filament'
-import {
-  TeslaCoilImpactMesh, TeslaCoilMesh, TeslaCoilTrailMesh,
-  type TeslaCoilImpact, type TeslaCoilTrailPuff,
-} from './bolts/lightning-bolt/tesla-coil'
-import {
-  THUNDERBOLT_TELEGRAPH_S, THUNDERBOLT_TTL_S, ThunderboltImpactMesh, ThunderboltMesh, buildThunderbolt, thunderboltPhase,
-  type ThunderboltImpact, type ThunderboltStrike,
-} from './bolts/lightning-bolt/thunderbolt'
 // Ice designs
 import {
   CRYSTAL_TRAIL_SPACING_M, CrystalSpearImpactMesh, CrystalSpearMesh, CrystalSpearTrailFlakeMesh,
@@ -109,15 +102,12 @@ import { cursorAimNdc, freeMouseCasting, ndcFromEvent, setCursorAim } from '@/li
 import { isFreeMouseHeld } from '@/lib/free-mouse-turn'
 
 // ─═̷─═̷─🔮 SPELLS AND DESIGNS ─═̷─═̷─🔮
-type FlightKind = 'comet' | 'solar' | 'phoenix' | 'tesla' | 'crystal' | 'frozen' | 'boreal'
+type FlightKind = 'comet' | 'solar' | 'phoenix' | 'crystal' | 'frozen' | 'boreal'
 
-/** Which flying look a spell + design letter is; null for the non-flying lightning designs (A plasma, D thunderbolt).
- *  Lightning C (Storm Lance) is deleted (the owner, 5 Dec): a saved or remote 'C' plays as A. */
 function flightKindFor(spell: CombatSpellId, design: string): FlightKind | null {
   const d = (design || 'A').toUpperCase()
   if (spell === 'firebolt') return d === 'B' ? 'solar' : d === 'C' ? 'phoenix' : 'comet'
   if (spell === 'ice-bolt') return d === 'B' ? 'frozen' : d === 'C' ? 'boreal' : 'crystal'
-  if (d === 'B') return 'tesla'
   return null
 }
 
@@ -130,14 +120,14 @@ function resolveActiveSpell(): CombatSpellId | null {
 }
 
 /** Each spell's designs (the Bolt lab's letters). */
-const DESIGNS: Record<CombatSpellId, string[]> = { 'firebolt': ['A', 'B', 'C'], 'lightning-bolt': ['A', 'B', 'D'], 'ice-bolt': ['A', 'B', 'C'] }
-function designFor(spell: CombatSpellId, settings: OasisSettings): string {
+const DESIGNS = { firebolt: ['A', 'B', 'C'], 'ice-bolt': ['A', 'B', 'C'] }
+function designFor(spell: keyof typeof DESIGNS, settings: OasisSettings): string {
   // Random each cast unless the Bolt lab says otherwise (the owner, 5 Dec: 'each bolt could be a random bolt').
   if (settings.boltDesignRandom !== false) {
     const list = DESIGNS[spell]
     return list[Math.floor(Math.random() * list.length)]
   }
-  return spell === 'firebolt' ? settings.fireboltDesign : spell === 'lightning-bolt' ? settings.lightningBoltDesign : settings.iceBoltDesign
+  return spell === 'firebolt' ? settings.fireboltDesign : settings.iceBoltDesign
 }
 
 /**
@@ -145,14 +135,13 @@ function designFor(spell: CombatSpellId, settings: OasisSettings): string {
  * over each time; 'I don't think it should be possible to launch infinite fire bolts... it's a more exciting battle if
  * it's limited'). One throw per bolt, played at the speed that fits this time; a click during it is kept for when it ends.
  */
-const CAST_INTERVAL_MS: Record<CombatSpellId, number> = { 'firebolt': 550, 'lightning-bolt': 450, 'ice-bolt': 500 }
+const CAST_INTERVAL_MS = { firebolt: 550, 'ice-bolt': 500 }
 const RELEASE_FRACTION = 0.35
 
 type TrailFx =
   | ({ kind: 'comet' } & CometTailSmokePuff)
   | ({ kind: 'solar' } & SolarFlareTrailPuff)
   | ({ kind: 'phoenix' } & PhoenixEmber)
-  | ({ kind: 'tesla' } & TeslaCoilTrailPuff)
   | ({ kind: 'crystal' } & CrystalSpearTrailFlake)
   | ({ kind: 'frozen' } & FrozenFlameSnowflake)
   | ({ kind: 'boreal' } & BorealSpiralGlyph)
@@ -161,12 +150,9 @@ type ImpactFx =
   | ({ kind: 'comet' } & CometTailExplosion)
   | ({ kind: 'solar' } & SolarFlareExplosion)
   | ({ kind: 'phoenix' } & PhoenixExplosion)
-  | ({ kind: 'tesla' } & TeslaCoilImpact)
   | ({ kind: 'crystal' } & CrystalSpearImpact)
   | ({ kind: 'frozen' } & FrozenFlameImpact)
   | ({ kind: 'boreal' } & BorealSpiralImpact)
-  | ({ kind: 'plasma' } & PlasmaFilamentImpact)
-  | ({ kind: 'thunder' } & ThunderboltImpact)
 
 const seed = () => Math.floor(Math.random() * 10000)
 const unit = (v: Vec3): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l] }
@@ -187,11 +173,6 @@ const FLIGHT: Record<FlightKind, { spacing: number; trailCap: number; trail: (p:
     spacing: PHOENIX_TRAIL_SPACING_M, trailCap: 150,
     trail: p => ({ kind: 'phoenix', id: randomId(), position: p, velocity: [(Math.random() - 0.5) * 0.6, 0.4 + Math.random() * 0.4, (Math.random() - 0.5) * 0.6], age: 0, ttl: 0.55, hue: Math.random() }),
     impact: (p, b) => ({ kind: 'phoenix', id: randomId(), position: p, age: 0, ttl: 0.95, seed: seed(), upVec: unit(b.velocity) }),
-  },
-  tesla: {
-    spacing: 0.3, trailCap: 100,
-    trail: p => ({ kind: 'tesla', id: randomId(), position: p, age: 0, ttl: 0.55, seed: seed() }),
-    impact: p => ({ kind: 'tesla', id: randomId(), position: p, age: 0, ttl: 0.85, seed: seed(), normalUp: [0, 1, 0] }),
   },
   crystal: {
     spacing: CRYSTAL_TRAIL_SPACING_M, trailCap: 120,
@@ -264,11 +245,13 @@ interface FxState {
   trails: TrailFx[]
   impacts: ImpactFx[]
   markers: CometTailHitMarker[]
-  plasma: PlasmaFilamentBolt[]
-  strikes: ThunderboltStrike[]
 }
-const emptyFx = (): FxState => ({ hits: [], bolts: [], trails: [], impacts: [], markers: [], plasma: [], strikes: [] })
+const emptyFx = (): FxState => ({ hits: [], bolts: [], trails: [], impacts: [], markers: [] })
 const v3 = (v: THREE.Vector3): Vec3 => [v.x, v.y, v.z]
+
+const subscribeVrActive = (listener: () => void) =>
+  typeof useOasisVR.subscribe === 'function' ? useOasisVR.subscribe(listener) : () => {}
+const getVrActive = () => Boolean(useOasisVR.getState?.()?.active)
 
 // ─═̷─═̷─🎯 THE LAYER ─═̷─═̷─🎯
 export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
@@ -277,6 +260,8 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
   const { camera, gl, scene } = useThree()
   // Everything alive lives in one ref, advanced in one frame loop; one render per frame while anything is alive.
   const fxRef = useRef<FxState>(emptyFx())
+  const frost = useRef<PrismState>({ charge: null, contacts: [] })
+  const fire = useRef<FireState>({ charge: null, bursts: [] })
   const [, setFrame] = useState(0)
   const bump = useCallback(() => setFrame(n => (n + 1) & 0xffff), [])
   const settingsRef = useRef(settings)
@@ -288,6 +273,9 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
   trailThinRef.current = particlesOn ? 1 : 1 / FLOP_PARTICLE_SHARE
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
+  const vrActive = useSyncExternalStore(subscribeVrActive, getVrActive, () => false)
+  const vrActiveRef = useRef(vrActive)
+  vrActiveRef.current = vrActive
 
   const lastCastAtRef = useRef(0)
   const suppressCastFollowupUntilRef = useRef(0)
@@ -297,7 +285,6 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
   const manaRef = useRef<ManaView | null>(null)
   // Casts sent whose reply has not come back: a reply's mana is from before them, so they are taken off it.
   const spellStatsRef = useRef<{ speed: number; damage: number; cost: number }>({ speed: PLAYER_BASE_STATS.fireboltSpeedMetersPerSecond, damage: 14, cost: PLAYER_BASE_STATS.fireboltManaCost })
-  const flashRef = useRef<{ el: HTMLDivElement | null; alpha: number }>({ el: null, alpha: 0 })
 
   // ─═̷─ Hits ─═̷─
   const addMarker = useCallback((position: Vec3, label: string, ttl: number) => {
@@ -314,7 +301,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
     }
     if (targetId.startsWith(VILLAGE_TARGET_PREFIX)) {
       // A village agent: cosmetic HP only, nothing reaches its Claude Code process.
-      const hit = damageVillageAgent(targetId.slice(VILLAGE_TARGET_PREFIX.length), undefined, undefined, position)
+      const hit = damageVillageAgent(targetId.slice(VILLAGE_TARGET_PREFIX.length), spell === 'lightning-bolt' ? LIGHTNING.damage : undefined, undefined, position)
       if (ice) noteIceHit(targetId.slice(VILLAGE_TARGET_PREFIX.length), Date.now(), hit.landed)
       return
     }
@@ -356,55 +343,11 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
         id, spell, design: designLetter,
         origin: v3(aim.origin), direction: v3(aim.direction), speed, damage,
         impactDistance: aim.impactDistance, impactObjectId: aim.impactObjectId, local,
+        ...(aim.hand ? { hand: v3(aim.hand) } : {}),
       })]
-    } else if (designLetter === 'D') {
-      // Thunderbolt: a telegraph ring where it will land, then the strike from the sky.
-      const ground = strikePointFor(aim)
-      useOasisStore.getState().spawnMarchOrderVfx([ground.x, ground.y, ground.z])
-      const strikeSeed = Date.now() & 0xffffffff
-      const aimedActor = aim.aimedActor
-      window.setTimeout(() => {
-        const strike: ThunderboltStrike = {
-          id, groundPoint: [ground.x, ground.y, ground.z], age: 0,
-          ttl: THUNDERBOLT_TTL_S - THUNDERBOLT_TELEGRAPH_S, damage, seed: strikeSeed,
-          segments: buildThunderbolt(ground, strikeSeed),
-          target: aimedActor ? { id: aimedActor.id, position: [aimedActor.center[0], ground.y, aimedActor.center[2]], radius: aimedActor.radius } : (aim.impactObjectId ? { id: aim.impactObjectId, position: [ground.x, ground.y, ground.z], radius: 0 } : null),
-        }
-        ;(strike as ThunderboltStrike & { local?: boolean }).local = local
-        fxRef.current.strikes = [...fxRef.current.strikes.slice(-3), strike]
-        bump()
-      }, THUNDERBOLT_TELEGRAPH_S * 1000)
-    } else {
-      // Plasma filament: instant, along the aim, up to what it meets (40 m at most). Chains through up to three actors.
-      const length = Math.min(40, aim.impactDistance ?? 40)
-      const strikeSeed = Date.now() & 0xffffffff
-      const actors = collectActorTargets(local)
-      const o = v3(aim.origin)
-      const d = v3(aim.direction)
-      const actorHits = actors
-        .map(actor => ({ actor, t: segmentSphereEntry(o, d, length, actor.center, actor.radius) }))
-        .filter((h): h is { actor: ActorTarget; t: number } => h.t !== null && h.t > 0.3)
-        .sort((a, b) => a.t - b.t)
-        .slice(0, 3)
-      const end = aim.origin.clone().addScaledVector(aim.direction, actorHits[0]?.t ?? length)
-      fx.plasma = [...fx.plasma.slice(-6), {
-        id, origin: o, length: actorHits[0]?.t ?? length, direction: d, age: 0, ttl: 0.9, damage, seed: strikeSeed,
-        curves: buildPlasmaBolt(aim.origin, aim.direction, actorHits[0]?.t ?? length, strikeSeed),
-      }]
-      const hitsSomething = actorHits.length > 0 || aim.impactDistance !== null
-      window.setTimeout(() => {
-        if (hitsSomething) {
-          const pos: Vec3 = [end.x, end.y, end.z]
-          fxRef.current.hits = [...fxRef.current.hits.slice(-HIT_FX_CAP), { id: randomId(), kind: 'energy', position: pos }]
-          playImpactSound(pos, 'lightning-bolt')
-          if (actorHits.length > 0) for (const h of actorHits) reportHit(id, h.actor.id, h.actor.center, local)
-          else if (aim.impactObjectId) reportHit(id, aim.impactObjectId, pos, local)
-          bump()
-        }
-      }, 120)
     }
     bump()
-  }, [bump, reportHit])
+  }, [bump])
 
   // ─═̷─ Mana bookkeeping (the HUD and server tell us; we spend locally) ─═̷─
   useEffect(() => {
@@ -424,12 +367,64 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
   const queuedCastRef = useRef<number | null>(null)
   const castingTimerRef = useRef<number | null>(null)
   const releaseTimerRef = useRef<number | null>(null)
+  const recordSpend = (have: number | null, cost: number, spell: CombatSpellId) => {
+    // Spend locally at the release, from what is left THEN (not at the click: a Sky Leap in the throw's wind-up may have spent since); the server records it (and corrects us) behind.
+    if (have !== null && manaRef.current) {
+      const view = manaRef.current
+      window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: { mana: have - cost, maxMana: view.maxMana, manaPerSecond: view.perSecond } }))
+    }
+    // One ledger for every spell that spends (the Sky Leap too): an older answer arriving late is dropped, not taken.
+    const seq = beginManaSpend()
+    const worldId = useOasisStore.getState().activeWorldId
+    // One spend at the server at a time (lib/mana-view.ts): the answers then come back in the order it committed them.
+    queueManaSpend(signal => fetch('/api/profile/spells/firebolt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ worldId, spell }),
+      signal,
+    })
+      .then(async response => {
+        const data = await response.json().catch(() => ({})) as SpellCastResponse
+        if (signal.aborted) return // given up on while it was out: its late reply is not taken (lib/mana-view.ts)
+        if (typeof data.spell?.speedMetersPerSecond === 'number') spellStatsRef.current.speed = data.spell.speedMetersPerSecond
+        if (typeof data.spell?.damage === 'number') spellStatsRef.current.damage = data.spell.damage
+        const progression = settleManaSpend(seq, data.progression)
+        if (!response.ok || !data.ok) {
+          if (progression) {
+            window.dispatchEvent(new CustomEvent('oasis:firebolt-failed', { detail: { ...data, progression } }))
+            // The server's count is the truth: every view (the leap's too) takes it, so a denied cast is not followed by a free one.
+            window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: progression }))
+          }
+          return
+        }
+        if (progression) window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: progression }))
+      })
+      .catch(() => { holdManaSpend(seq) }), () => holdManaSpend(seq)) // no answer: the point stays reserved (it may still commit)
+  }
+
+  const beam = useLightning(enabled, () => {
+    const have = manaNow(manaRef.current)
+    if (have !== null && have < LIGHTNING.mana) {
+      window.dispatchEvent(new CustomEvent('oasis:firebolt-failed', { detail: { error: 'Not enough mana' } }))
+      return false
+    }
+    recordSpend(have, LIGHTNING.mana, 'lightning-bolt')
+    return true
+  }, (id, point) => reportHit('', id, point, true, 'lightning-bolt'))
+  const beamRef = useRef(beam)
+  beamRef.current = beam
+
   const castBoltRef = useRef<(forcedSpell?: CombatSpellId, ray?: CastRay | null, ndc?: ReturnType<typeof cursorAimNdc>) => void>(() => {})
   // ray: a VR controller's (oasis:cast-* detail { origin, direction }); else the camera's crosshair or the cursor.
   const castBolt = useCallback((forcedSpell?: CombatSpellId, ray: CastRay | null = null, ndc = cursorAimNdc()) => {
     if (!enabledRef.current || !canCastBolt()) return
     const spell = forcedSpell ?? resolveActiveSpell()
     if (!spell) return
+    if (spell === 'lightning-bolt') {
+      beamRef.current.start('tap', ndc, ray)
+      setCursorAim(null)
+      return
+    }
     const now = performance.now()
     const interval = CAST_INTERVAL_MS[spell] ?? 500
     // Still in the last cast's time: this click waits for its end (one kept, not a queue).
@@ -469,41 +464,17 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
     // The bolt leaves the hand a third into the throw, with its sound and, in a shared world, its message.
     // (Not after a world switch or a K.O. in the throw's first third, nor after the layer is gone: Merge Goat, 69c5eac1.)
     const castWorld = useOasisStore.getState().activeWorldId
-    const spendMana = (have: number | null) => {
-      // Spend locally at the release, from what is left THEN (not at the click: a Sky Leap in the throw's wind-up may have spent since); the server records it (and corrects us) behind.
-      if (have !== null && manaRef.current) {
-        const view = manaRef.current
-        window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: { mana: have - cost, maxMana: view.maxMana, manaPerSecond: view.perSecond } }))
-      }
-      // One ledger for every spell that spends (the Sky Leap too): an older answer arriving late is dropped, not taken.
-      const seq = beginManaSpend()
-      const worldId = useOasisStore.getState().activeWorldId
-      // One spend at the server at a time (lib/mana-view.ts): the answers then come back in the order it committed them.
-      queueManaSpend(signal => fetch('/api/profile/spells/firebolt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ worldId, spell }),
-        signal,
-      })
-        .then(async response => {
-          const data = await response.json().catch(() => ({})) as SpellCastResponse
-          if (signal.aborted) return // given up on while it was out: its late reply is not taken (lib/mana-view.ts)
-          if (typeof data.spell?.speedMetersPerSecond === 'number') spellStatsRef.current.speed = data.spell.speedMetersPerSecond
-          if (typeof data.spell?.damage === 'number') spellStatsRef.current.damage = data.spell.damage
-          const progression = settleManaSpend(seq, data.progression)
-          if (!response.ok || !data.ok) {
-            if (progression) {
-              window.dispatchEvent(new CustomEvent('oasis:firebolt-failed', { detail: { ...data, progression } }))
-              // The server's count is the truth: every view (the leap's too) takes it, so a denied cast is not followed by a free one.
-              window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: progression }))
-            }
-            return
-          }
-          if (progression) window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: progression }))
-        })
-        .catch(() => { holdManaSpend(seq) }), () => holdManaSpend(seq)) // no answer: the point stays reserved (it may still commit)
-    }
+    const windup = Math.round(interval * RELEASE_FRACTION)
+    frost.current.charge = spell === 'ice-bolt' && !vrActiveRef.current
+      ? { origin: aim.origin, hand: aim.fromHand, start: now, duration: windup }
+      : null
+    fire.current.charge = spell === 'firebolt' && !vrActiveRef.current
+      ? { origin: aim.origin, hand: aim.fromHand, start: now, duration: windup }
+      : null
+    const spendMana = (have: number | null) => recordSpend(have, cost, spell)
     const release = () => {
+      frost.current.charge = null
+      fire.current.charge = null
       releaseTimerRef.current = null
       if (useOasisStore.getState().activeWorldId !== castWorld || !canCastBolt()) return
       // The mana is looked at again as the bolt leaves: a Sky Leap in the wind-up may have spent it since the click.
@@ -531,6 +502,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
           ox: aim.origin.x, oy: aim.origin.y, oz: aim.origin.z,
           dx: aim.direction.x, dy: aim.direction.y, dz: aim.direction.z,
           speed, damage, seed: Math.floor(Math.random() * 0xffffffff), clientPredictionId: id,
+          ...(aim.hand ? { hx: aim.hand.x, hy: aim.hand.y, hz: aim.hand.z } : {}),
         })
       }
       // (direction: where it flew, for page probes of the aim; website/docs/developer/free-mouse-camera.md.)
@@ -539,7 +511,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
       spendMana(have)
     }
     if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current)
-    releaseTimerRef.current = window.setTimeout(release, Math.round(interval * RELEASE_FRACTION))
+    releaseTimerRef.current = window.setTimeout(release, windup)
   }, [camera, scene, spawn])
   castBoltRef.current = castBolt
   useEffect(() => () => {
@@ -574,6 +546,10 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
 
   // PvP: a peer's bolt flies the same path here (no mana, no XP: the caster paid).
   useEffect(() => onRemoteBolt((bolt: PvpRemoteBolt) => {
+    if (bolt.spell === 'lightning-bolt') {
+      beamRef.current.peer(bolt)
+      return
+    }
     // The caster's avatar turns to the bolt and plays its gesture on this screen (remote-cast.ts).
     noteRemoteCast(bolt.casterSessionId, bolt.spell, bolt.direction)
     const origin = new THREE.Vector3(...bolt.origin)
@@ -583,6 +559,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
       origin, direction,
       aimPoint: origin.clone().addScaledVector(direction, hit?.distance ?? BOLT_MAX_RANGE_M),
       impactDistance: hit?.distance ?? null, impactObjectId: hit?.objectId ?? null, aimedActor: null, fromHand: true,
+      hand: bolt.hand ? new THREE.Vector3(...bolt.hand) : null,
     }
     const cast = castSound(bolt.spell, settingsRef.current)
     playBoltSound(cast?.url ?? null, [origin.x, origin.y, origin.z], 0.8 * (cast?.volume ?? 1))
@@ -627,7 +604,10 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
       suppressCastFollowupUntilRef.current = Date.now() + 700
       event.preventDefault()
       event.stopImmediatePropagation()
-      castBolt(undefined)
+      if (resolveActiveSpell() === 'lightning-bolt') {
+        beamRef.current.start('mouse', cursorAimNdc())
+        setCursorAim(null)
+      } else castBolt(undefined)
     }
     // Holding the right button (turning the view), a left click is no pointerdown: browsers send a pointer's second button
     // as a move. Its mousedown comes all the same: then it casts at the crosshair (the owner, 5 Dec: 'holding the right
@@ -639,7 +619,10 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
       suppressCastFollowupUntilRef.current = Date.now() + 700
       event.preventDefault()
       event.stopImmediatePropagation()
-      castBolt(undefined)
+      if (resolveActiveSpell() === 'lightning-bolt') {
+        beamRef.current.start('mouse', cursorAimNdc())
+        setCursorAim(null)
+      } else castBolt(undefined)
     }
     window.addEventListener('mousedown', onMouseDown, { capture: true })
     window.addEventListener('pointerdown', onPointerDown, { capture: true })
@@ -678,7 +661,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
   useEffect(() => {
     if (!worldReady || !walkable || !warmOnLoad) return
     mountWarmGroup('firebolt')
-    if (selectedBolt) mountWarmGroup(selectedBolt)
+    if (selectedBolt && selectedBolt !== 'lightning-bolt') mountWarmGroup(selectedBolt)
   }, [worldReady, walkable, warmOnLoad, selectedBolt, mountWarmGroup])
 
   useEffect(() => {
@@ -712,22 +695,11 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
     }
   }, [worldReady, walkable, warmOnLoad, enabled, mountWarmGroup])
 
-  // ─═̷─ Thunder flash: one DOM div, its opacity set from the frame loop (no React state) ─═̷─
-  useEffect(() => {
-    const el = document.createElement('div')
-    el.setAttribute('data-thunderbolt-flash', '')
-    el.style.cssText = 'position:fixed;inset:0;background:rgba(255,255,240,1);opacity:0;pointer-events:none;z-index:var(--z-hud);mix-blend-mode:screen;'
-    document.body.appendChild(el)
-    flashRef.current.el = el
-    return () => { el.remove(); flashRef.current.el = null }
-  }, [])
-
   // ─═̷─═̷─🔁 ONE FRAME LOOP ─═̷─═̷─🔁
   useFrame((_, rawDelta) => {
     const fx = fxRef.current
-    const flash = flashRef.current
-    const alive = fx.bolts.length + fx.trails.length + fx.impacts.length + fx.hits.length + fx.markers.length + fx.plasma.length + fx.strikes.length
-    if (alive === 0 && flash.alpha <= 0) return
+    const alive = fx.bolts.length + fx.trails.length + fx.impacts.length + fx.hits.length + fx.markers.length
+    if (alive === 0) return
     // A long frame (tab hidden, a hitch) must not teleport bolts through what they should hit.
     const delta = Math.min(rawDelta, 0.1)
 
@@ -743,18 +715,32 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
         const actors = bolt.local ? actorsLocal : (actorsRemote ??= collectActorTargets(false))
         const step = stepBolt(bolt, delta, actors, look.spacing * trailThinRef.current)
         // Every firebolt leaves the smoke trail (bolt-smoke.tsx; the owner, 5 Dec); the comet's own old puffs are gone.
+        // In VR, keep the first 0.5 m smoke-free and emit thin dark smoke strictly behind the flame core.
         if (bolt.spell === 'firebolt') {
-          emitBoltSmoke(bolt.id, bolt.position, step.bolt?.position ?? step.impact?.position ?? bolt.position)
+          const to = step.bolt?.position ?? step.impact?.position ?? bolt.position
+          if (vrActiveRef.current) {
+            const seg = vrSmokeSegment(bolt.distance, bolt.position, to)
+            if (seg) emitBoltSmoke(bolt.id, seg.from, seg.to)
+          } else {
+            // Keep the line of sight clear from both ends of a duel.
+            emitBoltSmoke(bolt.id, bolt.position, to, .26)
+          }
           if (!step.bolt) endBoltSmoke(bolt.id)
         }
-        if (kind !== 'comet') for (const p of step.trail) newTrails.push(look.trail(p, bolt))
+        const flame = drawsFire(bolt, vrActiveRef.current)
+        const prism = bolt.spell === 'ice-bolt' && !vrActiveRef.current
+        if (!prism && !flame && kind !== 'comet') for (const p of step.trail) newTrails.push(look.trail(p, bolt))
         if (step.bolt) nextBolts.push(step.bolt)
         if (step.impact) {
           // Burst a hand's breadth in front of the surface, not inside it.
           const back = unit(bolt.velocity)
           const p: Vec3 = step.impact.actor ? step.impact.position : [step.impact.position[0] - back[0] * 0.12, step.impact.position[1] - back[1] * 0.12, step.impact.position[2] - back[2] * 0.12]
           const hitKind = HIT_FX_FOR[bolt.spell]
-          if (hitKind) {
+          if (flame) {
+            landFire(fire.current, step.impact.position, step.impact.actor)
+          } else if (prism) {
+            landPrism(frost.current, step.impact.position)
+          } else if (hitKind) {
             // A surface hit (often the ground): lift the burst so it is not half buried.
             const at: Vec3 = step.impact.actor ? p : [p[0], p[1] + 0.3, p[2]]
             fx.hits = [...fx.hits.slice(-HIT_FX_CAP), { id: randomId(), kind: hitKind, position: at }]
@@ -771,7 +757,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
       if (newTrails.length > 0) fx.trails = [...fx.trails, ...newTrails].slice(-TRAIL_TOTAL_CAP)
     }
 
-    // Age trails, impacts, markers, plasma
+    // Age trails, impacts, markers
     if (fx.trails.length > 0) {
       fx.trails = fx.trails.filter(t => t.age + delta < t.ttl).map(t => {
         if (t.kind !== 'phoenix') return { ...t, age: t.age + delta }
@@ -785,49 +771,24 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
     }
     if (fx.impacts.length > 0) fx.impacts = fx.impacts.filter(i => i.age + delta < i.ttl).map(i => ({ ...i, age: i.age + delta }))
     if (fx.markers.length > 0) fx.markers = fx.markers.filter(m => m.age + delta < m.ttl).map(m => ({ ...m, age: m.age + delta }))
-    if (fx.plasma.length > 0) fx.plasma = fx.plasma.filter(b => b.age + delta < b.ttl).map(b => ({ ...b, age: b.age + delta }))
-
-    // Thunderbolt strikes: the impact lands the frame the bolt reaches the ground.
-    if (fx.strikes.length > 0) {
-      const next: ThunderboltStrike[] = []
-      for (const s of fx.strikes) {
-        const age = s.age + delta
-        if (!thunderboltPhase(s.age).justStruck && thunderboltPhase(age).justStruck) {
-          flash.alpha = 0.7
-          fx.hits = [...fx.hits.slice(-HIT_FX_CAP), { id: randomId(), kind: 'energy', position: [s.groundPoint[0], s.groundPoint[1] + 0.4, s.groundPoint[2]] }]
-          playImpactSound(s.groundPoint, 'lightning-bolt')
-          const local = (s as ThunderboltStrike & { local?: boolean }).local !== false
-          if (s.target) {
-            const [tx, ty, tz] = s.target.position
-            reportHit(s.id, s.target.id, s.target.id.startsWith(VILLAGE_TARGET_PREFIX) ? [tx, ty + 1.05, tz] : s.groundPoint, local)
-          }
-        }
-        if (age < s.ttl) next.push({ ...s, age })
-      }
-      fx.strikes = next
-    }
-    if (flash.alpha > 0) {
-      flash.alpha = Math.max(0, flash.alpha - delta * 2.4)
-      if (flash.el) flash.el.style.opacity = String(flash.alpha)
-    }
-
     bump()
   })
 
   const fx = fxRef.current
   return (
     <group name="combat-bolt-layer" userData={DRAWN_AT_ONCE}>
+      <LightningView beams={beam.beams} full={particlesOn} />
       {warmGroups.map(group => <BoltWarmup key={group} group={group} onDone={handleWarmGroupDone} />)}
-      <BoltSmoke enabled={settings.boltSmoke !== false} />
-      {fx.trails.map(t => <TrailView key={t.id} fx={t} />)}
-      {fx.bolts.map(b => <BoltView key={b.id} bolt={b} />)}
+      <BoltSmoke enabled={settings.boltSmoke !== false} vr={vrActive} />
+      <Prism state={frost.current} fx={fx} vr={vrActive} full={particlesOn} />
+      <Firelight fire={fire.current} fx={fx} vr={vrActive} full={particlesOn} />
+      {fx.trails.map(t => <TrailView key={t.id} fx={t} vr={vrActive} />)}
+      {fx.bolts.map(b => drawsFire(b, vrActive) || (b.spell === 'ice-bolt' && !vrActive) ? null : <BoltView key={b.id} bolt={b} vr={vrActive} />)}
       {fx.impacts.map(i => <ImpactView key={i.id} fx={i} />)}
       {fx.markers.map(m => <CometTailHitMarkerMesh key={m.id} marker={m} />)}
       {fx.hits.map(h => (
         <ImpactFx key={h.id} kind={h.kind} position={h.position} scale={HIT_SCALE} onDone={() => { fxRef.current.hits = fxRef.current.hits.filter(x => x.id !== h.id); bump() }} />
       ))}
-      {fx.plasma.map(b => <PlasmaFilamentMesh key={b.id} bolt={b} />)}
-      {fx.strikes.map(s => <ThunderboltMesh key={s.id} strike={s} />)}
     </group>
   )
 }
@@ -842,7 +803,6 @@ const PLACEMENT_WARM_KINDS: readonly ImpactFxKind[] = [
 type PlacementWarmupGroup = `placement:${ImpactFxKind}`
 type WarmupGroup = CombatSpellId | PlacementWarmupGroup
 const IDLE_WARMUP_QUEUE: readonly WarmupGroup[] = [
-  'lightning-bolt',
   'ice-bolt',
   ...PLACEMENT_WARM_KINDS.map((kind): PlacementWarmupGroup => `placement:${kind}`),
 ]
@@ -857,7 +817,6 @@ function impactsForWarmupGroup(group: WarmupGroup): readonly ImpactFxKind[] {
 }
 const KIND_SPELL: Record<FlightKind, [CombatSpellId, string]> = {
   comet: ['firebolt', 'A'], solar: ['firebolt', 'B'], phoenix: ['firebolt', 'C'],
-  tesla: ['lightning-bolt', 'B'],
   crystal: ['ice-bolt', 'A'], frozen: ['ice-bolt', 'B'], boreal: ['ice-bolt', 'C'],
 }
 
@@ -873,14 +832,7 @@ const BoltWarmup = memo(function BoltWarmup({ group, onDone }: { group: WarmupGr
     })
     const trails = bolts.map(b => ({ ...FLIGHT[flightKindFor(b.spell, b.design) ?? 'comet'].trail(p, b), age: 0.1 }))
     const impacts: ImpactFx[] = bolts.map(b => ({ ...FLIGHT[flightKindFor(b.spell, b.design) ?? 'comet'].impact(p, b), age: 0.1 }))
-    if (group !== 'lightning-bolt') return { bolts, trails, impacts, plasma: null, strike: null }
-    impacts.push({ kind: 'plasma', id: 'warm-plasma-i', position: p, age: 0.1, ttl: 0.7, seed: 1, groundingTargets: [] })
-    impacts.push({ kind: 'thunder', id: 'warm-thunder-i', position: p, age: 0.1, ttl: 0.85, seed: 1 })
-    const zero = new THREE.Vector3()
-    const dir = new THREE.Vector3(0, 0, -1)
-    const plasma: PlasmaFilamentBolt = { id: 'warm-plasma', origin: p, length: 4, direction: [0, 0, -1], age: 0.1, ttl: 0.9, damage: 0, seed: 1, curves: buildPlasmaBolt(zero, dir, 4, 1) }
-    const strike: ThunderboltStrike = { id: 'warm-strike', groundPoint: p, age: 0.5, ttl: 1, damage: 0, seed: 1, segments: buildThunderbolt(zero, 1), target: null }
-    return { bolts, trails, impacts, plasma, strike }
+    return { bolts, trails, impacts }
   }, [group])
   const warmImpacts = useMemo(() => impactsForWarmupGroup(group), [group])
   const groupRef = useRef<THREE.Group>(null)
@@ -918,34 +870,30 @@ const BoltWarmup = memo(function BoltWarmup({ group, onDone }: { group: WarmupGr
       {set.trails.map(t => <TrailView key={t.id} fx={t} />)}
       {set.bolts.map(b => <BoltView key={b.id} bolt={b} />)}
       {set.impacts.map(i => <ImpactView key={i.id} fx={i} />)}
-      {set.plasma && <PlasmaFilamentMesh bolt={set.plasma} />}
-      {set.strike && <ThunderboltMesh strike={set.strike} />}
       {warmImpacts.map(kind => <ImpactFx key={kind} kind={kind} position={[0, 0, 0]} hold={0.1} />)}
     </group>
   )
 })
 
 // ─═̷─═̷─🎨 LOOKS ─═̷─═̷─🎨
-function BoltView({ bolt }: { bolt: FlyingBolt }) {
+function BoltView({ bolt, vr = false }: { bolt: FlyingBolt; vr?: boolean }) {
   switch (flightKindFor(bolt.spell, bolt.design)) {
-    case 'solar': return <SolarFlareMesh projectile={bolt} />
-    case 'phoenix': return <PhoenixFeatherMesh projectile={bolt} />
-    case 'tesla': return <TeslaCoilMesh projectile={bolt} />
+    case 'solar': return <SolarFlareMesh projectile={bolt} vr={vr} />
+    case 'phoenix': return <PhoenixFeatherMesh projectile={bolt} vr={vr} />
     case 'crystal': return <CrystalSpearMesh projectile={bolt} />
-    case 'frozen': return <FrozenFlameMesh projectile={bolt} />
+    case 'frozen': return <FrozenFlameMesh projectile={bolt} vr={vr} />
     case 'boreal': return <BorealSpiralMesh projectile={bolt} />
-    default: return <CometTailMesh projectile={bolt} />
+    default: return <CometTailMesh projectile={bolt} vr={vr} />
   }
 }
 
-function TrailView({ fx }: { fx: TrailFx }) {
+function TrailView({ fx, vr = false }: { fx: TrailFx; vr?: boolean }) {
   switch (fx.kind) {
     case 'comet': return <CometTailSmokePuffMesh puff={fx} />
-    case 'solar': return <SolarFlareTrailMesh puff={fx} />
-    case 'phoenix': return <PhoenixEmberMesh ember={fx} />
-    case 'tesla': return <TeslaCoilTrailMesh puff={fx} />
+    case 'solar': return <SolarFlareTrailMesh puff={fx} vr={vr} />
+    case 'phoenix': return <PhoenixEmberMesh ember={fx} vr={vr} />
     case 'crystal': return <CrystalSpearTrailFlakeMesh flake={fx} />
-    case 'frozen': return <FrozenFlameSnowflakeMesh flake={fx} />
+    case 'frozen': return <FrozenFlameSnowflakeMesh flake={fx} vr={vr} />
     case 'boreal': return <BorealSpiralGlyphMesh glyph={fx} />
   }
 }
@@ -955,12 +903,9 @@ function ImpactView({ fx }: { fx: ImpactFx }) {
     case 'comet': return <CometTailExplosionMesh explosion={fx} />
     case 'solar': return <SolarFlareExplosionMesh explosion={fx} />
     case 'phoenix': return <PhoenixExplosionMesh explosion={fx} />
-    case 'tesla': return <TeslaCoilImpactMesh impact={fx} />
     case 'crystal': return <CrystalSpearImpactMesh impact={fx} />
     case 'frozen': return <FrozenFlameImpactMesh impact={fx} />
     case 'boreal': return <BorealSpiralImpactMesh impact={fx} />
-    case 'plasma': return <PlasmaFilamentImpactMesh impact={fx} />
-    case 'thunder': return <ThunderboltImpactMesh impact={fx} />
   }
 }
 

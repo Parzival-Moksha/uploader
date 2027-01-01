@@ -7,6 +7,7 @@
 // changing: the plate dips 0.012 m back and returns over 0.18 s, the rivets flash cream for 0.1 s.
 
 import { RoundedBox, Text } from '@react-three/drei'
+import { TextLoadGuard } from './TextLoadGuard'
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import * as THREE from 'three'
@@ -143,15 +144,19 @@ export function StudioPlate({ width, height, accent, title, hot = false, pressed
             </mesh>
           ))}
           {/* the header and its brass hairline */}
-          <Text font={FONT} {...ONE_SIDED} position={[0, faceH / 2 - layout.headerH / 2 + 0.005, 0.004]} fontSize={layout.fontSize} letterSpacing={0.12} lineHeight={1.1} textAlign="center" color={HEADER} anchorX="center" anchorY="middle" maxWidth={layout.lines === 2 ? faceW - 0.06 : 100} fillOpacity={opacity}>
-            {title.toUpperCase()}
-          </Text>
+          <TextLoadGuard>
+            <Text font={FONT} {...ONE_SIDED} position={[0, faceH / 2 - layout.headerH / 2 + 0.005, 0.004]} fontSize={layout.fontSize} letterSpacing={0.12} lineHeight={1.1} textAlign="center" color={HEADER} anchorX="center" anchorY="middle" maxWidth={layout.lines === 2 ? faceW - 0.06 : 100} fillOpacity={opacity}>
+              {title.toUpperCase()}
+            </Text>
+          </TextLoadGuard>
           <mesh position={[0, faceH / 2 - layout.headerH + 0.012, 0.003]}>
             <planeGeometry args={[faceW * 0.62, 0.004]} />
             <meshStandardMaterial color={BRASS} metalness={BRASS_METAL} roughness={BRASS_ROUGH} side={THREE.FrontSide} transparent={transparent} opacity={opacity} />
           </mesh>
           {/* what the plate holds, on the face (below the header) */}
-          <group position={[0, layout.contentY, 0.004]}>{children}</group>
+          <group position={[0, layout.contentY, 0.004]}>
+            <TextLoadGuard>{children}</TextLoadGuard>
+          </group>
         </group>
       </group>
     </group>

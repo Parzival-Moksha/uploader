@@ -12,7 +12,7 @@
 
 /** Mutation kinds that may cross the Collab Room. Agent windows and avatars, spatial web, portals and behaviours never. */
 export const COLLAB_MUTATION_KINDS: ReadonlySet<string> = new Set([
-  'object_added', 'object_updated', 'object_removed', 'object_transformed',
+  'object_added', 'object_updated', 'object_removed', 'object_transformed', 'object_grab',
   'crafted_scene_added', 'crafted_scene_updated',
   'sky_changed', 'ground_changed', 'ground_painted', 'ground_tile_erased', 'ground_tiles_cleared',
   'terrain_brushed', 'terrain_reset',

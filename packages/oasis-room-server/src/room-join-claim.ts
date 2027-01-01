@@ -6,6 +6,7 @@ export interface RoomJoinClaimPayload {
   userId: string
   canRead: boolean
   canWrite: boolean
+  canEditSettings?: boolean
   pvpEnabled: boolean
   admin?: boolean
   iat: number
@@ -16,6 +17,7 @@ export interface RoomAccess {
   userId: string
   canRead: boolean
   canWrite: boolean
+  canEditSettings: boolean
   pvpEnabled: boolean
   admin: boolean
 }
@@ -80,6 +82,7 @@ export function verifyRoomJoinClaim(
     userId: payload.userId,
     canRead: payload.canRead,
     canWrite: payload.canWrite === true,
+    canEditSettings: payload.canEditSettings === true,
     pvpEnabled: payload.pvpEnabled === true,
     admin: payload.admin === true,
   }
@@ -92,6 +95,7 @@ export function fallbackRoomAccess(options: { userId?: unknown; pvpEnabled?: unk
       : 'local-user',
     canRead: true,
     canWrite: true,
+    canEditSettings: !isHostedRoomServer(),
     pvpEnabled: options.pvpEnabled === true,
     admin: !isHostedRoomServer(),
   }

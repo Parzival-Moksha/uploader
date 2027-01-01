@@ -1,24 +1,32 @@
 // The look of the always-on HUD rail (Menu, World, Spells, Agents): one complete design per look
-// (shape, border, typeface, hover), picked in Settings > Experiments. Stored in localStorage and
-// read through useSyncExternalStore, so every rail button re-renders when the pick changes.
+// (shape, border, typeface, hover), synced with the active menu theme and pickable in Settings > Experiments.
+// Stored in localStorage and read through useSyncExternalStore, so every rail button re-renders when the pick changes.
 
 import { useSyncExternalStore } from 'react'
 
-export type RailLookId = 'forged' | 'parchment' | 'rune' | 'arcade' | 'classic'
+export type RailLookId = 'forged' | 'parchment' | 'glass' | 'terminal' | 'arcade' | 'classic'
 
 export const RAIL_LOOKS: Array<{ id: RailLookId; label: string; blurb: string }> = [
   { id: 'forged', label: 'Forged', blurb: 'Painted stone plates in gem-set iron, one gem colour each. The spell book\'s own material.' },
-  { id: 'parchment', label: 'Parchment', blurb: 'Painted parchment plaques in carved frames, ink lettering.' },
-  { id: 'rune', label: 'Rune', blurb: 'Bronze-edged tablets with a serif face. Fantasy RPG.' },
+  { id: 'parchment', label: 'Parchment', blurb: 'Old papyrus paper ribbons with walnut scroll rules and dark sepia ink.' },
+  { id: 'glass', label: 'Glass', blurb: 'Frosted midnight glass with crisp hairline rims and glowing accent edges.' },
+  { id: 'terminal', label: 'Terminal', blurb: 'Phosphor green & amber TUI plates in monospace, light CRT scanlines.' },
   { id: 'arcade', label: 'Arcade', blurb: 'Pixel letters, hard edges, a block shadow.' },
   { id: 'classic', label: 'Classic', blurb: 'The cut-corner buttons the Oasis had until now.' },
 ]
 
 export const DEFAULT_RAIL_LOOK: RailLookId = 'forged'
 const KEY = 'oasis-rail-look'
+const MENU_LOOK_KEY = 'oasis-menu-look'
 
 export function isRailLook(value: unknown): value is RailLookId {
   return RAIL_LOOKS.some(l => l.id === value)
+}
+
+/** Migrate retired 'rune' rail look to 'terminal', and reject unknown values. */
+export function normalizeRailLook(value: unknown): RailLookId | null {
+  if (value === 'rune') return 'terminal'
+  return isRailLook(value) ? value : null
 }
 
 let current: RailLookId | null = null
@@ -28,7 +36,24 @@ function read(): RailLookId {
   if (current) return current
   let saved: string | null = null
   try { saved = window.localStorage.getItem(KEY) } catch { /* private mode */ }
-  current = isRailLook(saved) ? saved : DEFAULT_RAIL_LOOK
+  const direct = normalizeRailLook(saved)
+  if (direct) {
+    current = direct
+    return current
+  }
+  // No explicit rail choice saved yet: match the active menu theme so theme swaps never leave mismatched left buttons.
+  try {
+    const menuRaw = window.localStorage.getItem(MENU_LOOK_KEY)
+    if (menuRaw) {
+      const parsed = JSON.parse(menuRaw) as { style?: unknown }
+      const fromMenu = normalizeRailLook(parsed?.style)
+      if (fromMenu) {
+        current = fromMenu
+        return current
+      }
+    }
+  } catch { /* ignore */ }
+  current = DEFAULT_RAIL_LOOK
   return current
 }
 
@@ -37,8 +62,11 @@ export function getRailLook(): RailLookId {
 }
 
 export function setRailLook(look: RailLookId): void {
-  current = look
-  try { window.localStorage.setItem(KEY, look) } catch { /* ignore */ }
+  const next = normalizeRailLook(look) ?? DEFAULT_RAIL_LOOK
+  current = next
+  try {
+    if (typeof window !== 'undefined') window.localStorage.setItem(KEY, next)
+  } catch { /* ignore */ }
   listeners.forEach(fn => fn())
 }
 

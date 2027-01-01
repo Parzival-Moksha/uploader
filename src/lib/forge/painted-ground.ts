@@ -11,20 +11,13 @@
 // ('grass@4', the tiles' own convention); a plain id (every world painted before) keeps the texture's own size.
 // Pure numbers, no three.js.
 
-import { TERRAIN_GRID_RESOLUTION, TERRAIN_GRID_SEGMENTS } from './terrain-brush'
+import { parseGroundCellValue, TERRAIN_GRID_RESOLUTION, TERRAIN_GRID_SEGMENTS } from './terrain-brush'
+export { parseGroundCellValue }
 
 const HALF = TERRAIN_GRID_SEGMENTS / 2
 const SCALES = [1, 2, 4, 8] as const
 /** Library textures whose own repeat is this or less fill the ground 24 times (the old full-paint rule, kept for old worlds). */
 const LEGACY_CUSTOM_REPEAT = 24
-
-/** A painted cell's stored value: 'presetId' or 'presetId@stretch'. */
-export function parseGroundCellValue(raw: string): { presetId: string; stretch: number } {
-  const at = raw.lastIndexOf('@')
-  if (at < 0) return { presetId: raw, stretch: 1 }
-  const n = parseInt(raw.slice(at + 1), 10)
-  return { presetId: raw.slice(0, at), stretch: Number.isFinite(n) && n > 0 ? n : 1 }
-}
 
 /** Texture scale (the stored stretch) as metres per picture: 1, 2, 4 or 8. */
 export function paintedPictureMetres(scale: number): number {

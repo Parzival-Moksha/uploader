@@ -516,7 +516,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
               const clean = sanitizeCollabMutation(payload)
               // Nobody else has the files of this PC, and their paths and names are private (as on import).
               if (clean && isOnline && keepOwnFilesHere(clean) && clean.kind === 'object_added') handlers.onKeptHere?.()
-              if (clean) send({ t: 'mut', m: clean }, clean.kind === 'stroke_pointed')
+              if (clean) send({ t: 'mut', m: clean }, clean.kind === 'stroke_pointed' || (clean.kind === 'object_grab' && (clean.payload as { active?: boolean })?.active === true))
             },
             sendCommand(): Promise<WorldEventEnvelope> {
               return Promise.reject(new Error('collab rooms take no world commands'))
@@ -749,11 +749,14 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           return
         }
         case 'mut': {
-          // For legacy local-share rooms, host applies nothing; for Online Worlds, server is truth and relays edits.
-          if ((host && !isOnline) || peer) return
+          // For legacy local-share rooms, host applies nothing except server-authored grab releases; for Online Worlds, server is truth and relays edits.
+          const isHostServerRelease = host && !isOnline && msg.from === 'server'
+          if ((host && !isOnline && !isHostServerRelease) || peer) return
           const clean = sanitizeCollabMutation(msg.m)
-          if (clean && isOnline) cleanRoomMutation(clean)
-          if (clean) handlers.onMutation?.(clean)
+          if (!clean) return
+          if (isHostServerRelease && (clean.kind !== 'object_grab' || clean.payload?.active !== false)) return
+          if (isOnline) cleanRoomMutation(clean)
+          handlers.onMutation?.(clean)
           return
         }
         case 'world': {

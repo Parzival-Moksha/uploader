@@ -7,6 +7,7 @@ import { scalarFromTransformScale } from '../agent-avatar-utils'
 import { setLiveObjectTransform } from '../live-object-transforms'
 import { staticMatrixKeeper } from '../static-matrix'
 import { objectRecord, storedPlace } from './object-record'
+import { isHeldByPeer } from './ultrahand-bridge'
 import { watchStay } from './world-stay'
 import { isPlacementSurface, type PlacementRaycaster } from './placement-surface'
 
@@ -50,6 +51,7 @@ export function holdObject(scene: THREE.Object3D, node: THREE.Object3D, world: s
   const s = useOasisStore.getState()
   const id = node.userData.oasisObjectId
   if (!node.parent || node.userData.oasisAnchored || node.userData.oasisGripped || typeof id !== 'string') return null
+  if (isHeldByPeer(id)) return null
   if (!objectRecord(s, id) || !node.scale.toArray().every(n => Number.isFinite(n) && n > 0)) return null
   const avatar = s.placedAgentAvatars?.find(a => a.id === id)
   const release = staticMatrixKeeper.hold(node)
@@ -70,7 +72,7 @@ export function holdObject(scene: THREE.Object3D, node: THREE.Object3D, world: s
 /** Nobody moved, removed or hid the thing since it was taken. By value: agents build all day, and each time the page
  *  reads the world again every record is a new object; that must not take the thing out of his hand. */
 export function holdStands(g: ObjectHold): boolean {
-  return g.stay.still() && storedPlace(useOasisStore.getState(), g.id) === g.place && g.node.parent === g.parent && visibleIn(g.node, g.scene)
+  return g.stay.still() && !isHeldByPeer(g.id) && storedPlace(useOasisStore.getState(), g.id) === g.place && g.node.parent === g.parent && visibleIn(g.node, g.scene)
 }
 
 /** Lets go. Saves where the thing is now, as one undo step, when `save` is true and nothing speaks against it; else puts
@@ -83,18 +85,22 @@ export function letGo(g: ObjectHold, save: boolean): boolean {
   const s = useOasisStore.getState()
   const still = node.position.distanceToSquared(start) < 1e-8 && node.scale.distanceToSquared(size) < 1e-8 &&
     Math.abs(node.rotation.x - turn.x) + Math.abs(node.rotation.y - turn.y) + Math.abs(node.rotation.z - turn.z) < 1e-5
-  // A concurrent edit wins. Roll back only our temporary preview.
+  // A concurrent edit wins. Roll back only our temporary preview, without jumping back over another visitor's move/removal.
   if (!save || still || !holdStands(g)) {
-    node.position.copy(start)
-    node.rotation.copy(turn)
-    node.scale.copy(size)
-    // Somebody moved it meanwhile, or the next world has the same id: it stands where the world has it now. Its place can
-    // stand in its own record alone; how it stands there (an agent on the ground, a size taken back) its wrapper knows
-    // best, and that did not follow the world while the thing was held. Not when nobody moved it: an agent out for a
-    // walk is not sent back to where it was saved.
+    // If another visitor now holds this object on the server, leave its node for UltrahandWatcher to follow smoothly.
+    if (isHeldByPeer(id)) return false
     const record = objectRecord(s, id)
-    if (record && storedPlace(s, id) !== g.place) {
-      const own = (typeof record === 'object' ? record : {}) as { position?: Vec3; rotation?: Vec3 }
+    // If the object was removed while held, take back the local preview without writing anything to the store or the room.
+    if (!record) {
+      node.position.copy(start)
+      node.rotation.copy(turn)
+      node.scale.copy(size)
+      node.updateMatrixWorld(true)
+      return false
+    }
+    if (storedPlace(s, id) !== g.place) {
+      // Somebody else moved it meanwhile: snap straight to the world's new transform (never back to stale `start`).
+      const own = (typeof record === 'object' ? record : {}) as { position?: Vec3; rotation?: Vec3; scale?: Vec3 | number }
       const current = g.light ? undefined : s.transforms[id]
       const position = current?.position ?? own.position
       const rotation = current?.rotation ?? own.rotation
@@ -103,8 +109,20 @@ export function letGo(g: ObjectHold, save: boolean): boolean {
       if (g.avatarScale !== null) node.scale.setScalar(1)
       else if (typeof current?.scale === 'number') node.scale.setScalar(current.scale)
       else if (current?.scale) node.scale.set(...current.scale)
+      else if (typeof own.scale === 'number') node.scale.setScalar(own.scale)
+      else if (Array.isArray(own.scale)) node.scale.set(...own.scale)
+      node.updateMatrixWorld(true)
+      setLiveObjectTransform(id, {
+        position: vec3(node.position),
+        rotation: [node.rotation.x, node.rotation.y, node.rotation.z],
+        scale: vec3(node.scale),
+      })
       node.dispatchEvent({ type: PLACE_AGAIN } as never)
+      return false
     }
+    node.position.copy(start)
+    node.rotation.copy(turn)
+    node.scale.copy(size)
     node.updateMatrixWorld(true)
     return false
   }

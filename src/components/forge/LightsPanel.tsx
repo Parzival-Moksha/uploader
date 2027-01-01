@@ -76,6 +76,50 @@ function getInitialPanelSize(): PanelSize {
   return clampPanelSize({ width: DEFAULT_PANEL_WIDTH, height: DEFAULT_PANEL_HEIGHT })
 }
 
+const LIGHTS_THEME_CSS = `
+[data-menu-portal="lights-panel"][data-kit-style="parchment"] [data-lights-add] .kit-tile {
+  border: 1.5px solid rgba(107,68,35,0.52);
+  border-radius: 4px;
+  background: rgba(255,250,236,0.72);
+  color: #241508;
+  box-shadow: inset 0 1px 0 rgba(255,252,242,0.85), 0 2px 6px rgba(42,24,6,0.2);
+}
+[data-menu-portal="lights-panel"][data-kit-style="parchment"] [data-lights-add] .kit-tile:hover {
+  border-color: #4c2b0d;
+  background: rgba(255,250,236,0.94);
+}
+[data-menu-portal="lights-panel"][data-kit-style="parchment"] [data-lights-add] .kit-tile span {
+  color: #241508;
+  opacity: 0.92;
+}
+[data-menu-portal="lights-panel"][data-kit-style="glass"] [data-lights-add] .kit-tile {
+  border: 1px solid rgba(210,236,255,0.28);
+  border-radius: 10px;
+  background: rgba(12,22,38,0.52);
+  color: #f8fcff;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 0 6px 16px rgba(0,0,0,0.34);
+}
+[data-menu-portal="lights-panel"][data-kit-style="glass"] [data-lights-add] .kit-tile:hover {
+  border-color: rgba(143,211,255,0.72);
+  background: rgba(24,52,86,0.62);
+}
+[data-menu-portal="lights-panel"][data-kit-style="terminal"] [data-lights-add] .kit-tile {
+  border: 1px solid rgba(34,197,94,0.58);
+  border-radius: 0;
+  background: #07140c;
+  color: #b8f8c8;
+}
+`
+
+const PARCHMENT_LIGHT_COLOR: Record<string, string> = {
+  directional: '#7c2d12',
+  ambient: '#3b2410',
+  hemisphere: '#1e3a8a',
+  spot: '#713f12',
+  point: '#9a3412',
+  environment: '#0f5132',
+}
+
 interface LightsPanelProps {
   isOpen: boolean
   onClose: () => void
@@ -250,6 +294,7 @@ export function LightsPanel({ isOpen, onClose }: LightsPanelProps) {
       onPointerDown={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()}
     >
+      <style>{LIGHTS_THEME_CSS}</style>
       {/* Title bar: drags the window on a desktop. */}
       <div
         className={`kit-panel-head select-none ${phone ? '' : 'cursor-move'}`}
@@ -285,7 +330,7 @@ export function LightsPanel({ isOpen, onClose }: LightsPanelProps) {
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <WithTip type={light.type} beside={windowBox} className="flex min-w-0 items-center gap-2">
                     <LightPicture type={light.type} size={30} />
-                    <span className="truncate text-[14px] font-bold" style={{ color: info?.color }}>{info?.name ?? light.type}</span>
+                    <span className="truncate text-[14px] font-bold" style={{ color: kit === 'parchment' ? (PARCHMENT_LIGHT_COLOR[light.type] ?? '#241508') : info?.color }}>{info?.name ?? light.type}</span>
                   </WithTip>
                   <KitButton variant="danger" onClick={() => removeWorldLight(light.id)} className="!px-2 !py-1 !text-[10.5px] font-black tracking-[0.12em]" data-light-remove>REMOVE</KitButton>
                 </div>

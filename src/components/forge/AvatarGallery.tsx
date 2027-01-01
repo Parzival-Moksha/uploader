@@ -2,6 +2,8 @@
 
 import { Component, useState, useCallback, Suspense, useRef, useEffect, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { KitCloseButton, useKitStyle } from '@/components/ui-kit'
+import type { MenuStyleId } from '@/lib/ui-kit/menu-look'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
@@ -571,23 +573,326 @@ function useMixamoHere(): boolean {
   return here
 }
 
-function GaitPicker({ previewing, onPreview }: { previewing: string | null; onPreview: (id: string) => void }) {
+const SERIF_FACE = "var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif"
+
+interface AvatarGalleryPalette {
+  divider: string
+  titleColor: string
+  titleFont?: string
+  titleSmallCaps?: boolean
+  subColor: string
+  text: string
+  muted: string
+  label: string
+  stickyBg: string
+  sectionBg: string
+  sectionBorder: string
+  cardBg: string
+  cardBorder: string
+  cardPreviewBg: string
+  cardPreviewBorder: string
+  cardPreviewText: string
+  cardActiveBg: string
+  cardActiveBorder: string
+  noAvatarActiveBg: string
+  noAvatarActiveBorder: string
+  noAvatarActiveText: string
+  chipBg: string
+  chipBorder: string
+  chipText: string
+  chipActiveBg: string
+  chipActiveBorder: string
+  chipActiveText: string
+  chipPlayingBg: string
+  chipPlayingBorder: string
+  cc0Color: string
+  cc0Border: string
+  mixamoColor: string
+  mixamoBorder: string
+  selectBg: string
+  selectBorder: string
+  selectShadow: string
+  selectText: string
+  selectedBg: string
+  selectedBorder: string
+  selectedText: string
+  voiceBg: string
+  voiceBorder: string
+  voiceText: string
+  stopBg: string
+  stopBorder: string
+  stopText: string
+  vpBtnBg: string
+  vpBtnBorder: string
+  vpBtnText: string
+  vpBtnActiveBg: string
+  vpBtnActiveBorder: string
+  vpBtnActiveText: string
+  ratingBg: string
+  ratingActiveBg: string
+  ratingActiveBorder: string
+  ratingStar: string
+  ratingNo: string
+}
+
+const AVATAR_GALLERY_PALETTE: Record<MenuStyleId, AvatarGalleryPalette> = {
+  glass: {
+    divider: 'rgba(255,255,255,0.12)',
+    titleColor: '#f4fbff',
+    subColor: 'rgba(215,243,255,0.72)',
+    text: '#f4fbff',
+    muted: 'rgba(236,232,224,0.72)',
+    label: 'rgba(215,243,255,0.78)',
+    stickyBg: 'rgba(18,24,34,0.78)',
+    sectionBg: 'rgba(255,255,255,0.05)',
+    sectionBorder: 'rgba(255,255,255,0.14)',
+    cardBg: 'rgba(255,255,255,0.05)',
+    cardBorder: 'rgba(255,255,255,0.14)',
+    cardPreviewBg: 'rgba(143,211,255,0.18)',
+    cardPreviewBorder: 'rgba(143,211,255,0.7)',
+    cardPreviewText: '#ffffff',
+    cardActiveBg: 'rgba(34,197,94,0.15)',
+    cardActiveBorder: 'rgba(52,211,153,0.48)',
+    noAvatarActiveBg: 'rgba(239,68,68,0.18)',
+    noAvatarActiveBorder: 'rgba(248,113,113,0.55)',
+    noAvatarActiveText: '#fca5a5',
+    chipBg: 'rgba(255,255,255,0.06)',
+    chipBorder: 'rgba(255,255,255,0.16)',
+    chipText: 'rgba(255,255,255,0.84)',
+    chipActiveBg: 'rgba(143,211,255,0.22)',
+    chipActiveBorder: 'rgba(143,211,255,0.72)',
+    chipActiveText: '#ffffff',
+    chipPlayingBg: 'rgba(143,211,255,0.16)',
+    chipPlayingBorder: 'rgba(143,211,255,0.5)',
+    cc0Color: '#6ee7b7',
+    cc0Border: 'rgba(110,231,183,0.5)',
+    mixamoColor: '#fcd34d',
+    mixamoBorder: 'rgba(252,211,77,0.55)',
+    selectBg: 'rgba(143,211,255,0.24)',
+    selectBorder: 'rgba(143,211,255,0.75)',
+    selectShadow: '0 0 22px rgba(143,211,255,0.28)',
+    selectText: '#ffffff',
+    selectedBg: 'rgba(34,197,94,0.16)',
+    selectedBorder: 'rgba(52,211,153,0.5)',
+    selectedText: '#6ee7b7',
+    voiceBg: 'rgba(143,211,255,0.22)',
+    voiceBorder: 'rgba(143,211,255,0.7)',
+    voiceText: '#ffffff',
+    stopBg: 'rgba(255,80,80,0.25)',
+    stopBorder: 'rgba(255,110,110,0.8)',
+    stopText: '#ffe4e6',
+    vpBtnBg: 'rgba(18,24,34,0.8)',
+    vpBtnBorder: 'rgba(255,255,255,0.22)',
+    vpBtnText: 'rgba(255,255,255,0.82)',
+    vpBtnActiveBg: 'rgba(143,211,255,0.22)',
+    vpBtnActiveBorder: 'rgba(143,211,255,0.65)',
+    vpBtnActiveText: '#ffffff',
+    ratingBg: 'rgba(255,255,255,0.05)',
+    ratingActiveBg: 'rgba(251,191,36,0.25)',
+    ratingActiveBorder: 'rgba(251,191,36,0.65)',
+    ratingStar: '#fbbf24',
+    ratingNo: '#f87171',
+  },
+  forged: {
+    divider: 'rgba(201,162,86,0.3)',
+    titleColor: '#f1dca8',
+    titleFont: SERIF_FACE,
+    subColor: 'rgba(233,207,143,0.78)',
+    text: '#efe6d2',
+    muted: 'rgba(239,230,210,0.74)',
+    label: '#e3c27a',
+    stickyBg: 'rgba(14,15,20,0.94)',
+    sectionBg: 'linear-gradient(180deg, rgba(52,43,29,0.62), rgba(22,18,13,0.7))',
+    sectionBorder: 'rgba(201,162,86,0.45)',
+    cardBg: 'rgba(22,18,13,0.72)',
+    cardBorder: 'rgba(201,162,86,0.35)',
+    cardPreviewBg: 'rgba(74,58,28,0.65)',
+    cardPreviewBorder: '#f5c96a',
+    cardPreviewText: '#fff3cf',
+    cardActiveBg: 'rgba(20,56,38,0.52)',
+    cardActiveBorder: 'rgba(110,231,183,0.55)',
+    noAvatarActiveBg: 'rgba(92,26,20,0.55)',
+    noAvatarActiveBorder: 'rgba(224,96,76,0.65)',
+    noAvatarActiveText: '#ffd2c4',
+    chipBg: 'linear-gradient(180deg, #2b2a2e 0%, #17161a 55%, #0e0d10 100%)',
+    chipBorder: '#6b4a1e',
+    chipText: '#e9cf8f',
+    chipActiveBg: 'linear-gradient(180deg, #4a3a1c 0%, #2a1f0e 60%, #1a1309 100%)',
+    chipActiveBorder: '#ecc978',
+    chipActiveText: '#fff3cf',
+    chipPlayingBg: 'rgba(201,162,86,0.2)',
+    chipPlayingBorder: 'rgba(236,201,120,0.65)',
+    cc0Color: '#86efac',
+    cc0Border: 'rgba(110,231,183,0.5)',
+    mixamoColor: '#fcd34d',
+    mixamoBorder: 'rgba(252,211,77,0.55)',
+    selectBg: 'linear-gradient(180deg, #5a431d 0%, #3a290f 65%, #241808 100%)',
+    selectBorder: '#ecc978',
+    selectShadow: '0 0 18px rgba(236,201,120,0.28)',
+    selectText: '#fff3cf',
+    selectedBg: 'rgba(20,56,38,0.58)',
+    selectedBorder: 'rgba(110,231,183,0.55)',
+    selectedText: '#86efac',
+    voiceBg: 'linear-gradient(180deg, #4a3a1c 0%, #2a1f0e 100%)',
+    voiceBorder: '#ecc978',
+    voiceText: '#fff3cf',
+    stopBg: 'linear-gradient(180deg, #4a1e18 0%, #2a0f0b 100%)',
+    stopBorder: '#b8432f',
+    stopText: '#ffd2c4',
+    vpBtnBg: 'rgba(20,18,16,0.85)',
+    vpBtnBorder: 'rgba(201,162,86,0.45)',
+    vpBtnText: '#e9cf8f',
+    vpBtnActiveBg: 'rgba(74,58,28,0.88)',
+    vpBtnActiveBorder: '#ecc978',
+    vpBtnActiveText: '#fff3cf',
+    ratingBg: 'rgba(22,18,13,0.72)',
+    ratingActiveBg: 'rgba(201,162,86,0.28)',
+    ratingActiveBorder: '#ecc978',
+    ratingStar: '#f5c96a',
+    ratingNo: '#fca5a5',
+  },
+  parchment: {
+    divider: 'rgba(107,74,30,0.42)',
+    titleColor: '#34230f',
+    titleFont: SERIF_FACE,
+    subColor: '#34230f',
+    text: '#241608',
+    muted: '#34230f',
+    label: '#34230f',
+    stickyBg: 'rgba(241,226,192,0.92)',
+    sectionBg: 'rgba(255,248,226,0.48)',
+    sectionBorder: 'rgba(107,74,30,0.55)',
+    cardBg: 'rgba(255,248,226,0.52)',
+    cardBorder: 'rgba(107,74,30,0.5)',
+    cardPreviewBg: 'rgba(155,42,28,0.12)',
+    cardPreviewBorder: '#9b2a1c',
+    cardPreviewText: '#7b1d14',
+    cardActiveBg: 'rgba(22,101,52,0.14)',
+    cardActiveBorder: '#166534',
+    noAvatarActiveBg: 'rgba(155,42,28,0.14)',
+    noAvatarActiveBorder: '#9b2a1c',
+    noAvatarActiveText: '#7b1d14',
+    chipBg: 'linear-gradient(180deg, #e8d3a4 0%, #d6bb82 100%)',
+    chipBorder: '#6e4a22',
+    chipText: '#3f270c',
+    chipActiveBg: 'linear-gradient(180deg, #6e4418 0%, #52310f 100%)',
+    chipActiveBorder: '#3d2309',
+    chipActiveText: '#fbecc8',
+    chipPlayingBg: 'rgba(155,42,28,0.14)',
+    chipPlayingBorder: '#9b2a1c',
+    cc0Color: '#14532d',
+    cc0Border: 'rgba(22,101,52,0.55)',
+    mixamoColor: '#9a3a0a',
+    mixamoBorder: 'rgba(154,58,10,0.55)',
+    selectBg: 'linear-gradient(180deg, #6e4418 0%, #4e2f0e 100%)',
+    selectBorder: '#3d2309',
+    selectShadow: '0 4px 12px rgba(60,35,10,0.28)',
+    selectText: '#fbecc8',
+    selectedBg: 'rgba(22,101,52,0.15)',
+    selectedBorder: '#166534',
+    selectedText: '#14532d',
+    voiceBg: 'linear-gradient(180deg, #6e4418 0%, #4e2f0e 100%)',
+    voiceBorder: '#3d2309',
+    voiceText: '#fbecc8',
+    stopBg: 'rgba(155,42,28,0.16)',
+    stopBorder: '#9b2a1c',
+    stopText: '#7b1d14',
+    vpBtnBg: 'rgba(243,228,194,0.9)',
+    vpBtnBorder: '#6e4a22',
+    vpBtnText: '#3f270c',
+    vpBtnActiveBg: '#5c3812',
+    vpBtnActiveBorder: '#3d2309',
+    vpBtnActiveText: '#fbecc8',
+    ratingBg: 'rgba(255,248,226,0.6)',
+    ratingActiveBg: 'rgba(154,58,10,0.2)',
+    ratingActiveBorder: '#9a3a0a',
+    ratingStar: '#9a3a0a',
+    ratingNo: '#7b1d14',
+  },
+  terminal: {
+    divider: 'rgba(34,197,94,0.38)',
+    titleColor: '#4ade80',
+    titleFont: "var(--font-jetbrains-mono), ui-monospace, Consolas, monospace",
+    titleSmallCaps: false,
+    subColor: '#fbbf24',
+    text: '#b8f8c8',
+    muted: '#86efac',
+    label: '#fbbf24',
+    stickyBg: '#050b07',
+    sectionBg: '#07120a',
+    sectionBorder: 'rgba(34,197,94,0.5)',
+    cardBg: '#07120a',
+    cardBorder: 'rgba(34,197,94,0.42)',
+    cardPreviewBg: '#0d2616',
+    cardPreviewBorder: '#86efac',
+    cardPreviewText: '#dcfce7',
+    cardActiveBg: 'rgba(20,56,38,0.65)',
+    cardActiveBorder: '#4ade80',
+    noAvatarActiveBg: 'rgba(120,24,24,0.55)',
+    noAvatarActiveBorder: '#f87171',
+    noAvatarActiveText: '#fecaca',
+    chipBg: '#07140c',
+    chipBorder: '#22c55e',
+    chipText: '#9bf6b8',
+    chipActiveBg: '#22c55e',
+    chipActiveBorder: '#86efac',
+    chipActiveText: '#041108',
+    chipPlayingBg: '#10321d',
+    chipPlayingBorder: '#fbbf24',
+    cc0Color: '#4ade80',
+    cc0Border: 'rgba(74,222,128,0.55)',
+    mixamoColor: '#fbbf24',
+    mixamoBorder: 'rgba(251,191,36,0.55)',
+    selectBg: '#22c55e',
+    selectBorder: '#86efac',
+    selectShadow: '0 0 14px rgba(34,197,94,0.3)',
+    selectText: '#041108',
+    selectedBg: 'rgba(20,56,38,0.65)',
+    selectedBorder: '#4ade80',
+    selectedText: '#86efac',
+    voiceBg: '#07140c',
+    voiceBorder: '#22c55e',
+    voiceText: '#b8f8c8',
+    stopBg: '#240a0a',
+    stopBorder: '#f87171',
+    stopText: '#fecaca',
+    vpBtnBg: '#07140c',
+    vpBtnBorder: '#22c55e',
+    vpBtnText: '#9bf6b8',
+    vpBtnActiveBg: '#22c55e',
+    vpBtnActiveBorder: '#86efac',
+    vpBtnActiveText: '#041108',
+    ratingBg: '#040a06',
+    ratingActiveBg: '#143822',
+    ratingActiveBorder: '#fbbf24',
+    ratingStar: '#fbbf24',
+    ratingNo: '#fecaca',
+  },
+}
+
+const AVATAR_GALLERY_CSS = `
+[data-avatar-gallery][data-mobile="1"][data-kit-style="forged"] { border-width: 14px 10px 10px 10px; border-image-width: 14px 10px 10px 10px; background-position: 2px 5px; background-size: calc(100% - 4px) calc(100% - 7px); }
+[data-avatar-gallery][data-mobile="1"][data-kit-style="parchment"] { border-top-width: 3px; border-bottom-width: 3px; }
+[data-avatar-gallery][data-kit-style="parchment"] { text-shadow: none; font-family: var(--font-space-grotesk), 'Space Grotesk', 'Segoe UI', system-ui, sans-serif; }
+`
+
+function GaitPicker({ previewing, onPreview, palette }: { previewing: string | null; onPreview: (id: string) => void; palette: AvatarGalleryPalette }) {
   const [, setVersion] = useState(0)
   // Mixamo's files stay on this PC (not in the package): offered only where they are.
   const mixamoHere = useMixamoHere()
   return (
-    <div data-gait-picker style={{ marginTop: 18, padding: 12, borderRadius: 12, background: 'rgba(15,23,42,0.55)', border: '1px solid rgba(148,163,184,0.12)' }}>
-      <div style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700, marginBottom: 4 }}>
+    <div data-gait-picker style={{ marginTop: 18, padding: 12, borderRadius: 12, background: palette.sectionBg, border: `1px solid ${palette.sectionBorder}` }}>
+      <div style={{ fontSize: 10, color: palette.label, textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700, marginBottom: 4 }}>
         Your walk, run and sprint
       </div>
-      <div style={{ fontSize: 10, color: '#64748b', marginBottom: 10, lineHeight: 1.4 }}>
+      <div style={{ fontSize: 10, color: palette.muted, marginBottom: 10, lineHeight: 1.4 }}>
         Click one: it plays here, and your own avatar walks that way from now on. Steps and footstep sounds follow your speed with any of them.
       </div>
       {GAIT_ROWS.map(([state, label]) => {
         const inUse = currentGaitClip(state)
         return (
           <div key={state} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
-            <span style={{ width: 52, fontSize: 10, color: '#cbd5e1', fontWeight: 700 }}>{label}</span>
+            <span style={{ width: 52, fontSize: 10, color: palette.text, fontWeight: 700 }}>{label}</span>
             {GAIT_CHOICES[state].filter(choice => !choice.mixamo || mixamoHere).map(choice => {
               const active = inUse === choice.id
               const playing = previewing === choice.id
@@ -601,13 +906,13 @@ function GaitPicker({ previewing, onPreview }: { previewing: string | null; onPr
                   style={{
                     fontSize: 10, padding: '4px 8px', borderRadius: 6, fontFamily: 'monospace', cursor: 'pointer',
                     display: 'flex', alignItems: 'center', gap: 5,
-                    background: active ? 'rgba(34,197,94,0.16)' : playing ? 'rgba(14,165,233,0.16)' : 'rgba(255,255,255,0.02)',
-                    color: active ? '#86efac' : '#cbd5e1',
-                    border: `1px solid ${active ? 'rgba(34,197,94,0.45)' : playing ? 'rgba(14,165,233,0.4)' : 'rgba(148,163,184,0.15)'}`,
+                    background: active ? palette.selectedBg : playing ? palette.chipPlayingBg : palette.chipBg,
+                    color: active ? palette.selectedText : palette.chipText,
+                    border: `1px solid ${active ? palette.selectedBorder : playing ? palette.chipPlayingBorder : palette.chipBorder}`,
                   }}
                 >
                   {active ? '✓ ' : ''}{choice.label}
-                  <span style={{ fontSize: 8, fontWeight: 700, padding: '0 3px', borderRadius: 3, border: `1px solid ${choice.mixamo ? 'rgba(252,211,77,0.55)' : 'rgba(110,231,183,0.5)'}`, color: choice.mixamo ? '#fcd34d' : '#6ee7b7' }}>
+                  <span style={{ fontSize: 8, fontWeight: 700, padding: '0 3px', borderRadius: 3, border: `1px solid ${choice.mixamo ? palette.mixamoBorder : palette.cc0Border}`, color: choice.mixamo ? palette.mixamoColor : palette.cc0Color }}>
                     {choice.mixamo ? 'Mixamo' : 'CC0'}
                   </span>
                 </button>
@@ -663,6 +968,8 @@ function useAvatarGalleryMobileLayout(): boolean {
 }
 
 export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGalleryProps) {
+  const kit = useKitStyle()
+  const palette = AVATAR_GALLERY_PALETTE[kit]
   // A phone (touch device) gets the live body too, at a lighter pixel ratio, its picture shown until the body is in.
   const [phonePreview] = useState(() => typeof window !== 'undefined' && isProbablyMobileDevice())
   // The deployed Oasis refuses thumbnail writes: no phone renders bodies in the background for nothing.
@@ -925,7 +1232,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
         display: 'flex',
         alignItems: mobileLayout ? 'stretch' : 'center',
         justifyContent: mobileLayout ? 'stretch' : 'center',
-        background: 'rgba(2, 6, 23, 0.82)',
+        background: 'rgba(2, 6, 23, 0.78)',
         backdropFilter: 'blur(10px)',
         padding: mobileLayout ? 6 : 0,
       }}
@@ -933,8 +1240,13 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
         if (event.target === event.currentTarget) onClose()
       }}
     >
+      <style>{AVATAR_GALLERY_CSS}</style>
       <div
         data-ui-panel
+        data-avatar-gallery=""
+        data-kit-style={kit}
+        data-mobile={mobileLayout ? '1' : undefined}
+        className="kit-panel"
         onPointerDown={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
@@ -944,19 +1256,15 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
           // dvh: a phone's browser bars take part of 100vh, which pushed the bottom of the list off the screen.
           height: mobileLayout ? 'calc(100dvh - 12px)' : undefined,
           maxHeight: mobileLayout ? 'calc(100dvh - 12px)' : '92vh',
-          background: 'rgba(7, 10, 18, 0.97)',
-          border: '1px solid rgba(94, 234, 212, 0.22)',
-          borderRadius: mobileLayout ? 10 : 18,
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          boxShadow: '0 30px 120px rgba(0,0,0,0.45)',
         }}
       >
         <div
           style={{
             padding: mobileLayout ? '8px 10px' : '16px 20px',
-            borderBottom: '1px solid rgba(255,255,255,0.1)',
+            borderBottom: `1px solid ${palette.divider}`,
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
@@ -964,13 +1272,23 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0, flexWrap: 'wrap' }}>
             <div>
-              <h2 style={{ margin: 0, fontSize: mobileLayout ? 11 : 16, color: '#67e8f9', fontWeight: 700, letterSpacing: '0.08em' }}>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: mobileLayout ? 11 : 16,
+                  color: palette.titleColor,
+                  fontFamily: palette.titleFont,
+                  fontVariant: palette.titleSmallCaps ? 'small-caps' : undefined,
+                  fontWeight: 700,
+                  letterSpacing: '0.08em',
+                }}
+              >
                 OASIS AVATAR SELECTOR
               </h2>
-              <p style={{ display: mobileLayout ? 'none' : undefined, margin: '4px 0 0', fontSize: 11, color: '#7dd3fc80', fontFamily: 'monospace' }}>
+              <p style={{ display: mobileLayout ? 'none' : undefined, margin: '4px 0 0', fontSize: 11, color: palette.subColor, fontFamily: 'monospace' }}>
                 Shared selector for user + all agent bodies · {allAvatars.length} avatars
                 {autoGen.active && (
-                  <span style={{ marginLeft: 10, color: '#14b8a6' }}>
+                  <span style={{ marginLeft: 10, color: palette.label }}>
                     {'\u{1F4F7}'} rendering {autoGen.done}/{autoGen.total}
                   </span>
                 )}
@@ -994,9 +1312,9 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                       style={{
                         padding: mobileLayout ? '3px 7px' : '5px 10px',
                         borderRadius: 999,
-                        border: active ? '1px solid rgba(94,234,212,0.6)' : '1px solid rgba(148,163,184,0.25)',
-                        background: active ? 'rgba(20,184,166,0.22)' : 'rgba(255,255,255,0.04)',
-                        color: active ? '#67e8f9' : '#cbd5e1',
+                        border: `1px solid ${active ? palette.chipActiveBorder : palette.chipBorder}`,
+                        background: active ? palette.chipActiveBg : palette.chipBg,
+                        color: active ? palette.chipActiveText : palette.chipText,
                         fontSize: mobileLayout ? 9 : 11,
                         fontWeight: 700,
                         cursor: 'pointer',
@@ -1009,19 +1327,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
               </div>
             )}
           </div>
-          <button
-            onClick={onClose}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: '#666',
-              fontSize: mobileLayout ? 18 : 20,
-              cursor: 'pointer',
-              padding: mobileLayout ? '2px 6px' : '4px 8px',
-            }}
-          >
-            ✕
-          </button>
+          <KitCloseButton onClick={onClose} title="Close Avatar Selector" />
         </div>
 
         <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -1037,14 +1343,14 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
               gridTemplateColumns: mobileLayout ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))',
               gap: mobileLayout ? 6 : 10,
               alignContent: 'start',
-              borderRight: '1px solid rgba(255,255,255,0.08)',
+              borderRight: `1px solid ${palette.divider}`,
             }}
           >
             <button
               onClick={() => { void handleSelect(null) }}
               style={{
-                background: !currentAvatarUrl ? 'rgba(239,68,68,0.15)' : 'rgba(255,255,255,0.03)',
-                border: `1px solid ${!currentAvatarUrl ? 'rgba(239,68,68,0.4)' : 'rgba(255,255,255,0.08)'}`,
+                background: !currentAvatarUrl ? palette.noAvatarActiveBg : palette.cardBg,
+                border: `1px solid ${!currentAvatarUrl ? palette.noAvatarActiveBorder : palette.cardBorder}`,
                 borderRadius: mobileLayout ? 8 : 12,
                 padding: mobileLayout ? 4 : 10,
                 cursor: 'pointer',
@@ -1059,10 +1365,13 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
               <div
                 style={{
                   width: '100%',
-                  aspectRatio: '1 / 1',
+                  height: mobileLayout ? 62 : undefined,
+                  aspectRatio: mobileLayout ? undefined : '1 / 1',
+                  minHeight: 0,
+                  overflow: 'hidden',
                   borderRadius: mobileLayout ? 7 : 10,
-                  background: 'rgba(239,68,68,0.1)',
-                  border: '1px solid rgba(239,68,68,0.28)',
+                  background: palette.noAvatarActiveBg,
+                  border: `1px solid ${palette.noAvatarActiveBorder}`,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -1071,11 +1380,11 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
               >
                 🚫
               </div>
-              <div style={{ display: 'grid', gap: 2, textAlign: 'left' }}>
-                <span style={{ fontSize: mobileLayout ? 8 : 10, color: !currentAvatarUrl ? '#EF4444' : '#cbd5e1', lineHeight: 1.2, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              <div style={{ display: 'grid', gap: 2, textAlign: 'left', flexShrink: 0 }}>
+                <span style={{ fontSize: mobileLayout ? 8 : 10, color: !currentAvatarUrl ? palette.noAvatarActiveText : palette.text, lineHeight: 1.2, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   No Avatar
                 </span>
-                <span style={{ display: mobileLayout ? 'none' : undefined, fontSize: 9, color: '#64748b', fontFamily: 'monospace' }}>
+                <span style={{ display: mobileLayout ? 'none' : undefined, fontSize: 9, color: palette.muted, fontFamily: 'monospace' }}>
                   remove shared body
                 </span>
               </div>
@@ -1099,11 +1408,11 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                   onPointerEnter={event => { if (event.pointerType === 'mouse') warmBody(`${OASIS_BASE}${avatarUrlOf(avatar)}`) }}
                   style={{
                     background: isPreviewing
-                      ? 'rgba(168,85,247,0.2)'
+                      ? palette.cardPreviewBg
                       : isSelected
-                        ? 'rgba(34,197,94,0.15)'
-                        : 'rgba(255,255,255,0.03)',
-                    border: `1px solid ${isPreviewing ? 'rgba(168,85,247,0.5)' : isSelected ? 'rgba(34,197,94,0.4)' : 'rgba(255,255,255,0.08)'}`,
+                        ? palette.cardActiveBg
+                        : palette.cardBg,
+                    border: `1px solid ${isPreviewing ? palette.cardPreviewBorder : isSelected ? palette.cardActiveBorder : palette.cardBorder}`,
                     borderRadius: mobileLayout ? 8 : 12,
                     padding: mobileLayout ? 4 : 10,
                     cursor: 'pointer',
@@ -1121,7 +1430,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                       aspectRatio: '1 / 1',
                       borderRadius: mobileLayout ? 7 : 10,
                       background: THUMB_BACKGROUND,
-                      border: '1px solid rgba(255,255,255,0.06)',
+                      border: `1px solid ${palette.divider}`,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -1180,7 +1489,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                   </div>
                   <div style={{ display: 'grid', gap: 2, textAlign: 'left' }}>
                     {/* The whole name, on two lines when it needs them (25 Nov: long names did not fit). */}
-                    <span title={avatar.name} style={{ fontSize: mobileLayout ? 8 : 10, color: isPreviewing ? '#A855F7' : '#e2e8f0', lineHeight: 1.2, fontWeight: isPreviewing ? 700 : 600, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                    <span title={avatar.name} style={{ fontSize: mobileLayout ? 8 : 10, color: isPreviewing ? palette.cardPreviewText : palette.text, lineHeight: 1.2, fontWeight: isPreviewing ? 700 : 600, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                       {avatar.name}
                     </span>
                   </div>
@@ -1308,9 +1617,9 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                         onClick={() => setBackdropImage(DEFAULT_BACKDROP)}
                         style={{
                           width: 28, height: 28, borderRadius: 6,
-                          background: 'rgba(103,232,249,0.18)',
-                          border: '1px solid rgba(103,232,249,0.4)',
-                          color: '#67e8f9', fontSize: 12, cursor: 'pointer',
+                          background: palette.vpBtnActiveBg,
+                          border: `1px solid ${palette.vpBtnActiveBorder}`,
+                          color: palette.vpBtnActiveText, fontSize: 12, cursor: 'pointer',
                         }}
                         title="Reset backdrop"
                       >✕</button>
@@ -1319,9 +1628,9 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                       onClick={() => fileInputRef.current?.click()}
                       style={{
                         width: 28, height: 28, borderRadius: 6,
-                        background: 'rgba(40,40,40,0.82)',
-                        border: '1px solid rgba(80,80,80,0.5)',
-                        color: '#999', fontSize: 12, cursor: 'pointer',
+                        background: palette.vpBtnBg,
+                        border: `1px solid ${palette.vpBtnBorder}`,
+                        color: palette.vpBtnText, fontSize: 12, cursor: 'pointer',
                       }}
                       title="Upload custom backdrop"
                     >{'\u{1F5BC}'}</button>
@@ -1329,19 +1638,19 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                       onClick={() => setAutoRotate(prev => !prev)}
                       style={{
                         width: 28, height: 28, borderRadius: 6,
-                        background: autoRotate ? 'rgba(103,232,249,0.18)' : 'rgba(40,40,40,0.82)',
-                        border: `1px solid ${autoRotate ? 'rgba(103,232,249,0.4)' : 'rgba(80,80,80,0.5)'}`,
-                        color: autoRotate ? '#67e8f9' : '#999', fontSize: 14, cursor: 'pointer',
+                        background: autoRotate ? palette.vpBtnActiveBg : palette.vpBtnBg,
+                        border: `1px solid ${autoRotate ? palette.vpBtnActiveBorder : palette.vpBtnBorder}`,
+                        color: autoRotate ? palette.vpBtnActiveText : palette.vpBtnText, fontSize: 14, cursor: 'pointer',
                       }}
                       title={autoRotate ? 'Auto-rotate ON' : 'Auto-rotate OFF'}
                     >{autoRotate ? '\u21BB' : '\u23F8'}</button>
                   </div>
                 </div>
 
-                <div style={{ flex: mobileLayout ? '1 1 auto' : '0 0 340px', width: mobileLayout ? undefined : 340, minHeight: 0, display: 'flex', flexDirection: 'column', borderLeft: mobileLayout ? undefined : '1px solid rgba(255,255,255,0.08)', borderTop: mobileLayout ? '1px solid rgba(255,255,255,0.08)' : undefined }}>
+                <div style={{ flex: mobileLayout ? '1 1 auto' : '0 0 340px', width: mobileLayout ? undefined : 340, minHeight: 0, display: 'flex', flexDirection: 'column', borderLeft: mobileLayout ? undefined : `1px solid ${palette.divider}`, borderTop: mobileLayout ? `1px solid ${palette.divider}` : undefined }}>
                   {/* The name and the big Select, always in view at the top of the details. */}
-                  <div style={{ flex: '0 0 auto', padding: mobileLayout ? 8 : 18, paddingBottom: mobileLayout ? 8 : 14, borderBottom: '1px solid rgba(255,255,255,0.08)', background: 'rgba(7,10,18,0.98)' }}>
-                    <p style={{ margin: 0, fontSize: mobileLayout ? 13 : 18, color: '#fff', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{previewAvatar.name}</p>
+                  <div style={{ flex: '0 0 auto', padding: mobileLayout ? 8 : 18, paddingBottom: mobileLayout ? 8 : 14, borderBottom: `1px solid ${palette.divider}`, background: palette.stickyBg }}>
+                    <p style={{ margin: 0, fontSize: mobileLayout ? 13 : 18, color: palette.titleColor, fontFamily: palette.titleFont, fontVariant: palette.titleSmallCaps ? 'small-caps' : undefined, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{previewAvatar.name}</p>
                     <button
                       data-avatar-select
                       onClick={() => { void handleSelect(previewAvatar) }}
@@ -1351,12 +1660,12 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                         marginTop: mobileLayout ? 6 : 10,
                         padding: mobileLayout ? '10px 0' : '14px 0',
                         borderRadius: 10,
-                        border: isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? '1px solid rgba(34,197,94,0.45)' : '1px solid rgba(94,234,212,0.6)',
+                        border: `1px solid ${isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? palette.selectedBorder : palette.selectBorder}`,
                         background: isSameAvatarUrl(currentAvatarUrl, previewAvatar)
-                          ? 'rgba(34,197,94,0.16)'
-                          : 'linear-gradient(135deg, #14b8a6, #0e7490)',
-                        boxShadow: isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? 'none' : '0 0 24px rgba(45,212,191,0.35)',
-                        color: isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? '#4ade80' : '#fff',
+                          ? palette.selectedBg
+                          : palette.selectBg,
+                        boxShadow: isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? 'none' : palette.selectShadow,
+                        color: isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? palette.selectedText : palette.selectText,
                         fontSize: mobileLayout ? 13 : 17,
                         fontWeight: 800,
                         letterSpacing: '0.04em',
@@ -1369,7 +1678,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                 <div style={{ flex: '1 1 auto', minHeight: 0, padding: mobileLayout ? 8 : 18, overflowY: 'auto' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: mobileLayout ? 8 : 18 }}>
                     <div>
-                      <p style={{ display: mobileLayout ? 'none' : undefined, margin: '4px 0 12px', fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
+                      <p style={{ display: mobileLayout ? 'none' : undefined, margin: '4px 0 12px', fontSize: 10, color: palette.muted, fontFamily: 'monospace' }}>
                         {avatarUrlOf(previewAvatar)}
                       </p>
 
@@ -1383,9 +1692,9 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                             [previewAvatar.source === 'conjured' ? 'GLB file' : 'VRM file', formatVrmSize(previewSizeBytes)],
                             ['Bones', previewStats?.boneCount?.toLocaleString()],
                           ] as Array<[string, string | undefined]>).map(([label, value]) => (
-                            <tr key={label} style={{ borderBottom: '1px solid rgba(148,163,184,0.12)' }}>
-                              <td style={{ padding: mobileLayout ? '3px 8px 3px 0' : '5px 12px 5px 0', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: mobileLayout ? 8 : 10, whiteSpace: 'nowrap', width: '1%' }}>{label}</td>
-                              <td style={{ padding: mobileLayout ? '3px 0' : '5px 0', color: '#f8fafc', fontWeight: 600, wordBreak: 'break-word' }}>{value || '—'}</td>
+                            <tr key={label} style={{ borderBottom: `1px solid ${palette.divider}` }}>
+                              <td style={{ padding: mobileLayout ? '3px 8px 3px 0' : '5px 12px 5px 0', color: palette.label, textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: mobileLayout ? 8 : 10, whiteSpace: 'nowrap', width: '1%' }}>{label}</td>
+                              <td style={{ padding: mobileLayout ? '3px 0' : '5px 0', color: palette.text, fontWeight: 600, wordBreak: 'break-word' }}>{value || '—'}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -1398,19 +1707,19 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                   {/* ═══ Animation selector (ported from Joystick) ═══ */}
                   {!mobileLayout && (
                     <>
-                  <GaitPicker previewing={animationId} onPreview={setAnimationId} />
-                  <div style={{ marginTop: 18, padding: 12, borderRadius: 12, background: 'rgba(15,23,42,0.55)', border: '1px solid rgba(148,163,184,0.12)' }}>
+                  <GaitPicker previewing={animationId} onPreview={setAnimationId} palette={palette} />
+                  <div style={{ marginTop: 18, padding: 12, borderRadius: 12, background: palette.sectionBg, border: `1px solid ${palette.sectionBorder}` }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                      <span style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>
+                      <span style={{ fontSize: 10, color: palette.label, textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>
                         {'\u{1F3AC}'} Animation
                       </span>
                       {animationId && (
                         <button
                           onClick={() => setAnimationId(null)}
                           style={{
-                            background: 'transparent',
-                            border: '1px solid rgba(239,68,68,0.25)',
-                            color: '#f87171',
+                            background: palette.stopBg,
+                            border: `1px solid ${palette.stopBorder}`,
+                            color: palette.stopText,
                             fontSize: 9,
                             fontFamily: 'monospace',
                             padding: '2px 8px',
@@ -1433,9 +1742,9 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                             borderRadius: 6,
                             fontFamily: 'monospace',
                             cursor: 'pointer',
-                            background: animCategory === cat.id ? 'rgba(14,165,233,0.2)' : 'rgba(255,255,255,0.03)',
-                            color: animCategory === cat.id ? '#67e8f9' : '#94a3b8',
-                            border: `1px solid ${animCategory === cat.id ? 'rgba(14,165,233,0.4)' : 'rgba(148,163,184,0.15)'}`,
+                            background: animCategory === cat.id ? palette.chipActiveBg : palette.chipBg,
+                            color: animCategory === cat.id ? palette.chipActiveText : palette.chipText,
+                            border: `1px solid ${animCategory === cat.id ? palette.chipActiveBorder : palette.chipBorder}`,
                           }}
                         >
                           {cat.icon} {cat.label}
@@ -1459,26 +1768,26 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
                               whiteSpace: 'nowrap',
-                              background: isActive ? 'rgba(14,165,233,0.2)' : 'rgba(255,255,255,0.02)',
-                              color: isActive ? '#67e8f9' : '#cbd5e1',
-                              border: `1px solid ${isActive ? 'rgba(14,165,233,0.4)' : 'rgba(148,163,184,0.12)'}`,
+                              background: isActive ? palette.chipActiveBg : palette.chipBg,
+                              color: isActive ? palette.chipActiveText : palette.chipText,
+                              border: `1px solid ${isActive ? palette.chipActiveBorder : palette.chipBorder}`,
                             }}
                             title={anim.label}
                           >
                             {isActive ? '▶ ' : ''}{anim.label}
                             {anim.category === 'review' && (() => {
                               const rating = reviewClips.find(clip => clip.id === anim.id)?.rating
-                              return rating === null || rating === undefined ? null : <span style={{ color: rating ? '#fbbf24' : '#f87171' }}>{rating ? ` ${'★'}${rating}` : ' ✕'}</span>
+                              return rating === null || rating === undefined ? null : <span style={{ color: rating ? palette.ratingStar : palette.ratingNo }}>{rating ? ` ${'★'}${rating}` : ' ✕'}</span>
                             })()}
                           </button>
                         )
                       })}
                     </div>
                     {animCategory === 'review' && (
-                      <div style={{ marginTop: 10, fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
+                      <div style={{ marginTop: 10, fontSize: 10, color: palette.muted, fontFamily: 'monospace' }}>
                         {reviewing ? (
                           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                            <span style={{ color: '#e2e8f0', marginRight: 4 }}>Rate {reviewing.label}:</span>
+                            <span style={{ color: palette.text, marginRight: 4 }}>Rate {reviewing.label}:</span>
                             {[0, 1, 2, 3, 4, 5].map(value => (
                               <button
                                 key={value}
@@ -1486,9 +1795,9 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                                 title={value === 0 ? 'No: leave it out' : `${value} of 5`}
                                 style={{
                                   fontSize: 11, padding: '3px 8px', borderRadius: 6, cursor: 'pointer', fontFamily: 'monospace',
-                                  background: reviewing.rating === value ? 'rgba(251,191,36,0.25)' : 'rgba(255,255,255,0.03)',
-                                  color: value === 0 ? '#f87171' : '#fbbf24',
-                                  border: `1px solid ${reviewing.rating === value ? 'rgba(251,191,36,0.6)' : 'rgba(148,163,184,0.15)'}`,
+                                  background: reviewing.rating === value ? palette.ratingActiveBg : palette.ratingBg,
+                                  color: value === 0 ? palette.ratingNo : palette.ratingStar,
+                                  border: `1px solid ${reviewing.rating === value ? palette.ratingActiveBorder : palette.chipBorder}`,
                                 }}
                               >
                                 {value === 0 ? 'No' : '★'.repeat(value)}
@@ -1503,35 +1812,33 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                   </div>
 
                   {/* ═══ Voice + lipsync play button ═══ */}
-                  <div style={{ marginTop: 12, padding: 12, borderRadius: 12, background: 'rgba(15,23,42,0.55)', border: '1px solid rgba(148,163,184,0.12)' }}>
-                    <div style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700, marginBottom: 8 }}>
+                  <div style={{ marginTop: 12, padding: 12, borderRadius: 12, background: palette.sectionBg, border: `1px solid ${palette.sectionBorder}` }}>
+                    <div style={{ fontSize: 10, color: palette.label, textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700, marginBottom: 8 }}>
                       {'\u{1F399}\uFE0F'} Voice Line · TTS + Lipsync
                     </div>
                     <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                       <button
                         onClick={() => { void handlePlayVoice() }}
                         style={{
-                          padding: '8px 14px',
+                          padding: '7px 14px',
                           borderRadius: 8,
                           fontSize: 12,
                           fontWeight: 600,
                           cursor: 'pointer',
-                          background: voicePlaying
-                            ? 'rgba(239,68,68,0.18)'
-                            : 'linear-gradient(135deg, #0891b2, #7c3aed)',
-                          color: voicePlaying ? '#fca5a5' : '#fff',
-                          border: voicePlaying ? '1px solid rgba(239,68,68,0.4)' : 'none',
+                          background: voicePlaying ? palette.stopBg : palette.voiceBg,
+                          color: voicePlaying ? palette.stopText : palette.voiceText,
+                          border: `1px solid ${voicePlaying ? palette.stopBorder : palette.voiceBorder}`,
                           whiteSpace: 'nowrap',
                         }}
                       >
                         {voicePlaying ? '■ stop' : '▶ play voice'}
                       </button>
-                      <div style={{ fontSize: 11, color: '#cbd5e1', fontStyle: 'italic', lineHeight: 1.3 }}>
+                      <div style={{ fontSize: 11, color: palette.text, fontStyle: 'italic', lineHeight: 1.3 }}>
                         &ldquo;{VOICE_LINE}&rdquo;
                       </div>
                     </div>
                     {voiceError && (
-                      <div style={{ marginTop: 8, fontSize: 10, color: '#f87171', fontFamily: 'monospace' }}>
+                      <div style={{ marginTop: 8, fontSize: 10, color: palette.ratingNo, fontFamily: 'monospace' }}>
                         {voiceError}
                       </div>
                     )}
@@ -1552,7 +1859,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                   textAlign: 'center',
                 }}
               >
-                <p style={{ fontSize: mobileLayout ? 11 : 12, color: '#64748b', lineHeight: 1.6 }}>
+                <p style={{ fontSize: mobileLayout ? 11 : 12, color: palette.muted, lineHeight: 1.6 }}>
                   Click an avatar to preview.
                   <br />
                   Double-click to select instantly.

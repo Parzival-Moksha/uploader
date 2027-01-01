@@ -40,6 +40,12 @@ export function bodySolids(world: string, anchors: Iterable<Feet> = []): Solid[]
 export function withBodySolids(world: SolidQuery, moving: readonly Solid[]): SolidQuery {
   return moving.length ? {
     at: (x, z) => [...world.at(x, z), ...moving],
-    surfaces: world.surfaces, groundless: world.groundless, loading: world.loading, hasAuthoredFloors: world.hasAuthoredFloors,
+    surfaces: world.surfaces,
+    groundless: world.groundless,
+    loading: world.loading,
+    hasAuthoredFloors: world.hasAuthoredFloors,
+    groundTiles: world.groundTiles,
+    terrainRelief: world.terrainRelief,
+    renderedGroundPresets: world.renderedGroundPresets,
   } : world
 }

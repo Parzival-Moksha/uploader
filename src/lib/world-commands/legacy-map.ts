@@ -25,6 +25,8 @@ export function legacyMutationToWorldCommand(
       return makeCommand('object.remove', mutation.payload, context, createdAt)
     case 'object_transformed':
       return makeCommand('object.transform', mutation.payload, context, createdAt)
+    case 'object_grab':
+      return makeCommand('object.grab', mutation.payload, context, createdAt)
     case 'behavior_updated':
       return makeCommand('object.behavior.update', mutation.payload, context, createdAt)
 
@@ -44,6 +46,8 @@ export function legacyMutationToWorldCommand(
 
     case 'sky_changed':
       return makeCommand('sky.set', mutation.payload, context, createdAt)
+    case 'spawn_changed':
+      return makeCommand('spawn.set', mutation.payload, context, createdAt)
     case 'ground_changed':
       return makeCommand('ground.setPreset', mutation.payload, context, createdAt)
     case 'ground_painted':
@@ -146,6 +150,8 @@ export function worldCommandToLegacyMutation(command: WorldCommandEnvelope): Wor
 
     case 'sky.set':
       return { kind: 'sky_changed', payload: command.payload }
+    case 'spawn.set':
+      return { kind: 'spawn_changed', payload: command.payload }
     case 'ground.setPreset':
       return { kind: 'ground_changed', payload: command.payload }
     case 'ground.paint':
@@ -217,6 +223,8 @@ export function worldCommandToLegacyMutation(command: WorldCommandEnvelope): Wor
       } }
     case 'placement.vfx':
       return { kind: 'placement_vfx', payload: command.payload }
+    case 'object.grab':
+      return { kind: 'object_grab', payload: command.payload }
     default:
       return null
   }

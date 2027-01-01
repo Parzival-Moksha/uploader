@@ -455,7 +455,8 @@ function HomeGreeting({ line, quietMark }: { line: string; quietMark: boolean })
   )
 }
 
-export function VillageTag({ agentId, name, color, rim, status, statusColor, marker, avatarKey, x, z, keys = false, greeting }: {
+export function VillageTag({ agentId, name, nameRef, color, rim, status, statusColor, marker, avatarKey, x, z, keys = false, greeting }: {
+  nameRef?: React.RefObject<THREE.Mesh>
   greeting?: string
   /** The owner is near it (its T / E / F work): the keys show over its head. */
   keys?: boolean
@@ -544,7 +545,7 @@ export function VillageTag({ agentId, name, color, rim, status, statusColor, mar
               </Text>
             )}
             {plainName && (
-              <Text name="village-tag-name" font={TROIKA_FONT} fontSize={TAG.nameSize * 1.05} color={color} outlineWidth="12%" outlineColor="#000000" anchorX="center" anchorY="bottom" position={[0, TAG.nameAt, 0]} raycast={NO_RAYCAST} material-toneMapped={false}>
+              <Text ref={nameRef} name="village-tag-name" font={TROIKA_FONT} fontSize={TAG.nameSize * 1.05} color={color} outlineWidth="12%" outlineColor="#000000" anchorX="center" anchorY="bottom" position={[0, TAG.nameAt, 0]} raycast={NO_RAYCAST} material-toneMapped={false}>
                 {plainName}
               </Text>
             )}
@@ -552,7 +553,7 @@ export function VillageTag({ agentId, name, color, rim, status, statusColor, mar
         ) : (
           <>
             {statusGeometry && <mesh name="village-tag-status" geometry={statusGeometry} material={tagMaterial} position={[0, TAG.statusAt, 0]} raycast={NO_RAYCAST} />}
-            {nameGeometry && <mesh name="village-tag-name" geometry={nameGeometry} material={tagMaterial} position={[0, TAG.nameAt, 0]} raycast={NO_RAYCAST} />}
+            {nameGeometry && <mesh ref={nameRef} name="village-tag-name" geometry={nameGeometry} material={tagMaterial} position={[0, TAG.nameAt, 0]} raycast={NO_RAYCAST} />}
           </>
         )}
         {/* Finished, not looked at: the quiet tick where a marker would be, still and facing the camera. */}

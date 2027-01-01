@@ -38,6 +38,7 @@ import { showOwnOasisNote } from '@/components/forge/full-oasis-note'
 import { matchesControl } from '@/lib/controls/keybindings'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { GLASS_DISPLAY_STACK, GLASS_FONT_STACK } from '@/components/ui-kit/theme-tokens'
 import { PooledImage, keepImagesAfterWalkable } from '@/lib/ui-kit/image-pool'
 
 /** The slabs' depth, a share of their width (the owner, 24 Nov: "like 20% as deep as they are large"). */
@@ -45,9 +46,11 @@ const TILE_DEPTH = 0.2
 import { ServicesLights } from '@/components/village/ServicesLights'
 import { requestConfigTab } from '@/components/forge/config/config-tab-request'
 import { useLayer } from '@/lib/ui-kit/layers'
-import { KitButton, KitPanel, KitTextField } from '@/components/ui-kit'
+import { usePhoneFullPanel } from '@/lib/phone-panel-lock'
+import { KitButton, KitPanel, KitTextField, useKitStyle } from '@/components/ui-kit'
 import { openOnlineWorlds, useOnlineUI } from '../online/online-ui'
 import { isSlideDeckWorld, worldSettled } from '@/lib/presentation-mode'
+import { isPowerpointSite } from '@/lib/powerpoint-host'
 import { INVITE_AGENT_LINE, INVITE_LINK } from '@/lib/game-menu/invite-text'
 import { sheetFrame } from '@/lib/game-menu/sheet-frame'
 import { useKeyboardInset } from '@/lib/keyboard-inset'
@@ -243,37 +246,73 @@ function MenuTitle({ rect, tiltRef }: { rect: MenuRect; tiltRef: React.RefObject
 
 // ── The screen ─────────────────────────────────────────────────────────────────────────────────
 
+export function readViewMetrics(): { w: number; h: number; safeTop: number; safeBottom: number; safeLeft: number; safeRight: number } {
+  const w = Math.round(window.innerWidth)
+  const h = Math.round(window.innerHeight)
+  let safeTop = 0
+  let safeBottom = 0
+  let safeLeft = 0
+  let safeRight = 0
+  const root = document.querySelector('.ogm-root') as HTMLElement | null
+  if (root) {
+    const cs = getComputedStyle(root)
+    safeTop = Math.max(0, Math.round(parseFloat(cs.getPropertyValue('--ogm-sat')) || 0))
+    safeBottom = Math.max(0, Math.round(parseFloat(cs.getPropertyValue('--ogm-sab')) || 0))
+    safeLeft = Math.max(0, Math.round(parseFloat(cs.getPropertyValue('--ogm-sal')) || 0))
+    safeRight = Math.max(0, Math.round(parseFloat(cs.getPropertyValue('--ogm-sar')) || 0))
+  }
+  return { w, h, safeTop, safeBottom, safeLeft, safeRight }
+}
+
 function useViewSize() {
-  const [size, setSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }))
+  const [size, setSize] = useState(readViewMetrics)
   useEffect(() => {
-    const onResize = () => setSize({ w: window.innerWidth, h: window.innerHeight })
+    const onResize = () => setSize(readViewMetrics())
+    onResize()
     window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+    }
   }, [])
   return size
 }
 
-function GameMenuScreen({ closing }: { closing: boolean }) {
+export function GameMenuScreen({ closing, initialView = 'tiles' }: { closing: boolean; initialView?: 'tiles' | 'invite' | 'feedback' }) {
+  const kit = useKitStyle()
   const prefs = useGameMenu(s => s.prefs)
   const size = useViewSize()
   // The deployed Oasis: Feedback first, no Mindcraft, no Continue (HOSTED_MENU_TILES); local keeps its six.
+  // On powerpoint.04515.xyz omit Character (RPG level/skills/credits) so the menu stays presentation-clean.
   const hosted = useIsHostedOasis()
-  const tiles = hosted ? HOSTED_MENU_TILES : MENU_TILES
+  const powerpointSite = isPowerpointSite()
+  const baseTiles = hosted ? HOSTED_MENU_TILES : MENU_TILES
+  const tiles = powerpointSite ? baseTiles.filter(t => t.id !== 'character') : baseTiles
   const online = useOnlineUI()
   // Scene omits the World Menu entirely on a slide deck.
   const slideDeck = useOasisStore(s => worldSettled(s) && isSlideDeckWorld(s.placedCatalogAssets))
-  const [view, setView] = useState<'tiles' | 'invite' | 'feedback'>('tiles')
+  const [view, setView] = useState<'tiles' | 'invite' | 'feedback'>(initialView)
   // Which line of the invite was copied last ('agent' or 'link'), for the one-tap Copy buttons.
   const [copied, setCopied] = useState<'agent' | 'link' | null>(null)
   // A phone: narrow, or short on a touch screen. Its Feedback and Invite sheets are 80% wide, hang from the top and stay above the keyboard (sheet-frame.ts).
-  const [touch, setTouch] = useState(false)
+  const [touch, setTouch] = useState(() => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
   useEffect(() => { setTouch(window.matchMedia('(pointer: coarse)').matches) }, [])
   // A phone held upright: Multiplayer goes under the cards, clear of the logo and the X (Anorakdev, 28 Dec).
-  const upright = touch && size.w <= 700 && size.h > size.w
+  const uprightView = size.w <= 700 && size.h > size.w
+  const upright = touch && uprightView
+  const short = touch && size.h <= 480
+  const sideways = short && size.w > size.h
   const multiplayer = !hosted && !slideDeck && online
   const below = upright && multiplayer ? 44 : 0
-  const layout = useMemo(() => menuLayout(size.w, size.h, tiles.length, below), [size.w, size.h, tiles.length, below])
-  const short = touch && size.h <= 480
+  const layout = useMemo(
+    () => menuLayout(size.w, size.h, tiles.length, below, {
+      top: size.safeTop,
+      bottom: size.safeBottom,
+      left: size.safeLeft,
+      right: size.safeRight,
+      sidewaysPhone: sideways,
+    }),
+    [size.w, size.h, size.safeTop, size.safeBottom, size.safeLeft, size.safeRight, sideways, tiles.length, below],
+  )
   const compact = size.w <= 700 || short
   const keyboard = useKeyboardInset(compact && view !== 'tiles')
   const sheetInput = { viewW: size.w, viewH: size.h, region: layout.region, compact, short, keyboardOpen: keyboard.open, visibleHeight: keyboard.visibleHeight, offsetTop: keyboard.offsetTop }
@@ -462,7 +501,11 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
   }
 
   const first = layout.tiles[0]
-  const labelSize = Math.max(11, Math.min(21, first.w * 0.075))
+  const labelSize = uprightView
+    ? Math.max(14, Math.min(19.5, Math.min(first.w * 0.092, first.h * 0.085)))
+    : sideways
+      ? Math.max(14.5, Math.min(18.5, Math.min(first.w * 0.068, first.h * 0.11)))
+      : Math.max(11, Math.min(21, first.w * 0.075))
 
   return (
     <div
@@ -471,7 +514,9 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
       className="ogm-root"
       data-closing={closing ? '1' : '0'}
       data-game-menu="open"
-      data-upright={upright ? '' : undefined}
+      data-kit-style={kit}
+      data-upright={uprightView ? '' : undefined}
+      data-sideways={sideways ? '' : undefined}
       onPointerMove={onStageMove}
       onKeyDown={onKeyDown}
       onContextMenu={event => event.preventDefault()}
@@ -482,13 +527,17 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
         <MenuTitle rect={layout.title} tiltRef={titleTiltRef} />
         {/* The agent engine and the page server, green or red; a click opens Settings > Misc (since when, Restart). */}
         <ServicesLights
-          style={{ position: 'absolute', left: 16, top: 16, zIndex: 5, pointerEvents: 'auto' }}
+          style={{ position: 'absolute', left: sideways ? 12 + size.safeLeft : 16, top: sideways ? 10 + size.safeTop : 16, zIndex: 5, pointerEvents: 'auto' }}
           onOpen={() => { useGameMenu.getState().closeMenu(); requestConfigTab('misc'); window.dispatchEvent(new CustomEvent(OPEN_CONFIG_EVENT)) }}
         />
         {view === 'tiles' && multiplayer && (
           <KitButton // A touch screen has the X in that corner: beside it (Citizens, 28 Dec). Upright, under the cards instead.
-            className={`pointer-events-auto absolute z-[5] ${layout.under ? '' : `top-4 max-[700px]:right-2 ${touch ? 'right-[68px] max-[700px]:top-[66px]' : 'right-4 max-[700px]:top-2'}`}`}
-            style={layout.under ? { left: layout.under.x, top: layout.under.y, width: layout.under.w, height: layout.under.h } : undefined}
+            className={`pointer-events-auto absolute z-[5] ${layout.under || sideways ? '' : `top-4 max-[700px]:right-2 ${touch ? 'right-[68px] max-[700px]:top-[66px]' : 'right-4 max-[700px]:top-2'}`}`}
+            style={layout.under
+              ? { left: layout.under.x, top: layout.under.y, width: layout.under.w, height: layout.under.h }
+              : sideways
+                ? { top: 6 + size.safeTop, right: 62 + size.safeRight }
+                : undefined}
             data-menu-action="multiplayer" disabled={closing} title="Open Online Worlds"
             onClick={() => {
               if (clickTimer.current) window.clearTimeout(clickTimer.current)
@@ -606,6 +655,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
  * message, no address or agent string, 6 per visitor per 10 min, 2000 characters). No sound before the request.
  */
 export function FeedbackView({ frame, compact, short, keyboardOpen, onBack }: { frame: { left: number; top: number; width: number; maxHeight: number }; compact: boolean; short: boolean; keyboardOpen: boolean; onBack: () => void }) {
+  const kit = useKitStyle()
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [line, setLine] = useState<{ ok: boolean; text: string } | null>(null)
@@ -660,7 +710,7 @@ export function FeedbackView({ frame, compact, short, keyboardOpen, onBack }: { 
           </KitButton>
           <KitButton data-menu-action="feedback-back" onClick={onBack} style={{ minHeight: 44 }}>Back</KitButton>
         </div>
-        {line && <p className="kit-hint" role="status" style={{ marginTop: 10, fontSize: 12.5, opacity: 1, color: line.ok ? '#9ef0b8' : '#ffb4a4' }}>{line.text}</p>}
+        {line && <p className="kit-hint" role="status" style={{ marginTop: 10, fontSize: 12.5, opacity: 1, color: kit === 'parchment' ? (line.ok ? '#065f46' : '#9f1239') : (line.ok ? '#9ef0b8' : '#ffb4a4') }}>{line.text}</p>}
       </KitPanel>
     </div>
   )
@@ -679,7 +729,8 @@ export function GameMenu() {
   // The tiles' paintings, loaded at page start and kept (image-pool.ts): the menu never opens on empty tiles.
   // Once the world is walkable (image-pool.ts; Perf, 4 Dec: they were among 46 pictures ahead of a stranger's world).
   useEffect(() => {
-    const tiles = hosted ? HOSTED_MENU_TILES : MENU_TILES
+    const baseTiles = hosted ? HOSTED_MENU_TILES : MENU_TILES
+    const tiles = isPowerpointSite() ? baseTiles.filter(t => t.id !== 'character') : baseTiles
     keepImagesAfterWalkable(tiles.map(tile => tilePainting(tile.id)))
   }, [hosted])
   useMenuTriggers()
@@ -688,6 +739,7 @@ export function GameMenu() {
   // The menu layer (src/lib/ui-kit/layers.ts): above Mindcraft, Settings and the panels, below dialogs. Esc closes it
   // when it is the topmost thing (a dialog over it closes first); with nothing open, Esc opens it (useMenuTriggers).
   useLayer('main-menu', 'menu', phase !== 'closed', phase === 'open' ? closeMainMenuWithSound : undefined)
+  usePhoneFullPanel(phase === 'open', 'game-menu')
   // Keep the screen for the short fade while the camera comes back.
   const [shown, setShown] = useState(false)
   useLayoutEffect(() => {
@@ -700,7 +752,8 @@ export function GameMenu() {
 }
 
 const MENU_CSS = `
-.ogm-root { position: fixed; inset: 0; z-index: var(--z-menu); outline: none; font-family: inherit; color: #fff; user-select: none; }
+.ogm-root { position: fixed; inset: 0; z-index: var(--z-menu); outline: none; font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; color: #fff; user-select: none; --ogm-sat: env(safe-area-inset-top, 0px); --ogm-sab: env(safe-area-inset-bottom, 0px); --ogm-sal: env(safe-area-inset-left, 0px); --ogm-sar: env(safe-area-inset-right, 0px); }
+.ogm-root .ogm-sub, .ogm-root .ogm-invite-hint, .ogm-root .ogm-invite-text, .ogm-root .ogm-copy-text { font-family: var(--font-cormorant), 'Palatino Linotype', Palatino, Georgia, serif; }
 .ogm-root[data-closing="1"] { pointer-events: none; }
 .ogm-backdrop {
   position: absolute; inset: 0;
@@ -770,6 +823,12 @@ const MENU_CSS = `
 .ogm-label::after { content: ''; display: block; width: 2.2em; height: 0.16em; margin-top: 0.35em; border-radius: 1em; background: var(--ogm-accent); transition: width 180ms ease-out; }
 .ogm-slot:hover .ogm-label::after, .ogm-slot:has(.ogm-tile:focus-visible) .ogm-label::after { width: 4.6em; }
 .ogm-sub { font-size: 0.62em; font-weight: 600; line-height: 1.25; letter-spacing: 0.03em; color: rgba(255, 255, 255, 0.78); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ogm-root[data-upright] .ogm-text { left: 0.72em; right: 0.72em; bottom: 0.65em; gap: 0.22em; }
+.ogm-root[data-upright] .ogm-label { letter-spacing: 0.08em; line-height: 1.12; }
+.ogm-root[data-upright] .ogm-sub { font-size: 0.72em; line-height: 1.25; color: rgba(255, 255, 255, 0.86); }
+.ogm-root[data-sideways] .ogm-text { left: 0.7em; right: 0.7em; bottom: 0.58em; gap: 0.2em; }
+.ogm-root[data-sideways] .ogm-label { letter-spacing: 0.08em; line-height: 1.12; }
+.ogm-root[data-sideways] .ogm-sub { font-size: max(11px, 0.72em); line-height: 1.25; color: rgba(255, 255, 255, 0.86); }
 
 .ogm-invite { position: absolute; pointer-events: auto; overflow: auto; box-sizing: border-box; padding: 22px 24px; border-radius: 14px; border: 1px solid rgba(255, 157, 122, 0.5); background: rgba(20, 10, 16, 0.92); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6); animation: ogmTileIn 300ms ease-out both; user-select: text; }
 .ogm-invite-title { font-weight: 900; letter-spacing: 0.14em; text-transform: uppercase; font-size: 16px; color: #ffc9ae; }
@@ -804,10 +863,90 @@ const MENU_CSS = `
 }
 .ogm-close:hover { border-color: rgba(255, 214, 130, 0.75); background: rgba(24, 28, 42, 0.88); transform: scale(1.06); }
 .ogm-close:active { transform: scale(0.95); }
-@media (max-width: 700px) { .ogm-close { right: 10px; top: 10px; } }
+@media (max-width: 700px) { .ogm-close { right: max(10px, env(safe-area-inset-right, 0px)); top: calc(10px + env(safe-area-inset-top, 0px)); } }
+.ogm-root[data-sideways] .ogm-close { right: calc(10px + var(--ogm-sar, 0px)); top: calc(6px + var(--ogm-sat, 0px)); }
 
 .ogm-foot { position: absolute; left: 0; right: 0; text-align: center; font-size: 11.5px; letter-spacing: 0.16em; text-transform: uppercase; color: rgba(255, 255, 255, 0.55); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9); }
 .ogm-foot kbd { display: inline-block; margin-right: 0.6em; padding: 2px 7px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(0, 0, 0, 0.45); font: inherit; color: #fff; }
+
+/* Visible keyboard focus across all 4 themes inside Main Game Menu. */
+.ogm-root .ogm-btn:focus-visible, .ogm-root .ogm-close:focus-visible { outline: 2px solid #f0d78a; outline-offset: 2px; }
+.ogm-root .ogm-feedback-wrap :is(textarea, input):is(:focus, :focus-visible) { border-color: #f0d78a !important; box-shadow: 0 0 0 2px rgba(240, 215, 138, 0.34) !important; outline: none; }
+
+/* ── Terminal theme ────────────────────────────────────────────────────────────────────────── */
+.ogm-root[data-kit-style="terminal"] { font-family: var(--font-jetbrains-mono), ui-monospace, 'Cascadia Mono', Consolas, monospace; }
+.ogm-root[data-kit-style="terminal"] .ogm-backdrop { background: radial-gradient(ellipse 75% 70% at 50% 52%, rgba(4, 16, 9, 0.56) 0%, rgba(2, 6, 4, 0.88) 100%); }
+.ogm-root[data-kit-style="terminal"] .ogm-face { border-radius: 0; border-color: #22c55e; background: #050b07; box-shadow: inset 0 0 0 1px rgba(34, 197, 94, 0.24); }
+.ogm-root[data-kit-style="terminal"] .ogm-side-t { background: linear-gradient(180deg, #166534, #052e16); }
+.ogm-root[data-kit-style="terminal"][data-upright] .ogm-side-t { background: linear-gradient(180deg, #0b3a1e, #051c0e); }
+.ogm-root[data-kit-style="terminal"] .ogm-side-b { background: linear-gradient(0deg, #072613, #031109); }
+.ogm-root[data-kit-style="terminal"] .ogm-side-l { background: linear-gradient(90deg, #14532d, #052e16); }
+.ogm-root[data-kit-style="terminal"] .ogm-side-r { background: linear-gradient(270deg, #14532d, #052e16); }
+.ogm-root[data-kit-style="terminal"] .ogm-label { color: #dcfce7; font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; }
+.ogm-root[data-kit-style="terminal"] .ogm-sub { color: #86efac; }
+.ogm-root[data-kit-style="terminal"] .ogm-close { border-radius: 0; border-color: #22c55e; background: rgba(5, 11, 7, 0.92); color: #4ade80; }
+.ogm-root[data-kit-style="terminal"] .ogm-close:hover { border-color: #fbbf24; color: #fbbf24; background: #191406; }
+.ogm-root[data-kit-style="terminal"] .ogm-foot { color: rgba(184, 248, 200, 0.85); }
+.ogm-root[data-kit-style="terminal"] .ogm-foot kbd { border-radius: 0; border-color: #22c55e; background: #050b07; color: #4ade80; }
+.ogm-root[data-kit-style="terminal"] .ogm-invite { border-radius: 0; border-color: #22c55e; background: rgba(5, 11, 7, 0.96); }
+.ogm-root[data-kit-style="terminal"] .ogm-invite-title { color: #4ade80; }
+.ogm-root[data-kit-style="terminal"] .ogm-invite-hint { color: #86efac; }
+.ogm-root[data-kit-style="terminal"] .ogm-copy-row { border-radius: 0; border-color: rgba(34, 197, 94, 0.42); background: #030805; }
+.ogm-root[data-kit-style="terminal"] .ogm-copy-text { color: #dcfce7; }
+.ogm-root[data-kit-style="terminal"] .ogm-btn { border-radius: 0; border-color: #22c55e; background: #07140c; color: #b8f8c8; }
+.ogm-root[data-kit-style="terminal"] .ogm-btn-main { border-color: #86efac; background: #22c55e; color: #041108; font-weight: 800; }
+.ogm-root[data-kit-style="terminal"] .ogm-btn:focus-visible, .ogm-root[data-kit-style="terminal"] .ogm-close:focus-visible { outline-color: #fbbf24; }
+.ogm-root[data-kit-style="terminal"] .ogm-feedback-wrap :is(textarea, input):is(:focus, :focus-visible) { border-color: #fbbf24 !important; box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.36) !important; }
+
+/* ── Parchment theme ───────────────────────────────────────────────────────────────────────── */
+.ogm-root[data-kit-style="parchment"] { font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; }
+.ogm-root[data-kit-style="parchment"] .ogm-backdrop { background: radial-gradient(ellipse 75% 70% at 50% 52%, rgba(44, 30, 14, 0.36) 0%, rgba(24, 16, 8, 0.7) 100%); }
+.ogm-root[data-kit-style="parchment"] .ogm-face { border-color: #8a5e2b; background: #26180b; box-shadow: inset 0 0 0 1px rgba(246, 232, 198, 0.48); }
+.ogm-root[data-kit-style="parchment"] .ogm-side-t { background: linear-gradient(180deg, #b88d55, #7a5428); }
+.ogm-root[data-kit-style="parchment"][data-upright] .ogm-side-t { background: linear-gradient(180deg, #5e3f1d, #3a250e); }
+.ogm-root[data-kit-style="parchment"] .ogm-side-b { background: linear-gradient(0deg, #4f3417, #2b1a09); }
+.ogm-root[data-kit-style="parchment"] .ogm-side-l { background: linear-gradient(90deg, #9b713d, #5c3d1b); }
+.ogm-root[data-kit-style="parchment"] .ogm-side-r { background: linear-gradient(270deg, #9b713d, #5c3d1b); }
+.ogm-root[data-kit-style="parchment"] .ogm-label { color: #fbf3df; }
+.ogm-root[data-kit-style="parchment"] .ogm-sub { color: rgba(251, 243, 223, 0.88); }
+.ogm-root[data-kit-style="parchment"] .ogm-close { border-color: #6e4a22; background: rgba(242, 230, 202, 0.94); color: #241608; box-shadow: 0 6px 20px rgba(24, 14, 5, 0.35); }
+.ogm-root[data-kit-style="parchment"] .ogm-close:hover { border-color: #9a3412; background: #faf1db; }
+.ogm-root[data-kit-style="parchment"] .ogm-foot { color: rgba(251, 243, 223, 0.86); }
+.ogm-root[data-kit-style="parchment"] .ogm-foot kbd { border-color: #6e4a22; background: rgba(242, 230, 202, 0.94); color: #241608; text-shadow: none; }
+.ogm-root[data-kit-style="parchment"] .ogm-invite { border: 1px solid rgba(107, 68, 35, 0.45); border-top: 5px solid #5c3818; border-bottom: 5px solid #5c3818; border-radius: 4px; background: linear-gradient(180deg, rgba(250, 238, 210, 0.96) 0%, rgba(232, 212, 172, 0.98) 100%); color: #241608; box-shadow: inset 0 2px 0 rgba(218, 178, 96, 0.72), inset 0 -2px 0 rgba(218, 178, 96, 0.72), 0 18px 46px rgba(20, 12, 4, 0.52); }
+.ogm-root[data-kit-style="parchment"] .ogm-invite-title { color: #5c2d0c; }
+.ogm-root[data-kit-style="parchment"] .ogm-invite-hint { color: #4a3216; }
+.ogm-root[data-kit-style="parchment"] .ogm-copy-row { border-color: rgba(110, 74, 34, 0.38); background: rgba(110, 74, 34, 0.09); }
+.ogm-root[data-kit-style="parchment"] .ogm-copy-text { color: #241608; }
+.ogm-root[data-kit-style="parchment"] .ogm-btn { border-color: #6e4a22; background: #f2e5c6; color: #241608; }
+.ogm-root[data-kit-style="parchment"] .ogm-btn:hover { background: #faf1db; }
+.ogm-root[data-kit-style="parchment"] .ogm-btn-main { border-color: #7c2d12; background: #8a3412; color: #fff8ec; }
+.ogm-root[data-kit-style="parchment"] .ogm-btn-main:hover { background: #9a3412; }
+.ogm-root[data-kit-style="parchment"] .ogm-btn:focus-visible, .ogm-root[data-kit-style="parchment"] .ogm-close:focus-visible { outline-color: #9a3412; }
+.ogm-root[data-kit-style="parchment"] .ogm-feedback-wrap :is(textarea, input):is(:focus, :focus-visible) { border-color: #9a3412 !important; box-shadow: 0 0 0 2px rgba(154, 52, 18, 0.34) !important; }
+
+/* ── Glass theme ───────────────────────────────────────────────────────────────────────────── */
+.ogm-root[data-kit-style="glass"], .ogm-root[data-kit-style="glass"] :is(.ogm-sub, .ogm-invite-hint, .ogm-invite-text, .ogm-copy-text) { font-family: ${GLASS_FONT_STACK}; }
+.ogm-root[data-kit-style="glass"] :is(.ogm-title, .ogm-invite-title, .ogm-btn) { font-family: ${GLASS_DISPLAY_STACK}; letter-spacing: 0.06em; text-transform: uppercase; }
+.ogm-root[data-kit-style="glass"] .ogm-backdrop { background: radial-gradient(ellipse 75% 70% at 50% 52%, rgba(8, 16, 30, 0.42) 0%, rgba(4, 9, 18, 0.74) 100%); }
+.ogm-root[data-kit-style="glass"] .ogm-face { border-color: rgba(165, 220, 255, 0.44); background: #091220; box-shadow: inset 0 0 0 1px rgba(200, 234, 255, 0.14); }
+.ogm-root[data-kit-style="glass"] .ogm-side-t { background: linear-gradient(180deg, #6888aa, #38506b); }
+.ogm-root[data-kit-style="glass"][data-upright] .ogm-side-t { background: linear-gradient(180deg, #2b3e54, #1b2838); }
+.ogm-root[data-kit-style="glass"] .ogm-side-b { background: linear-gradient(0deg, #1f3042, #121c29); }
+.ogm-root[data-kit-style="glass"] .ogm-side-l { background: linear-gradient(90deg, #527090, #2b3e54); }
+.ogm-root[data-kit-style="glass"] .ogm-side-r { background: linear-gradient(270deg, #527090, #2b3e54); }
+.ogm-root[data-kit-style="glass"] .ogm-close { border-color: rgba(165, 220, 255, 0.44); background: rgba(12, 20, 32, 0.82); color: #eef7ff; }
+.ogm-root[data-kit-style="glass"] .ogm-foot { color: rgba(226, 242, 255, 0.8); }
+.ogm-root[data-kit-style="glass"] .ogm-foot kbd { border-color: rgba(165, 220, 255, 0.46); background: rgba(12, 20, 32, 0.82); color: #eef7ff; }
+.ogm-root[data-kit-style="glass"] .ogm-invite { border-color: rgba(165, 220, 255, 0.42); background: rgba(12, 20, 32, 0.88); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.ogm-root[data-kit-style="glass"] .ogm-invite-title { color: #b8e3ff; }
+.ogm-root[data-kit-style="glass"] .ogm-invite-hint { color: rgba(226, 242, 255, 0.8); }
+.ogm-root[data-kit-style="glass"] .ogm-copy-row { border-color: rgba(165, 220, 255, 0.24); background: rgba(6, 12, 22, 0.56); }
+.ogm-root[data-kit-style="glass"] .ogm-copy-text { color: #eef7ff; }
+.ogm-root[data-kit-style="glass"] .ogm-btn { border-color: rgba(165, 220, 255, 0.36); background: rgba(18, 30, 46, 0.72); color: #eef7ff; }
+.ogm-root[data-kit-style="glass"] .ogm-btn-main { border-color: rgba(143, 211, 255, 0.72); background: rgba(56, 132, 196, 0.34); color: #f5fbff; }
+.ogm-root[data-kit-style="glass"] .ogm-btn:focus-visible, .ogm-root[data-kit-style="glass"] .ogm-close:focus-visible { outline-color: #8fd3ff; }
+.ogm-root[data-kit-style="glass"] .ogm-feedback-wrap :is(textarea, input):is(:focus, :focus-visible) { border-color: rgba(143, 211, 255, 0.92) !important; box-shadow: 0 0 0 2px rgba(143, 211, 255, 0.36) !important; }
 
 @media (prefers-reduced-motion: reduce) {
   .ogm-slot, .ogm-title, .ogm-invite, .ogm-backdrop { animation: none; }

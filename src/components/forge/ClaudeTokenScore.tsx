@@ -12,7 +12,7 @@
 import { useEffect, useState } from 'react'
 import { loadCachedJson, persistCachedJson, useCachedJson } from '@/lib/cached-json'
 
-import { ClaudePlanLimits, USAGE_URL } from './ClaudePlanLimits'
+import { ClaudePlanLimits, USAGE_URL, useAgyPlanLimits } from './ClaudePlanLimits'
 import type { PlanLimits as RuntimeLimits } from '@/lib/agent-usage'
 import { FAMILY_COLOR, FAMILY_LABEL, FAMILY_ORDER, TokenDailyChart, type ChartDay } from './TokenDailyChart'
 
@@ -86,7 +86,7 @@ function DayPanel({ d, onClose }: { d: ChartDay; onClose: () => void }) {
 }
 
 /** One agent: its all-time tokens beside its name, today's, and its four parts (a dash where it records none). */
-function RuntimeRow({ r }: { r: Runtime }) {
+function RuntimeRow({ r, hideFallbackLimit = false }: { r: Runtime; hideFallbackLimit?: boolean }) {
   if (r.counting) return <div className="text-[12px] text-white/50" data-token-counting={r.runtime}><span className="text-[13px] text-cyan-200/85">{r.label}</span> · counting{r.counting.total ? ` ${r.counting.done}/${r.counting.total}` : ''}…</div>
   if (r.absent) return <div className="text-[12px] text-white/40"><span className="text-white/60">{r.label}</span> · not on this machine</div>
   return (
@@ -102,7 +102,7 @@ function RuntimeRow({ r }: { r: Runtime }) {
         <span>read from cache <b className="font-mono text-white/85">{part(r.allTime.cacheRead)}</b></span>
         <span>cache written <b className="font-mono text-white/85">{part(r.allTime.cacheWrite)}</b></span>
       </div>
-      {r.runtime !== 'codex' && r.limits?.told === false && <div className="mt-1 text-[12px] text-amber-200/80" data-plan-told="false">{r.limits.why}</div>}
+      {!hideFallbackLimit && r.runtime !== 'codex' && r.limits?.told === false && <div className="mt-1 text-[12px] text-amber-200/80" data-plan-told="false">{r.limits.why}</div>}
     </div>
   )
 }
@@ -151,6 +151,8 @@ export function ClaudeTokenScore() {
 
   // Show plan readings even with no Claude transcript history.
   const runtimes = summary?.runtimes || []
+  const agyPlan = useAgyPlanLimits()
+  const agyPlanSettled = agyPlan !== undefined
   const plans = <ClaudePlanLimits runtimes={runtimes} />
   if (!summary || (!anything(summary.allTime) && !summary.indexing && !counting && !runtimes.some(r => partsAll(r.allTime)))) return plans
   const everyAgent = runtimes.length > 1
@@ -189,7 +191,7 @@ export function ClaudeTokenScore() {
       {everyAgent && (
         <div className="mt-3 space-y-2 border-t border-white/10 pt-2">
           <p className="text-[11px] font-bold uppercase tracking-wider text-cyan-300/80">By agent, all time</p>
-          {runtimes.map(r => <RuntimeRow key={r.runtime} r={r} />)}
+          {runtimes.map(r => <RuntimeRow key={r.runtime} r={r} hideFallbackLimit={r.runtime === 'gemini' && agyPlanSettled} />)}
         </div>
       )}
       {!counting && summary.days7 && <TokenDailyChart title={everyAgent ? 'Every agent · last 7 days' : 'Last 7 days'} days={withRuntimes(summary.days7, runtimes)} style="week" onPickDay={setPickedDay} picked={pickedDay} />}

@@ -49,9 +49,9 @@ const GARDEN_THEME: HallTheme = {
   groundPresetId: 'grass',
   aisleTile: 'marble',
   edgeTile: 'cobble',
-  ambient: { color: '#ffe4e6', intensity: 0.75 },
-  sun: { color: '#fff1d6', intensity: 1.25 },
-  finishLight: { color: '#fda4af', intensity: 2.2 },
+  ambient: { color: '#ffe8eb', intensity: 0.88 },
+  sun: { color: '#fff3db', intensity: 1.35 },
+  finishLight: { color: '#fda4af', intensity: 2.5 },
 }
 
 const ARENA_THEME: HallTheme = {
@@ -63,12 +63,12 @@ const ARENA_THEME: HallTheme = {
   accents: ['#22d3ee', '#e879f9', '#a3e635', '#facc15', '#fb7185'],
   crystal: '#67e8f9',
   skyBackgroundId: 'aurora_night',
-  groundPresetId: 'metal',
+  groundPresetId: 'grass',
   aisleTile: 'concrete',
   edgeTile: 'metal',
-  ambient: { color: '#7dd3fc', intensity: 0.5 },
-  sun: { color: '#a5b4fc', intensity: 0.7 },
-  finishLight: { color: '#22d3ee', intensity: 3.2 },
+  ambient: { color: '#c8e4ff', intensity: 0.88 },
+  sun: { color: '#e2ecff', intensity: 1.3 },
+  finishLight: { color: '#22d3ee', intensity: 3.4 },
 }
 
 let entry = 7100000

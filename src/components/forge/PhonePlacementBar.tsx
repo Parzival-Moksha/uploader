@@ -25,7 +25,7 @@ export function PhonePlacementBar() {
           Reserve the wrapped bar's height for the quest even when the engine warning is absent. */}
       <style>{`
         @media (max-width: 700px) {
-          [data-mobile-fullscreen] { display: none !important; }
+          [data-mobile-fullscreen], [data-mobile-map] { display: none !important; }
         }
         @media (max-width: 700px) and (orientation: portrait) {
           body [data-engine-retry], body [data-first-quests]:not([data-first-quests="welcome"]) {

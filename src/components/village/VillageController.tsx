@@ -24,6 +24,7 @@ import { MarkdownReader } from '../forge/lazy-panels'
 import { closeMdReader, getMdReaderTarget, subscribeMdReader } from '../../lib/village/md-reader'
 import { VillageMissionReader } from './VillageMissionReader'
 import { WorkVowHud } from './WorkVowHud'
+import { isGoogleFormWorldObjects } from '../../lib/spatial-web'
 import { showNotice } from '../forge/GlobalNotice'
 import { PERMISSION_REMIND_MS, permissionLead } from '../../lib/village/village-decisions'
 import {
@@ -265,6 +266,7 @@ export function VillageController() {
   }, [])
 
   const mdTarget = useSyncExternalStore(subscribeMdReader, getMdReaderTarget, () => null)
+  const isFormWorld = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
 
   // The one full-screen picture viewer (it portals itself into <body>), and the mission wall's prompt and reader.
   return (
@@ -273,11 +275,9 @@ export function VillageController() {
       {mdTarget && <MarkdownReader onLazyError={closeMdReader} />}
       <VillageMissionReader />
       {/* Who is on the way to him (come when done), each with a wave-off. */}
-      <VillageComingStrip />
-      {/* The Mindcraft work counter, bottom left: today's time and the agents' hours. A vow (a daily goal, its
-          countdown and its stakes) shows only for someone who made one, so the packaged Oasis counts from the first
-          minute without greeting a newcomer with "3 h to go" (no vow in a fresh book; work-vow.ts). */}
-      <WorkVowHud />
+      {!isFormWorld && <VillageComingStrip />}
+      {/* The Mindcraft work counter, bottom left: hidden in Google Form worlds so forms stay bare. */}
+      {!isFormWorld && <WorkVowHud />}
     </>
   )
 }

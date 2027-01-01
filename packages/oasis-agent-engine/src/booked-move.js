@@ -26,7 +26,8 @@ export function cleanBooking(b) {
 
 /** True when the agent is at a pause and has a booking: the move runs now. */
 export function bookingDue(agent) {
-  return Boolean(agent && agent.bookedMove && typeof agent.isIdle === 'function' && agent.isIdle() && !agent.movingNow);
+  return Boolean(agent && agent.bookedMove && !agent.switchingNow && !agent.movingOff && !agent.movingNow &&
+    typeof agent.isIdle === 'function' && agent.isIdle());
 }
 
 /** The thread lines. */

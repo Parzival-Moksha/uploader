@@ -18,6 +18,7 @@ import {
   type MultiplayerRoomPlayer,
 } from '@/lib/multiplayer-room-client'
 import { worldMutationBus, type WorldMutation } from '@/lib/world-mutation-bus'
+import { applyRemoteObjectGrab, clearPeerGrab, setLocalGrabHolder } from '@/lib/forge/ultrahand-bridge'
 import { worldCommandToLegacyMutation } from '@/lib/world-commands/legacy-map'
 import { colorForPlayerId as colorForId } from '@/lib/multiplayer-color'
 import {
@@ -63,6 +64,7 @@ import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
 import { useBodySolid } from '@/lib/forge/use-body-solid'
 import { createRemotePowerjumpTracker, registerPowerjumpTarget, resolveRemoteElevation } from '@/lib/forge/powerjump-signal'
 import { playSkyLeapLandSound, playSkyLeapSound } from '@/lib/forge/sky-leap-sound'
+import { setRemoteMapPlayers } from '@/lib/map/remote-players'
 
 // 15 a second, the room's patch rate (28 Nov: 30 a second from each of 100 visitors saturated the deployed box).
 const INPUT_SEND_INTERVAL_MS = 66
@@ -722,10 +724,13 @@ export function MultiplayerPresenceLayer() {
       } else if (mutation.kind === 'object_updated') {
         store.applyRemoteCatalogUpdate(mutation.payload.id, mutation.payload.updates)
       } else if (mutation.kind === 'object_removed') {
+        clearPeerGrab(mutation.payload.id)
         applyRemoteObjectRemoval(mutation.payload.id, mutation.payload.linkedAvatarIds)
       } else if (mutation.kind === 'object_transformed') {
         const { id, position, rotation, scale } = mutation.payload
         store.applyRemoteObjectTransform(id, { position, rotation, scale })
+      } else if (mutation.kind === 'object_grab') {
+        applyRemoteObjectGrab(mutation.payload)
       } else if (mutation.kind === 'crafted_scene_added') {
         store.applyRemoteCraftedScene(mutation.payload)
       } else if (mutation.kind === 'crafted_scene_updated') {
@@ -748,6 +753,8 @@ export function MultiplayerPresenceLayer() {
         store.spawnMarchOrderVfx(mutation.payload.position)
       } else if (mutation.kind === 'sky_changed') {
         store.applyRemoteSkyChange(mutation.payload.skyBackgroundId)
+      } else if (mutation.kind === 'spawn_changed') {
+        store.applyRemoteSpawnChange(mutation.payload.spawn)
       } else if (mutation.kind === 'ground_changed') {
         store.applyRemoteGroundChange(mutation.payload.groundPresetId)
       } else if (mutation.kind === 'ground_painted') {
@@ -767,6 +774,7 @@ export function MultiplayerPresenceLayer() {
       } else if (mutation.kind === 'light_added') {
         store.applyRemoteLightAdded(mutation.payload.light)
       } else if (mutation.kind === 'light_removed') {
+        clearPeerGrab(mutation.payload.id)
         store.applyRemoteLightRemoved(mutation.payload.id)
       } else if (mutation.kind === 'light_updated') {
         store.applyRemoteLightUpdated(mutation.payload.id, mutation.payload.updates)
@@ -844,6 +852,7 @@ export function MultiplayerPresenceLayer() {
         setPlayers,
         setConnection: next => {
           connectionRef.current = next
+          setLocalGrabHolder(next?.sessionId ?? null)
           resetPose()
           if (next) {
             // Flush any avatar change (e.g. /api/profile finishing) that happened while the socket was connecting.
@@ -864,6 +873,7 @@ export function MultiplayerPresenceLayer() {
       return () => {
         stopCollab()
         connectionRef.current = null
+        setLocalGrabHolder(null)
         resetPose()
       }
     }
@@ -971,6 +981,7 @@ export function MultiplayerPresenceLayer() {
             worldMutationBus.setSender(null)
             setWorldChatSender(null)
             setWorldChatLocalSessionId(null)
+            setLocalGrabHolder(null)
             connectionRef.current = null
             useOasisStore.getState().setWorldCommandAuthority(null)
           }
@@ -998,6 +1009,7 @@ export function MultiplayerPresenceLayer() {
         // The room chip (RoomChip) shows which room of this world this is and lets you move to another.
         useRoomChip.getState().setRoom(activeWorldId, next.roomId, next.sessionId)
         setWorldChatLocalSessionId(next.sessionId)
+        setLocalGrabHolder(next.sessionId)
         setWorldChatSender(input => next.sendChat(input))
         useOasisStore.getState().setWorldCommandAuthority({
           worldId: activeWorldId,
@@ -1015,8 +1027,8 @@ export function MultiplayerPresenceLayer() {
           sendCommand: command => next.sendCommand(command),
           sendMutation: mutation => next.sendMutation(mutation),
           isLive: () => !disposed && connectionRef.current === next,
-          markSubmitted: commandId => useOasisStore.getState().markWorldCommandSubmitted(activeWorldId, commandId),
-          markSettled: (commandId, outcome) => useOasisStore.getState().markWorldCommandSettled(activeWorldId, commandId, outcome),
+          markSubmitted: (commandId, kind) => useOasisStore.getState().markWorldCommandSubmitted(activeWorldId, commandId, kind),
+          markSettled: (commandId, outcome, kind) => useOasisStore.getState().markWorldCommandSettled(activeWorldId, commandId, outcome, kind),
           saveWorldState: () => useOasisStore.getState().saveWorldState(),
           requestRecovery: requestCommandRejectRecovery,
           terrainResetEpoch,
@@ -1055,6 +1067,7 @@ export function MultiplayerPresenceLayer() {
         worldMutationBus.setSender(null)
         setWorldChatSender(null)
         setWorldChatLocalSessionId(null)
+        setLocalGrabHolder(null)
         connectionRef.current = null
         useOasisStore.getState().setWorldCommandAuthority(null)
       }
@@ -1158,6 +1171,22 @@ export function MultiplayerPresenceLayer() {
     lastSentAnimStateRef.current = animState
     lastSentAtRef.current = now
   })
+
+  // Publish live remote human players to the lightweight world-map bridge (zero frames when map is closed).
+  useEffect(() => {
+    const mapPeers = players
+      .filter(p => !p.isAgent && Array.isArray(p.position) && Number.isFinite(p.position[0]) && Number.isFinite(p.position[2]))
+      .map(p => ({
+        id: p.sessionId,
+        name: resolveVisitorDisplayName(p.playerId || p.sessionId, { profileName: p.displayName }),
+        x: p.position[0],
+        z: p.position[2],
+        color: p.color || colorForId(p.playerId || p.sessionId),
+      }))
+    setRemoteMapPlayers(mapPeers)
+  }, [players])
+
+  useEffect(() => () => setRemoteMapPlayers([]), [])
 
   // Sync read-only remote agent card when agents enter/leave or slot identity changes, and cap VRM bodies to nearest 8 on phones & link visitors.
   useEffect(() => {

@@ -10,7 +10,7 @@
 
 import type { WorldMutation } from '../world-mutation-bus'
 import { legacyMutationToWorldCommand } from './legacy-map'
-import { commandTouchesDurableWorldState, type WorldCommandEnvelope, type WorldEventEnvelope } from './types'
+import { commandTouchesDurableWorldState, type WorldCommandEnvelope, type WorldCommandKind, type WorldEventEnvelope } from './types'
 import { createDurableRetryGate } from './durable-retry'
 
 /** A durable change the room refused for its rate limit is sent again this many times, this far apart (times the try). */
@@ -89,8 +89,8 @@ export interface RoomCommandSenderDeps {
   sendMutation: (mutation: WorldMutation) => void
   /** This connection is still the live one. */
   isLive: () => boolean
-  markSubmitted: (commandId: string) => void
-  markSettled: (commandId: string, outcome: CommandSettleOutcome) => void
+  markSubmitted: (commandId: string, kind?: WorldCommandKind) => void
+  markSettled: (commandId: string, outcome: CommandSettleOutcome, kind?: WorldCommandKind) => void
   saveWorldState: () => void
   requestRecovery: () => void
   /** The count of relief resets seen on the page (lib/forge/terrain-reset-epoch.ts). */
@@ -122,12 +122,13 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
       return
     }
     const commandIsDurable = commandTouchesDurableWorldState(command.kind)
-    if (commandIsDurable) deps.markSubmitted(command.id)
+    const allowLegacyFallback = command.kind !== 'spawn.set'
+    if (commandIsDurable) deps.markSubmitted(command.id, command.kind)
     // A relief stamp belongs to the relief between two resets: after a newer reset it is dropped, not sent.
     const stampEpoch = command.kind === 'terrain.brush' ? deps.terrainResetEpoch() : null
     const overtakenByReset = () => stampEpoch !== null && stampEpoch !== deps.terrainResetEpoch()
-    const dropSuperseded = () => deps.markSettled(command.id, 'superseded')
-    const dropAbandoned = () => deps.markSettled(command.id, 'rejected')
+    const dropSuperseded = () => deps.markSettled(command.id, 'superseded', command.kind)
+    const dropAbandoned = () => deps.markSettled(command.id, 'rejected', command.kind)
     const dropFromGate = () => {
       if (overtakenByReset()) dropSuperseded()
       else {
@@ -139,7 +140,7 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
     const legacyFallback = () => {
       try {
         if (commandIsDurable) {
-          deps.markSettled(command.id, 'legacy')
+          deps.markSettled(command.id, 'legacy', command.kind)
           clearRetryingRejected(deps.worldId, command.id)
         }
         deps.sendMutation(mutation)
@@ -181,7 +182,7 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
               }
               if (gate.stillNewest(seq)) { attemptSend(attempt + 1); return }
               warn('[oasis-room] refused change overtaken by a newer one; loading the world again:', command.kind)
-              deps.markSettled(command.id, 'rejected')
+              deps.markSettled(command.id, 'rejected', command.kind)
               clearRetryingRejected(deps.worldId, command.id)
               gate.release()
               deps.requestRecovery()
@@ -197,7 +198,7 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
             return
           }
           if (commandIsDurable) {
-            deps.markSettled(command.id, event.kind === 'command.accepted' ? 'accepted' : 'rejected')
+            deps.markSettled(command.id, event.kind === 'command.accepted' ? 'accepted' : 'rejected', command.kind)
             clearRetryingRejected(deps.worldId, command.id)
           }
           if (event.kind === 'command.accepted' && releasedAbandoned) {
@@ -208,17 +209,17 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
             // A refused live point or effect changed nothing saved: no reload (16 Dec, each refused stroke point
             // loaded the world again and took the stroke being drawn with it).
             if (!commandIsDurable && !shouldFallbackToLegacyMutation(event.error)) return
-            if (shouldFallbackToLegacyMutation(event.error)) legacyFallback()
+            if (allowLegacyFallback && shouldFallbackToLegacyMutation(event.error)) legacyFallback()
             else deps.requestRecovery()
           }
         }).catch(error => {
           warn('[oasis-room] command send failed:', command.kind, error)
           if (commandIsDurable && attempt > 0) gate.release()
-          if (shouldFallbackAfterCommandSendError(error)) {
+          if (allowLegacyFallback && shouldFallbackAfterCommandSendError(error)) {
             legacyFallback()
           } else {
             if (!commandIsDurable) return
-            deps.markSettled(command.id, 'rejected')
+            deps.markSettled(command.id, 'rejected', command.kind)
             clearRetryingRejected(deps.worldId, command.id)
             deps.requestRecovery()
           }

@@ -43,11 +43,17 @@ const realEnv = (): Env => ({
   read: (file) => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } },
 })
 
-function onPath(e: Env, names: string[]): string {
+/** Matches packages/oasis-agent-engine/src/signin.js isDesktopAppClaude so desktop claude.exe is never counted as the CLI. */
+export function isDesktopClaudeBinary(file: string): boolean {
+  const normalized = String(file || '').replace(/\//g, '\\')
+  return /\\WindowsApps\\Claude_|\\Claude-Data\\|\\Claude\.app\\|\\AnthropicClaude\\/i.test(normalized)
+}
+
+function onPath(e: Env, names: string[], skip?: (file: string) => boolean): string {
   const dirs = (e.env.PATH || e.env.Path || '').split(e.platform === 'win32' ? ';' : ':').filter(Boolean)
   for (const dir of dirs) for (const name of names) {
     const file = path.join(dir, name)
-    if (e.exists(file)) return file
+    if (e.exists(file) && !(skip && skip(file))) return file
   }
   return ''
 }
@@ -61,7 +67,7 @@ const inOneLine = (guide: Guide) => `${guide.say} \`${guide.line}\``
 
 export function claudeState(e: Env = realEnv()): RuntimeState {
   const names = e.platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude']
-  const found = Boolean(e.env.OASIS_CLAUDE_BIN) || Boolean(onPath(e, names))
+  const found = Boolean(e.env.OASIS_CLAUDE_BIN) || Boolean(onPath(e, names, isDesktopClaudeBinary))
     || e.exists(path.join(e.home, '.local', 'bin', e.platform === 'win32' ? 'claude.exe' : 'claude'))
   if (!found) return { ready: false, missing: inOneLine(installGuide('claude', systemOf(e.platform))) }
   return { ready: true, missing: '' }
@@ -73,23 +79,36 @@ function codexAdapterFound(e: Env): boolean {
   return e.exists(path.join(codexAdapterHome(e.home), ...inside)) || e.exists(path.join(appData(e), 'npm', ...inside))
 }
 
+const CODEX_TOKEN_FIELDS = ['access_token', 'refresh_token', 'id_token'] as const
+
+function hasNonEmptyTokenField(tokens: unknown): boolean {
+  if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) return false
+  const record = tokens as Record<string, unknown>
+  return CODEX_TOKEN_FIELDS.some(field => typeof record[field] === 'string' && (record[field] as string).trim().length > 0)
+}
+
 /** The Codex login the adapter will use: ChatGPT (~/.codex/auth.json) or an API key, '' when there is none. */
 export function codexLogin(e: Env = realEnv()): string {
-  if (e.env.CODEX_API_KEY || e.env.OPENAI_API_KEY) return 'an OpenAI API key'
+  if ((e.env.CODEX_API_KEY && e.env.CODEX_API_KEY.trim()) || (e.env.OPENAI_API_KEY && e.env.OPENAI_API_KEY.trim())) return 'an OpenAI API key'
   const codexHome = e.env.CODEX_HOME || path.join(e.home, '.codex')
   const text = e.read(path.join(codexHome, 'auth.json'))
   if (!text) return ''
   try {
-    const auth = JSON.parse(text) as { auth_mode?: string; OPENAI_API_KEY?: string | null; tokens?: unknown }
-    if (auth.tokens) return 'your ChatGPT login'
-    if (auth.OPENAI_API_KEY) return 'an OpenAI API key'
+    const auth = JSON.parse(text) as { auth_mode?: string; OPENAI_API_KEY?: unknown; tokens?: unknown }
+    if (hasNonEmptyTokenField(auth?.tokens)) return 'your ChatGPT login'
+    if (typeof auth?.OPENAI_API_KEY === 'string' && auth.OPENAI_API_KEY.trim()) return 'an OpenAI API key'
   } catch { /* not JSON: no usable login */ }
   return ''
 }
 
 export function codexState(e: Env = realEnv()): RuntimeState {
   const login = codexLogin(e)
+  const local = e.env.LOCALAPPDATA || path.join(e.home, 'AppData', 'Local')
+  const knownCodex = e.platform === 'win32'
+    ? path.join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')
+    : path.join(e.home, '.local', 'bin', 'codex')
   const cli = Boolean(onPath(e, e.platform === 'win32' ? ['codex.cmd', 'codex.exe', 'codex'] : ['codex']))
+    || e.exists(knownCodex)
   if (!login) {
     return { ready: false, missing: cli ? `Sign in to Codex once: \`${signInGuide('codex', systemOf(e.platform)).line}\` in a terminal.` : inOneLine(installGuide('codex', systemOf(e.platform))) }
   }

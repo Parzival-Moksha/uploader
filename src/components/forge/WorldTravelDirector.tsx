@@ -28,6 +28,8 @@ import {
   readPortalTransitionSettings,
 } from '../../lib/portal-transition-settings'
 import { arrivalPose, departurePortal, returnPose, TRAVEL, waitForTravelOutcome, type TravelOutcome } from '../../lib/world-travel'
+import { openWorldDestination } from '../../lib/world-open'
+import { settledWorldId } from '../../lib/village/agent-selection'
 import {
   closeTravelPortal,
   isWorldTravelActive,
@@ -53,7 +55,7 @@ const nextFrame = () => new Promise<void>(resolve => window.requestAnimationFram
 
 async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promise<void> {
   const store = useOasisStore.getState()
-  const origin = store.activeWorldId
+  const origin = store.isViewMode && store.viewingWorldId ? store.viewingWorldId : store.activeWorldId
   const { worldId, worldName } = request
   if (isWorldTravelActive() || !worldId || worldId === origin) {
     note(`request for ${worldId} not taken (${isWorldTravelActive() ? 'a trip is on' : 'already there'})`)
@@ -71,7 +73,7 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
     // No body to walk, or a panel still holds the screen: the plain switch.
     note(`plain switch: ${!departure ? 'no body to walk' : `a panel is open (${input._uiLayerStack.join(', ')})`}`)
     setWorldTravelActive(false)
-    store.switchWorld(worldId)
+    openWorldDestination(worldId)
     return
   }
 
@@ -142,13 +144,17 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
     wait: sleep,
     issuedAt,
   })
-  const worldNameOf = (id: string | null) => useOasisStore.getState().worldRegistry.find(entry => entry.id === id)?.name || 'another world'
+  const worldNameOf = (id: string | null) => {
+    const s = useOasisStore.getState()
+    if (s.isViewMode && s.viewingWorldMeta?.id === id && s.viewingWorldMeta.name) return s.viewingWorldMeta.name
+    return s.worldRegistry.find(entry => entry.id === id)?.name || 'another world'
+  }
   /** Skipped: his controls are back already; he lands at the spawn once the world is in, without the show. */
   const landAfterSkip = async (issuedAt: number) => {
     const outcome = await waitForOutcome(issuedAt, false)
     if (outcome === 'arrived') requestPlayerAvatarTeleport(arrivalPose(useOasisStore.getState().worldSpawn))
     else if (outcome === 'failed') showNotice(`${worldName || 'That world'} did not open. You are still here.`, 'warn')
-    else if (outcome === 'elsewhere') showNotice(`${worldNameOf(useOasisStore.getState().activeWorldId)} opened instead of ${worldName || 'the world you chose'}: an agent changed the world while you travelled.`, 'info')
+    else if (outcome === 'elsewhere') showNotice(`${worldNameOf(settledWorldId(useOasisStore.getState()))} opened instead of ${worldName || 'the world you chose'}: an agent changed the world while you travelled.`, 'info')
   }
 
   try {
@@ -190,7 +196,7 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
     }
     const issuedAt = performance.now()
     switched = true
-    useOasisStore.getState().switchWorld(worldId)
+    openWorldDestination(worldId)
     note(`switching to ${worldId}`)
 
     if (skipped) {
@@ -244,7 +250,7 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
     window.dispatchEvent(new CustomEvent(PORTAL_TRANSITION_ABORT_EVENT))
     if (outcome === 'elsewhere') {
       // An agent switched the world (load_world) while he travelled: he comes out at the middle of that one.
-      const there = useOasisStore.getState().activeWorldId
+      const there = settledWorldId(useOasisStore.getState())
       const arrival = arrivalPose(useOasisStore.getState().worldSpawn)
       requestPlayerAvatarTeleport(arrival)
       settlePortalArrivalCamera(camera, arrival)
@@ -269,20 +275,21 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
       const lateUntil = performance.now() + 60_000
       for (;;) {
         const state = useOasisStore.getState()
-        if (state._worldReady && state.activeWorldId === worldId) {
+        const settled = settledWorldId(state)
+        if (settled === worldId) {
           const arrival = arrivalPose(useOasisStore.getState().worldSpawn)
           requestPlayerAvatarTeleport(arrival)
           if (settings.rollReveal) openTravelExit(arrival, worldId, { targetWorldName: worldName })
           note('arrived late: out at the middle')
           break
         }
-        if ((state._worldReady && state.activeWorldId !== worldId) || performance.now() > lateUntil) break
+        if ((settled && settled !== worldId) || performance.now() > lateUntil) break
         await sleep(200)
       }
     }
   } catch (error) {
     console.error('[WorldTravel] trip failed', error)
-    if (!switched) useOasisStore.getState().switchWorld(worldId)
+    if (!switched) openWorldDestination(worldId)
     finish('limit')
   }
 }

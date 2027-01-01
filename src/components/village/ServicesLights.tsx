@@ -10,10 +10,33 @@
 
 import type { CSSProperties } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
+import { useKitStyle } from '../ui-kit'
 import { Light, lightColor, sinceText } from '../forge/config/tabs/ServicesSettings'
 import { ageText, useServicesView } from '../forge/config/tabs/services-view'
 
+const SERVICES_KIT_STYLE: Record<'terminal' | 'parchment' | 'glass', CSSProperties> = {
+  terminal: {
+    background: 'rgba(5, 11, 7, 0.94)',
+    borderColor: '#22c55e',
+    color: '#b8f8c8',
+    borderRadius: 0,
+    fontFamily: "var(--font-jetbrains-mono), ui-monospace, Consolas, monospace",
+  },
+  parchment: {
+    background: 'rgba(242, 230, 202, 0.94)',
+    borderColor: 'rgba(110, 74, 34, 0.55)',
+    color: '#241608',
+    boxShadow: '0 2px 10px rgba(36, 22, 8, 0.22)',
+  },
+  glass: {
+    background: 'rgba(12, 20, 32, 0.84)',
+    borderColor: 'rgba(165, 220, 255, 0.42)',
+    color: '#eef7ff',
+  },
+}
+
 export function ServicesLights({ onOpen, className = '', style }: { onOpen?: () => void; className?: string; style?: CSSProperties }) {
+  const kit = useKitStyle()
   const socket = useOasisStore(s => s.agentEngine.connection.status)
   const { data, slow, error, unreachable } = useServicesView()
   if (socket === 'disabled') return null
@@ -35,10 +58,11 @@ export function ServicesLights({ onOpen, className = '', style }: { onOpen?: () 
     <button
       type="button"
       data-services-lights={`${engineState}/${worldState}`}
+      data-kit-style={kit}
       title={`${engineTitle}\n${worldTitle}\nClick: Settings > Misc (since when, Restart)`}
       onClick={onOpen}
-      style={style}
-      className={`flex items-center gap-2.5 rounded-lg border border-white/15 bg-slate-950/70 px-2.5 py-1.5 text-[11px] text-white/80 backdrop-blur transition hover:bg-slate-900/85 ${className}`}
+      style={kit === 'forged' ? style : { ...SERVICES_KIT_STYLE[kit], ...style }}
+      className={`flex items-center gap-2.5 rounded-lg border border-white/15 bg-slate-950/70 px-2.5 py-1.5 text-[11px] text-white/80 backdrop-blur transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${className}`}
     >
       <span className="flex items-center gap-1.5"><Light color={lightColor(engineState)} />engine</span>
       <span className="flex items-center gap-1.5"><Light color={tired ? lightColor('starting') : lightColor(worldState)} />{tired ? 'page server · restart me' : 'page server'}</span>

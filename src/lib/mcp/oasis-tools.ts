@@ -35,7 +35,7 @@ import { DEFAULT_FRAME_ID, offeredFrameIds, resolveFrameId } from '../frames/fra
 import type { ConjuredAsset, PostProcessAction, ProviderName } from '../conjure/types'
 import type { SpatialWebObject, SpatialWebObjectType, SpatialWebOption, SpatialWebSubmitDestination, SpatialWebValue, SpatialWebVisualStyle } from '../spatial-web'
 import { fetchGoogleFormHtml } from '../google-form-fetch'
-import { googleFormSpecToHallWorld } from '../google-form-hall'
+import { googleFormSpecToHallWorld, isFormHallLayout, type FormHallLayout } from '../google-form-hall'
 import { SLIDE_MAX, isSlideLayoutKind, isSlideStyle, slidesToGalleryWorld, type SlideImage, type SlideLayoutKind, type SlideStyle } from '../slide-gallery'
 import { googleFormSpecToJourneyGroundTiles, googleFormSpecToSpatialWebObjects, parseGoogleFormHtml, type GoogleFormSpatialSpec } from '../google-form-spatial'
 import { showcaseFormSpec } from '../forms-showcase'
@@ -84,6 +84,9 @@ import { worldQrImage } from '../collab/qr'
 import { formatAgentSkyPresetGuide, resolveSkyBackgroundToolPreset } from '../sky-backgrounds'
 import { STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, agentUploadRefusal, stationOptions, stationStatus, stationStatusLine, stationValue } from '../studio/studio-ids'
 import { panelTakesAnyValue } from '../studio/station-panel'
+import { sanitizeSlideStudio, summarizeAppliedStudio } from '../powerpoint-studio-contract'
+import { buildStudioSlidePlaces } from '../powerpoint-studio-places'
+import { deleteWorldAudiencePlan, saveWorldAudiencePlan } from '../slide-audience-plan'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // HELPERS
@@ -2397,11 +2400,26 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
 
   const answerKey = template ? template.answerKey : normalizeAnswerKeyArg(args.answerKey)
   const formId = `${testMode ? 'google-test' : 'google-form'}-${uid()}`
-  // Forms v2: the Hall of Questions is the default look; layout:"journey" keeps the older altar walk, and the test
-  // world (its tutor agents are placed along the journey) stays on the journey unless layout:"hall" is asked for.
-  const layout = template ? template.layout : args.layout === 'journey' ? 'journey' : args.layout === 'hall' ? 'hall' : testMode ? 'journey' : 'hall'
-  const hall = layout === 'hall'
-    ? googleFormSpecToHallWorld(spec, formId, { testMode, answerKey, geminiReview: testMode, ...(template?.theme ? { theme: template.theme } : {}) })
+  // Forms v2: the Hall of Questions is the default look, with three spatial presets ('hall' | 'circle' | 'zigzag').
+  // layout:"journey" keeps the older altar walk, and the test world (its tutor agents are placed along the journey)
+  // stays on the journey unless a hall layout is explicitly requested.
+  const requestedHallLayout: FormHallLayout | null = isFormHallLayout(args.layout) ? args.layout : null
+  const useJourney = requestedHallLayout
+    ? false
+    : args.layout === 'journey'
+      ? true
+      : template
+        ? template.layout === 'journey'
+        : testMode
+  const hallLayout: FormHallLayout = requestedHallLayout ?? 'hall'
+  const hall = !useJourney
+    ? googleFormSpecToHallWorld(spec, formId, {
+      testMode,
+      answerKey,
+      geminiReview: testMode,
+      layout: hallLayout,
+      ...(template?.theme ? { theme: template.theme } : {}),
+    })
     : null
   const spatialWebObjects = hall
     ? hall.spatialWebObjects
@@ -2424,7 +2442,7 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
     terrainHeights: [],
     craftedScenes: hall ? hall.craftedScenes : [],
     conjuredAssetIds: [],
-    catalogPlacements: [],
+    catalogPlacements: hall ? hall.catalogPlacements : [],
     // A gate to Portal Zero only on an Oasis that has it (the deployed Oasis and the package do not).
     portalGates: (await portalZeroExists()) ? [createPortalZeroReturnGate(worldId)] : [],
     spatialWebObjects,
@@ -2484,6 +2502,7 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
       responseUrl: spec.responseUrl,
       fields: spec.fields.map(field => ({ label: field.label, entryId: field.entryId, type: field.type })),
       spatialObjectCount: spatialWebObjects.length,
+      layout: hall ? hall.layoutKind : 'journey',
       testMode,
       hasAnswerKey: Boolean(answerKey),
       geminiTutorSpawned: testMode,
@@ -2529,64 +2548,123 @@ async function createWorldFromSlides(args: Record<string, unknown>) {
 
   const deckId = `deck-${uid()}`
   const parts = slidesToGalleryWorld(slides, style, deckId, layoutKind)
+  const studio = sanitizeSlideStudio(args.studio, slides.length)
+  const builtPlaces = studio ? buildStudioSlidePlaces(parts.catalogPlacements, studio) : null
   const now = new Date()
   const worldId = `world-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   const name = validStr(args.name, 'Presentation').slice(0, 80)
   const visibility = validWorldVisibility(args.visibility, 'unlisted')
+  const ownerUserId = currentToolContext().userId || LOCAL_USER_ID
+  // When studio choices are present, build a real place-mode 5-world deck (with slidePlaces, preset, alignment,
+  // transition, sky, and transitionSec). Presenter-only 2way.space audience plans stay OUTSIDE public WorldState.
   const state: WorldState = {
     version: 1,
     terrain: null,
-    groundPresetId: parts.groundPresetId,
+    groundPresetId: builtPlaces ? builtPlaces.groundPresetId : parts.groundPresetId,
     groundTiles: {},
     terrainHeights: [],
     craftedScenes: parts.craftedScenes,
     conjuredAssetIds: [],
-    catalogPlacements: parts.catalogPlacements,
+    catalogPlacements: builtPlaces ? builtPlaces.placements : parts.catalogPlacements,
     portalGates: (await portalZeroExists()) ? [createPortalZeroReturnGate(worldId)] : [],
     spatialWebObjects: [],
     spawn: parts.spawn,
     transforms: {},
     behaviors: {},
     lights: parts.lights as WorldLight[],
-    skyBackgroundId: parts.skyBackgroundId,
+    skyBackgroundId: builtPlaces ? builtPlaces.skyBackgroundId : parts.skyBackgroundId,
     agentWindows: [],
     agentAvatars: [],
+    ...(studio && builtPlaces
+      ? {
+          slidePlaces: builtPlaces.places,
+          slideTransitionSeconds: studio.transitionSec,
+          slideEffect: studio.slideEffect,
+          slidePreset: studio.preset,
+          slideAlignment: studio.alignment,
+          slideTransition: studio.transition,
+          slideSky: studio.sky,
+          ...(builtPlaces.slideAuthored ? { slideAuthored: builtPlaces.slideAuthored } : {}),
+        }
+      : {}),
     savedAt: now.toISOString(),
+  }
+
+  // Write presenter-only 2way.space audience plan BEFORE inserting the world row so a shelf-write error
+  // never leaves an orphan world behind on retry; if the DB insert subsequently fails, unlink the shelf file.
+  let savedAudienceCardCount = 0
+  let planWritten = false
+  if (studio?.audiencePlan) {
+    let uploadedDeckId: string | undefined
+    for (const s of slides) {
+      const m = /^\/api\/slides\/img\/([a-f0-9]{16})\/\d{3}\.jpg$/.exec(s.url)
+      if (!m) { uploadedDeckId = undefined; break }
+      if (uploadedDeckId === undefined) uploadedDeckId = m[1]
+      else if (uploadedDeckId !== m[1]) { uploadedDeckId = undefined; break }
+    }
+    const storedPlan = await saveWorldAudiencePlan(
+      worldId,
+      ownerUserId,
+      studio.audiencePlan,
+      parts.catalogPlacements.map(p => p.slideKey || p.id),
+      uploadedDeckId ? { deckId: uploadedDeckId } : undefined,
+    )
+    savedAudienceCardCount = storedPlan?.inserts.length ?? 0
+    planWritten = savedAudienceCardCount > 0
   }
 
   let shortCode: string | null = null
   let created = false
-  for (let attempt = 0; attempt < 12 && !created; attempt += 1) {
-    try {
-      const candidate = await generateWorldShortCode(visibility)
-      await prisma.world.create({
-        data: {
-          id: worldId,
-          shortCode: candidate,
-          userId: currentToolContext().userId || LOCAL_USER_ID,
-          name,
-          icon: 'PP',
-          visibility,
-          data: JSON.stringify(state),
-          objectCount: countWorldObjects(state),
-          createdAt: now,
-          updatedAt: now,
-        },
-      })
-      shortCode = candidate
-      created = true
-    } catch (error) {
-      if (isWorldShortCodeCollision(error)) continue
-      throw error
+  try {
+    for (let attempt = 0; attempt < 12 && !created; attempt += 1) {
+      try {
+        const candidate = await generateWorldShortCode(visibility)
+        await prisma.world.create({
+          data: {
+            id: worldId,
+            shortCode: candidate,
+            userId: ownerUserId,
+            name,
+            icon: 'PP',
+            visibility,
+            data: JSON.stringify(state),
+            objectCount: countWorldObjects(state),
+            createdAt: now,
+            updatedAt: now,
+          },
+        })
+        shortCode = candidate
+        created = true
+      } catch (error) {
+        if (isWorldShortCodeCollision(error)) continue
+        throw error
+      }
     }
+    if (!created) throw new Error('Could not create world with a unique short code.')
+  } catch (error) {
+    if (planWritten) await deleteWorldAudiencePlan(worldId).catch(() => {})
+    throw error
   }
-  if (!created) throw new Error('Could not create world with a unique short code.')
 
   const worldUrl = buildWorldUrl(worldId, args.publicBaseUrl, visibility === 'private' ? null : shortCode)
+  const appliedStudio = studio && builtPlaces
+    ? { ...summarizeAppliedStudio(studio, builtPlaces.places.length), audienceCardCount: savedAudienceCardCount }
+    : undefined
   return {
     ok: true,
     message: `Created a ${style === 'boards' ? 'board' : 'starlit'} gallery "${name}" with ${slides.length} slide${slides.length === 1 ? '' : 's'}. PageDown / PageUp step through them.`,
-    data: { worldId, worldName: name, shortCode, worldUrl, qrUrl: worldQrImage(worldUrl), visibility, style, slideCount: slides.length, layout: parts.layout },
+    data: {
+      worldId,
+      worldName: name,
+      shortCode,
+      worldUrl,
+      qrUrl: worldQrImage(worldUrl),
+      visibility,
+      style,
+      slideCount: slides.length,
+      layout: parts.layout,
+      ...(appliedStudio ? { appliedStudio } : {}),
+    },
   }
 }
 

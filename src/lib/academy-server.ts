@@ -5,6 +5,7 @@
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { writeFileCrashSafe } from './atomic-write'
 
 import { academyDirSetting } from './oasis-settings'
 import { ACADEMY_SAMPLE_KEYS, ACADEMY_SAMPLE_SKILLS } from './village/academy-sample'
@@ -122,24 +123,7 @@ async function readState(): Promise<AcademyFile> {
 }
 
 async function writeState(file: AcademyFile): Promise<void> {
-  const target = academyStatePath()
-  await fs.mkdir(path.dirname(target), { recursive: true })
-  const temp = `${target}.${process.pid}.tmp`
-  await fs.writeFile(temp, `${JSON.stringify(file, null, 2)}\n`, 'utf8')
-  // Windows refuses a rename over a file another request is reading: try again a few times.
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await fs.rename(temp, target)
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (attempt >= 4 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) {
-        await fs.unlink(temp).catch(() => {})
-        throw error
-      }
-      await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1)))
-    }
-  }
+  await writeFileCrashSafe(academyStatePath(), `${JSON.stringify(file, null, 2)}\n`)
 }
 
 /**

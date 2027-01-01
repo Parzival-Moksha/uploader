@@ -33,11 +33,12 @@ import { playSkyLeapLandSound } from '../../lib/forge/sky-leap-sound'
 import { useSkyLeap } from './useSkyLeap'
 import { followCameraY } from '../../lib/forge/camera-follow-y'
 import { followBodyVisualY } from '../../lib/forge/avatar-visual-y'
-import { STEP, WalkArrival, moveWithSolids, solidsOn } from '../../lib/forge/solids'
+import { STEP, WalkArrival, floorAt, moveWithSolids, solidsOn } from '../../lib/forge/solids'
 import { avatarFrameFor } from '../../lib/forge/panel-height-hold'
 import { phoneShoulderShift, phoneShoulderWeight } from '../../lib/forge/phone-camera'
 import { followRoomCamera, nearForView, setRoomCutaway } from '../../lib/forge/room-camera'
 import { worldSolidIndex } from '../../lib/forge/world-solids'
+import { renderedGroundPresetIds } from '../../lib/forge/ground-textures'
 import { CraftWalk } from '../../lib/forge/craft-walk'
 import { effectiveWorldSceneKey, useCollabSession } from '../../lib/collab/collab-session'
 import { bodySolids, withBodySolids } from '../../lib/forge/body-solids'
@@ -149,7 +150,8 @@ import { capMaterialTextures, PHONE_OWN_BODY_TEXTURE_MAX } from '../../lib/forge
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 import { PLAYER_PRESS_EVENT } from './station-panel-control'
 import { cameraMovedAlong, cameraNeverPlaced, landingCameraOrbit } from '../../lib/landing-camera'
-import { spawnApplies, spawnPose, spawnWorldIdFor } from '../../lib/world-spawn'
+import { slideFloorAt, slideStageGoverns } from '../../lib/slide-stand-floor'
+import { canStandForArrival, clearSuppressedSpawnTeleport, isSpawnTeleportSuppressed, spawnApplies, spawnPose, spawnWorldIdFor } from '../../lib/world-spawn'
 import { takeLeftHome } from '../../lib/collab/left-home'
 import { ArrivalStep, roomPlaces, withRoomBodies, worldRoomSeat } from '../../lib/collab/arrival-spot'
 import { precompileArrivalShaders, precompileObject } from '../../lib/forge/scene-warmup'
@@ -339,6 +341,7 @@ export function PlayerAvatar({
   // top they stand on), that ground, and where the step ended last frame (a jump in place = a teleport: re-seat).
   const bodyRef = useRef<Body>({ y: 0, vy: 0 })
   const groundRef = useRef(0)
+  const standingSupportRef = useRef(false)
   const arrival = useMemo(() => new WalkArrival(), [])
   const craftWalk = useMemo(() => new CraftWalk(), [])
   const fall = useMemo(() => new FallReturn(), [])
@@ -637,6 +640,12 @@ export function PlayerAvatar({
     const spawnWorldId = spawnWorldIdFor({ isViewMode, viewingWorldId, viewingMeta, spawn: worldSpawn, worldReady, activeWorldId })
     if (!spawnWorldId) {
       if (!cameFromOnline) spawnAppliedForRef.current = null
+      clearSuppressedSpawnTeleport()
+      return
+    }
+    if (!isSpawnTeleportSuppressed(spawnWorldId)) clearSuppressedSpawnTeleport()
+    else {
+      spawnAppliedForRef.current = spawnWorldId
       return
     }
     // Only the page's first landing steps to its seat's place: a trip rolls out of a portal that stands at its landing.
@@ -1144,7 +1153,9 @@ export function PlayerAvatar({
       const world = effectiveWorldSceneKey(s.activeWorldId, useCollabSession.getState())
       const shapes = solidsOn()
         ? worldSolidIndex({ world, scene: state.scene, craftedScenes: s.craftedScenes, placedCatalogAssets: s.placedCatalogAssets,
-            worldConjuredAssetIds: s.worldConjuredAssetIds, transforms: s.transforms, groundPresetId: s.groundPresetId, version: geometryVersion })
+            worldConjuredAssetIds: s.worldConjuredAssetIds, transforms: s.transforms, groundPresetId: s.groundPresetId,
+            groundTiles: s.groundTiles, terrainRelief: hasTerrainRelief(s.terrainHeights),
+            renderedGroundPresets: renderedGroundPresetIds(s.customGroundPresets), version: geometryVersion })
         : null
       const aside = (demoSeat ? firstArrival : onlineArrival).next(at, demoSeat ? demoSeat.others : roomPlaces(), shapes && {
         shapes,
@@ -1493,10 +1504,14 @@ export function PlayerAvatar({
       const geometry = solidsOn()
         ? craftWalk.index({ world: sceneWorldKey, scene: state.scene, craftedScenes: worldState.craftedScenes,
             placedCatalogAssets: worldState.placedCatalogAssets, worldConjuredAssetIds: worldState.worldConjuredAssetIds,
-            transforms: worldState.transforms, groundPresetId: worldState.groundPresetId, version: geometryVersion })
+            transforms: worldState.transforms, groundPresetId: worldState.groundPresetId,
+            groundTiles: worldState.groundTiles, terrainRelief: terrainHasRelief,
+            renderedGroundPresets: renderedGroundPresetIds(worldState.customGroundPresets), version: geometryVersion })
         : null
       const solids = geometry ? withBodySolids(geometry, bodySolids(sceneWorldKey, Object.values(getVillageAnchors()))) : null
-      const world = solids?.groundless && canReturnAfterFall(settings.returnAfterFall, isThirdPersonActive,
+      // A live slide stage owns the floor. Inside the stage and the stand's margin,
+      // that height is the support. Past both, a saved base is not. The stage calls the return.
+      const world = (solids?.groundless || slideStageGoverns()) && canReturnAfterFall(settings.returnAfterFall, isThirdPersonActive,
         state.gl.xr.isPresenting, Boolean(cinematic || rollMotionRef.current || isWorldTravelActive()))
         ? fallWorldId(worldState) : null
       const history = world && fallHistoryKey(world, useCollabSession.getState())
@@ -1519,6 +1534,7 @@ export function PlayerAvatar({
         if (open.world !== openKey) Object.assign(open, { world: openKey, walked: false })
         open.raise = bodyRef.current.y - sampleTerrainHeightAt(terrainHeightsRef.current, stepFromX, stepFromZ)
         const step = guardStep(stepFromX, stepFromZ, positionRef.current.x, positionRef.current.z, (x, z) => {
+          if (slideFloorAt(x, z) !== null) return true
           if (solids?.surfaces) {
             if (solids.surfaces.floor(x, z, feetY + STEP) !== null) return true
             return groundUnder(state.scene, key, x, z, feetY) ?? false
@@ -1560,7 +1576,7 @@ export function PlayerAvatar({
       } else if (solids?.loading) {
         const under = sampleTerrainHeightAt(terrainHeightsRef.current, stepFromX, stepFromZ)
         arrival.holdLostFloor(solids, stepFromX, stepFromZ, bodyRef.current.y, under, !isAirborne(bodyRef.current, groundRef.current),
-          terrainCarries(worldState.groundTiles, terrainHasRelief, stepFromX, stepFromZ, under))
+          terrainCarries(worldState.groundTiles, terrainHasRelief, stepFromX, stepFromZ, under, renderedGroundPresetIds(worldState.customGroundPresets)))
       }
       // Solid things (lib/forge/solids.ts; the owner 27 Nov and 6 Dec): the step slides along walls and steps up onto
       // tops within a step; straight into a wall, the speed into it is dropped so the body stands instead of running.
@@ -1647,6 +1663,16 @@ export function PlayerAvatar({
       // The first quests' Jump step listens (FirstQuestsLayer): only a real take-off, not a press that could not jump.
       if (jumpStep.tookOff) window.dispatchEvent(new Event('oasis:player-jump'))
       positionRef.current.y = bodyRef.current.y
+      {
+        const px = positionRef.current.x
+        const pz = positionRef.current.z
+        const inBounds = Math.abs(px) <= TERRAIN_WORLD_SIZE / 2 && Math.abs(pz) <= TERRAIN_WORLD_SIZE / 2
+        const solidFloor = solids ? floorAt(solids, px, pz, bodyRef.current.y) : null
+        const terrainSupports = worldState.groundPresetId !== 'none'
+          ? inBounds
+          : terrainCarries(worldState.groundTiles, terrainHasRelief, px, pz, terrainY)
+        standingSupportRef.current = !arrival.waiting && !solids?.loading && (solidFloor !== null || terrainSupports)
+      }
 
       // ── Position camera behind avatar using spherical coords ───
       // Below 0 is the first-person end, only with a free mouse: leaving that mode brings the camera back out.
@@ -1726,8 +1752,9 @@ export function PlayerAvatar({
         const halfSize = TERRAIN_WORLD_SIZE / 2
         pullOrbitCameraAboveGround(state.camera.position, lookTarget, (x, z) => {
           if (Math.abs(x) > halfSize || Math.abs(z) > halfSize) return -Infinity
-          if (!continuousGround && !worldState.groundTiles[`${Math.floor(x)},${Math.floor(z)}`]) return -Infinity
-          return terrainHasRelief ? sampleTerrainHeightAt(terrainHeightsRef.current, x, z) : 0
+          const ty = terrainHasRelief ? sampleTerrainHeightAt(terrainHeightsRef.current, x, z) : 0
+          if (!continuousGround && !terrainCarries(worldState.groundTiles, terrainHasRelief, x, z, ty, renderedGroundPresetIds(worldState.customGroundPresets))) return -Infinity
+          return ty
         })
       }
       if (cam.isPerspectiveCamera) {
@@ -1754,6 +1781,7 @@ export function PlayerAvatar({
       // A menu or a panel over the third-person view is a pause: the body keeps its height (on a roof, a stair, a
       // crafted floor) instead of dropping to the terrain under it (avatarFrame 'hold'; Tyler, 19 Dec).
       if (avatarFrame === 'terrain') {
+        standingSupportRef.current = false
         positionRef.current.y = sampleTerrainHeightAt(
           terrainHeightsRef.current,
           positionRef.current.x,
@@ -1787,6 +1815,15 @@ export function PlayerAvatar({
       position: [positionRef.current.x, positionRef.current.y, positionRef.current.z],
       yaw: facingAngle.current,
       forward: [Math.sin(facingAngle.current), 0, Math.cos(facingAngle.current)],
+      grounded: canStandForArrival({
+        avatarFrame,
+        bodyY: bodyRef.current.y,
+        bodyVy: bodyRef.current.vy,
+        groundY: groundRef.current,
+        supported: standingSupportRef.current,
+        rolling: Boolean(rollMotionRef.current),
+        powerjumpAirborne: powerjumpAirborneRef.current,
+      }),
     })
     setOwnerWalks(wantsToMoveRef.current)
     setPlayerCameraOrbit(cameraAzimuth.current, cameraElevation.current, cameraZoomTarget.current)

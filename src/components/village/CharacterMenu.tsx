@@ -431,6 +431,91 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
 
 // ─── the menu ───────────────────────────────────────────────────────────────
 
+const CHARACTER_THEME_CSS = `
+@keyframes characterMenuIn { from { opacity: 0; transform: scale(0.985) } to { opacity: 1; transform: none } }
+
+/* Visible keyboard focus across all 4 themes inside Character Menu. */
+[data-ui-panel="character-menu"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select):is(:focus, :focus-visible) {
+  border-color: #f0d78a !important;
+  box-shadow: 0 0 0 2px rgba(240, 215, 138, 0.34) !important;
+  outline: none;
+}
+[data-ui-panel="character-menu"] button:focus-visible { outline: 2px solid #f0d78a; outline-offset: 2px; }
+[data-ui-panel="character-menu"][data-kit-style="terminal"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select):is(:focus, :focus-visible) {
+  border-color: #fbbf24 !important;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.36) !important;
+  outline: none;
+}
+[data-ui-panel="character-menu"][data-kit-style="terminal"] button:focus-visible { outline: 2px solid #fbbf24; outline-offset: 2px; }
+[data-ui-panel="character-menu"][data-kit-style="glass"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select):is(:focus, :focus-visible) {
+  border-color: rgba(143, 211, 255, 0.92) !important;
+  box-shadow: 0 0 0 2px rgba(143, 211, 255, 0.36) !important;
+  outline: none;
+}
+[data-ui-panel="character-menu"][data-kit-style="glass"] button:focus-visible { outline: 2px solid #8fd3ff; outline-offset: 2px; }
+
+/* Parchment: crisp dark oak ink on Accounts, Plan Limits and Token counters without touching Academy's files. */
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] :is([class*="text-white"], [class*="text-slate-50"], [class*="text-slate-100"], [class*="text-slate-200"], [class*="text-gray-200"]) {
+  color: #241608 !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] :is([class*="text-white/4"], [class*="text-white/5"], [class*="text-white/6"], [class*="text-white/7"], [class*="text-slate-400"], [class*="text-gray-400"], [class*="text-gray-500"]) {
+  color: #4a3216 !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] :is([class*="text-amber-"], [class*="text-yellow-"]) {
+  color: #7c2d12 !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] [class*="text-emerald-"] {
+  color: #065f46 !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] :is([class*="text-sky-"], [class*="text-blue-"], [class*="text-cyan-"]) {
+  color: #1e3a8a !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] :is([class*="text-rose-"], [class*="text-red-"]) {
+  color: #9f1239 !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] [class*="border-white/"] {
+  border-color: rgba(110, 74, 34, 0.32) !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] [class*="bg-white/"] {
+  background: rgba(110, 74, 34, 0.09) !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] [data-plan-limits] [class*="bg-black/40"] {
+  background: rgba(110, 74, 34, 0.2) !important;
+  box-shadow: inset 0 0 0 1px rgba(110, 74, 34, 0.38) !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] [data-token-score] {
+  text-shadow: none !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] [data-plan-duplicate] {
+  color: #9a3412 !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-character-tab="character"] [data-token-tooltip] {
+  background: #f5ebd6 !important;
+  border-color: rgba(110, 74, 34, 0.45) !important;
+  color: #241608 !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-avatar-grid-tile] {
+  background: rgba(110, 74, 34, 0.08) !important;
+  border-color: rgba(110, 74, 34, 0.34) !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-avatar-grid-tile][aria-pressed="true"] {
+  background: rgba(21, 128, 61, 0.16) !important;
+  border-color: rgba(21, 128, 61, 0.72) !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-avatar-grid-tile] > span:last-child {
+  color: #241608 !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] [data-avatar-grid-tile][aria-pressed="true"] > span:last-child {
+  color: #065f46 !important;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select):is(:focus, :focus-visible) {
+  border-color: #9a3412 !important;
+  box-shadow: 0 0 0 2px rgba(154, 52, 18, 0.34) !important;
+  outline: none;
+}
+[data-ui-panel="character-menu"][data-kit-style="parchment"] button:focus-visible { outline: 2px solid #9a3412; outline-offset: 2px; }
+`
+
 function Menu() {
   const { tab, focusKey, focusNonce, focusSection } = useCharacterState()
   const { academy, hosted } = useAcademyHere()
@@ -481,13 +566,14 @@ function Menu() {
 
   return (
     <div
-      // Start right at the very top of portrait phones (owner, 28 Dec); keep desktop clear of the left rail and landscape phone clear of rail + right controls.
-      className="fixed inset-0 flex items-center justify-center p-[3vh] max-[700px]:items-start max-[700px]:px-2 max-[700px]:pb-2 max-[700px]:pt-[max(8px,env(safe-area-inset-top,0px))] md:pl-[180px] md:pr-[4vw] [@media(max-height:500px)_and_(orientation:landscape)]:py-2 [@media(max-height:500px)_and_(orientation:landscape)]:pl-[128px] [@media(max-height:500px)_and_(orientation:landscape)]:pr-[132px]"
+      data-character-menu-backdrop=""
+      // Start right at the very top of portrait phones (owner, 28 Dec) and reserve a fixed 56 px bottom notice lane strictly outside the panel & scroller; keep desktop clear of the left rail and landscape phone clear of rail + right controls.
+      className="fixed inset-0 flex items-center justify-center p-[3vh] max-[700px]:items-start max-[700px]:px-2 max-[700px]:pb-2 max-[700px]:pt-[max(8px,env(safe-area-inset-top,0px))] [@media(max-width:700px)_and_(orientation:portrait)]:pb-[calc(max(8px,env(safe-area-inset-bottom,0px))+56px)] md:pl-[180px] md:pr-[4vw] [@media(max-height:500px)_and_(orientation:landscape)]:py-2 [@media(max-height:500px)_and_(orientation:landscape)]:pl-[128px] [@media(max-height:500px)_and_(orientation:landscape)]:pr-[132px]"
       style={{ zIndex: 'var(--z-place)', background: 'radial-gradient(ellipse at center, rgba(5,8,18,0.5) 0%, rgba(2,4,10,0.8) 100%)', backdropFilter: 'blur(9px) saturate(0.8)', WebkitBackdropFilter: 'blur(9px) saturate(0.8)', animation: 'characterMenuIn 220ms ease-out' }}
       onMouseDown={event => { if (event.target === event.currentTarget) closeCharacter() }}
       onContextMenu={event => event.preventDefault()}
     >
-      <style>{'@keyframes characterMenuIn { from { opacity: 0; transform: scale(0.985) } to { opacity: 1; transform: none } }'}</style>
+      <style>{CHARACTER_THEME_CSS}</style>
       <KitPanel
         data-ui-panel="character-menu"
         title={profile ? `${resolveVisitorDisplayName(getOrCreatePresencePlayerId(), { profileName: profile.displayName, storedName: readStoredPresenceName() })} · Level ${profile.level}` : 'Character'}
@@ -495,19 +581,22 @@ function Menu() {
         headerExtra={<div className="min-w-0 max-w-full sm:min-w-[220px]" role="tablist"><KitTabs tabs={tabs.map(item => ({ id: item.id, label: item.label, title: item.hint }))} active={shownTab} onChange={setCharacterTab} /></div>}
         className="h-full max-h-[940px] w-full max-w-[2000px]"
       >
-        <div className="relative h-full min-h-0 [@media(min-height:501px)]:min-h-[60vh]">
+        <div data-character-menu-body="" className="relative flex flex-col h-full min-h-0 [@media(min-height:501px)]:min-h-[60vh]">
+          <div className="min-h-0 flex-1">
+            {shownTab === 'character' && <CharacterTabView profile={profile} onPickAvatar={() => setPicking(true)} onWearBody={avatarUrl => { void wearBody(avatarUrl) }} focusSection={focusSection} />}
+            {shownTab === 'skills' && (
+              <KitCard className="relative h-[calc(100%-2px)] min-h-[60vh] overflow-hidden !p-0" data-character-tab="skills">
+                {hosted ? <HostedAcademyPanel /> : <SkillMapBoard />}
+              </KitCard>
+            )}
+            {shownTab === 'keys' && (
+              <div className="h-full min-h-[60vh]" data-character-tab="keys">
+                <KeychainPanel focusKey={focusKey} focusNonce={focusNonce} />
+              </div>
+            )}
+          </div>
+          {/* Bottom edge of the Character panel on upright phones (zero shift to everything above); desktop stays absolute top-center. */}
           <ProfileChangeToast />
-          {shownTab === 'character' && <CharacterTabView profile={profile} onPickAvatar={() => setPicking(true)} onWearBody={avatarUrl => { void wearBody(avatarUrl) }} focusSection={focusSection} />}
-          {shownTab === 'skills' && (
-            <KitCard className="relative h-[calc(100%-2px)] min-h-[60vh] overflow-hidden !p-0" data-character-tab="skills">
-              {hosted ? <HostedAcademyPanel /> : <SkillMapBoard />}
-            </KitCard>
-          )}
-          {shownTab === 'keys' && (
-            <div className="h-full min-h-[60vh]" data-character-tab="keys">
-              <KeychainPanel focusKey={focusKey} focusNonce={focusNonce} />
-            </div>
-          )}
         </div>
       </KitPanel>
 

@@ -15,7 +15,7 @@
 //
 // What the engine learns, kept in data/claude-accounts.state.local.json (no tokens): each account's windows from its
 // own rate_limit_events ({ five_hour | seven_day | …: utilization, resetsAt, status }), and when it is exhausted
-// until. Exhausted: a turn on it was refused with usage_limit_reached / model_requires_usage_credits.
+// until. A usage limit closes the login. A credit refusal closes only that model family on it.
 //
 // Choosing (choose()): an agent's pin, else (Claude in Chrome on) the CLI login, the one full login where Chrome tools
 // exist, else the village default, else `auto`. Auto spreads the village so every account drains towards its own
@@ -41,7 +41,14 @@ import { fileURLToPath } from 'node:url';
 
 export const CLI = 'cli';
 /** api_error kinds that mean the account (or its model line) is out of usage: failover. Nothing else is. */
-export const LIMIT_KINDS = new Set(['usage_limit_reached', 'model_requires_usage_credits']);
+export const MODEL_LIMIT = 'model_requires_usage_credits';
+export const LIMIT_KINDS = new Set(['usage_limit_reached', MODEL_LIMIT]);
+// Alias, full Claude id and context suffix all spend the same family. Ignore synthetic error placeholders.
+export function modelFamily(model) {
+  const id = typeof model === 'string' && model.trim().toLowerCase().replace(/\[[a-z0-9]+\]$/, '');
+  if (!id || !/^[a-z][a-z0-9.-]{0,79}$/.test(id)) return null;
+  return id.match(/(?:^|-)(opus|sonnet|haiku|fable)(?:-|$)/)?.[1] || id;
+}
 /** A refusal that did not say when it resets: try the account again after this long (a refused try costs nothing). */
 export const UNKNOWN_RESET_MS = 60 * 60_000;
 /** The script that adds an account, where this Oasis is installed (Settings shows it in its command). */
@@ -126,7 +133,7 @@ export function signInFix(a) {
 
 export class Accounts {
   /**
-   * @param {{ file: string|null, stateFile?: string|null, now?: () => number, log?: (...a: any[]) => void, onChange?: () => void }} o
+   * @param {{ file: string|null, stateFile?: string|null, cliLoginFile?: string, now?: () => number, log?: (...a: any[]) => void, onChange?: () => void }} o
    */
   constructor(o) {
     this.file = o.file || null;
@@ -138,20 +145,29 @@ export class Accounts {
     this.mtime = null;
     this.tokens = [];
     this.cliInfo = { email: null, plan: null };
+    this.cliLoginFile = o.cliLoginFile || path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
     /** id -> { email, plan }: who each account's login really is (its folder's .claude.json, its agents' initialize). */
     this.logins = {};
     this.foldersReadAt = null;
     const state = (this.stateFile && readJson(this.stateFile)) || {};
-    /** id -> { windows: {type: {utilization, resetsAt, status, at}}, exhaustedUntil, why } */
+    /** id -> { windows, exhaustedUntil, why, modelsOut?: { family: until } } */
     this.state = state.accounts && typeof state.accounts === 'object' ? state.accounts : {};
     // Figures saved before the engine read `unifiedWindows` came from the event's top-level field, which is not a
     // window's usage (it froze Yahoo at "99%" on 19 Nov while claude.ai said 66%). Unknown until the next event.
+    let migrated = false;
     for (const s of Object.values(this.state)) {
+      // Old credit marks lost the family. They cannot establish a login-wide outage.
+      if (s?.kind === MODEL_LIMIT) {
+        s.kind = s.why = s.exhaustedUntil = null;
+        migrated = true;
+      }
       for (const [name, w] of Object.entries(s?.windows || {})) if (w && w.source !== 'unified') s.windows[name] = { ...w, utilization: null, source: 'status-only' };
     }
     this.villageDefault = typeof state.villageDefault === 'string' ? state.villageDefault : 'auto';
     if (state.cli && typeof state.cli === 'object') this.cliInfo = { email: state.cli.email || null, plan: state.cli.plan || null };
     this.reload();
+    if (this.state[CLI]?.modelsOut) this.all(); // bind saved limits before restoring any waiting turns
+    if (migrated) this.saveState();
   }
 
   /** Re-read the accounts file when it changed (an add-account run while the engine is up). */
@@ -174,12 +190,30 @@ export class Accounts {
     try { writeJson(this.stateFile, { villageDefault: this.villageDefault, cli: this.cliInfo, accounts: this.state, updatedAt: new Date(this.now()).toISOString() }); } catch (e) { this.log(`accounts: saving state failed (${e.message})`); }
   }
 
+  // A parked model may never get another initialize. Observe the same CLI profile as signin.js
+  // without calling noteAccount (which can start auth status). bindStates handles the change.
+  readCliLogin(now) {
+    if (!Object.keys(this.state[CLI]?.modelsOut || {}).length) return;
+    let stamp;
+    try { stamp = fs.statSync(this.cliLoginFile, { bigint: true }).mtimeNs; } catch { return; }
+    // Avoid parsing on every lookup, but recheck even a replacement with a preserved timestamp.
+    if (stamp === this.cliLoginStamp && now - this.cliLoginReadAt < 15_000) return;
+    this.cliLoginStamp = stamp;
+    this.cliLoginReadAt = now;
+    const email = readJson(this.cliLoginFile)?.oauthAccount?.emailAddress;
+    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(email)) return;
+    if (loginTag(email) === loginTag(this.cliInfo.email)) return;
+    this.cliInfo = { email, plan: null };
+    if (this.foldersReadAt !== null) this.onChange();
+  }
+
   /**
    * Who each Claude folder is really signed in to: <configDir>/.claude.json oauthAccount.emailAddress (that field only),
    * read at most once a minute (Anorakdev, 21 Dec: the Yahoo folder had been signed in to the main Gmail account, and
    * Plan limits showed two bars for one quota while the engine spread turns over "two" accounts).
    */
   readFolderLogins(now = this.now()) {
+    this.readCliLogin(now);
     if (this.foldersReadAt !== null && now - this.foldersReadAt < FOLDER_READ_MS) return;
     this.foldersReadAt = now;
     for (const a of this.tokens) {
@@ -353,8 +387,19 @@ export class Accounts {
     return Boolean(so && (so.retryAt || 0) > now);
   }
 
-  isExhausted(id, now = this.now()) {
-    return this.sameQuota(id).some((x) => (this.state[x]?.exhaustedUntil || 0) > now);
+  // Each shared login must clear BOTH clocks before this model can use it again.
+  backAt(id, model = null) {
+    // A handover summary starts its configured models together on a single login.
+    if (Array.isArray(model)) return Math.max(...model.map(m => this.backAt(id, m)), this.backAt(id));
+    const family = modelFamily(model);
+    return Math.max(...this.sameQuota(id).map((x) => {
+      const s = this.state[x];
+      return Math.max(s?.exhaustedUntil || 0, family ? Number(s?.modelsOut?.[family]) || 0 : 0);
+    }));
+  }
+
+  isExhausted(id, now = this.now(), model = null) {
+    return this.backAt(id, model) > now;
   }
 
   /**
@@ -439,15 +484,23 @@ export class Accounts {
    * A turn on this account was refused for usage: out until `resetsAt` (ms or s), or for UNKNOWN_RESET_MS when the
    * refusal did not say. -> the time it is out until.
    */
-  exhaust(id, { resetsAt = null, window = null, kind = 'usage_limit_reached' } = {}, now = this.now()) {
+  exhaust(id, { resetsAt = null, window = null, kind = 'usage_limit_reached', model } = {}, now = this.now()) {
     const until = (toMs(resetsAt) || now + UNKNOWN_RESET_MS) + RESET_GRACE_MS;
+    const family = kind === MODEL_LIMIT ? modelFamily(model) || 'default' : null;
+    if (family && !toMs(resetsAt) && this.sameQuota(id).some(x => this.state[x]?.modelsOut?.[family] > now)) return this.backAt(id, family);
     for (const x of this.sameQuota(id)) {
       const s = this.stateOf(x);
+      if (family) {
+        s.modelsOut ||= {};
+        s.modelsOut[family] = Math.max(Number(s.modelsOut[family]) || 0, until);
+        continue;
+      }
       s.exhaustedUntil = Math.max(s.exhaustedUntil || 0, until);
       s.kind = kind;
-      s.why = `${kind === 'model_requires_usage_credits' ? 'model line out of usage credits' : `${window || 'usage'} limit`}`;
+      s.why = `${window || 'usage'} limit`;
     }
-    this.log(`accounts: ${this.get(id)?.label || id} is out (${this.stateOf(id).why}) until ${new Date(until).toString().slice(0, 21)}`);
+    const label = this.get(id)?.label || id;
+    this.log(`accounts: ${family ? `${family} on ${label}` : `${label} (${this.stateOf(id).why})`} is out until ${day(until)}`);
     this.saveState();
     this.onChange();
     return until;
@@ -477,7 +530,7 @@ export class Accounts {
   outToCheck(now = this.now()) {
     return this.all()
       .filter((a) => !this.aliasOf(a.id) && this.isExhausted(a.id, now))
-      .filter((a) => this.sameQuota(a.id).every((x) => this.state[x]?.kind !== 'model_requires_usage_credits'))
+      .filter((a) => this.sameQuota(a.id).every(x => !(this.state[x]?.modelsOut?.haiku > now)))
       .map((a) => ({ id: a.id, token: a.token, env: this.envFor(a.id) }));
   }
 
@@ -501,21 +554,21 @@ export class Accounts {
 
   /** Accounts that take turns but whose figures are older than `maxAgeMs` (or were never read): [{ id, token }]. */
   staleAccounts(maxAgeMs, now = this.now()) {
-    return this.available(now).filter((a) => now - (this.readAt(a.id) || 0) >= maxAgeMs).map((a) => ({ id: a.id, token: a.token, env: this.envFor(a.id) }));
+    return this.available(now, 'haiku').filter((a) => now - (this.readAt(a.id) || 0) >= maxAgeMs).map((a) => ({ id: a.id, token: a.token, env: this.envFor(a.id) }));
   }
 
-  /** The accounts that may take a turn now (an alias offered once). */
-  available(now = this.now()) {
-    return this.all().filter((a) => !this.aliasOf(a.id) && !this.isExhausted(a.id, now) && !this.isSignedOut(a.id, now));
+  /** Omitted model means a default-model turn. Pass null for a login-wide check. */
+  available(now = this.now(), model = 'default') {
+    return this.all().filter((a) => !this.aliasOf(a.id) && !this.isExhausted(a.id, now, model) && !this.isSignedOut(a.id, now));
   }
 
-  allExhausted(now = this.now()) {
-    return this.available(now).length === 0;
+  allExhausted(now = this.now(), model = 'default') {
+    return this.available(now, model).length === 0;
   }
 
   /** When the first exhausted account comes back (ms), or null. */
-  firstReset(now = this.now()) {
-    const times = this.all().map((a) => this.state[a.id]?.exhaustedUntil || 0).filter((t) => t > now);
+  firstReset(now = this.now(), model = null) {
+    const times = this.all().map((a) => this.backAt(a.id, model)).filter((t) => t > now);
     return times.length ? Math.min(...times) : null;
   }
 
@@ -529,7 +582,8 @@ export class Accounts {
   static ROOM = { fiveLeave: 0.9, fiveEnter: 0.8, weekLeave: 0.98, weekEnter: 0.95 };
 
   /** Whether an account has room now (a figure not known counts as room; a reset already past clears it). */
-  hasRoom(id, now = this.now(), staying = false) {
+  hasRoom(id, now = this.now(), staying = false, model = null) {
+    if (this.isExhausted(id, now, model)) return false;
     const w = this.state[this.aliasOf(id) || id]?.windows || {};
     const R = Accounts.ROOM;
     const over = (win, leave, enter) => {
@@ -564,8 +618,8 @@ export class Accounts {
     return r;
   }
 
-  chooseAmong({ pin = null, current = null, chrome = false } = {}, now = this.now()) {
-    const ok = this.available(now);
+  chooseAmong({ pin = null, current = null, chrome = false, model = 'default' } = {}, now = this.now()) {
+    const ok = this.available(now, model);
     if (!ok.length) return null;
     const resolve = (id) => (id && id !== 'auto' ? ok.find((a) => a.id === id || a.id === this.aliasOf(id)) : null);
     const pinned = resolve(pin);
@@ -574,7 +628,7 @@ export class Accounts {
     // Chrome: full logins only while there is one. The CLI login itself, never its token, even when one quota with one.
     let pool = ok;
     if (chrome) {
-      const full = [...ok.filter((a) => a.configDir), ...(!this.isExhausted(CLI, now) && !this.isSignedOut(CLI, now) ? [this.get(CLI)] : [])];
+      const full = [...ok.filter((a) => a.configDir), ...(!this.isExhausted(CLI, now, model) && !this.isSignedOut(CLI, now) ? [this.get(CLI)] : [])];
       if (full.length) pool = full.filter((a, i) => full.findIndex((b) => b.id === a.id) === i);
       // Those with a Chrome connected, when any has one: the others cannot drive a browser at all.
       const withBrowser = pool.filter((a) => (this.browsersOf(a.id)?.count || 0) > 0);
@@ -584,7 +638,7 @@ export class Accounts {
     if (byDefault && pool.some((a) => a.id === byDefault.id)) return { id: byDefault.id, label: byDefault.label };
     const order = this.spendOrder(pool, now);
     const mine = current ? canon(current) : null;
-    const pick = order.find((a) => this.hasRoom(a.id, now, canon(a.id) === mine || a.id === current)) || order[0];
+    const pick = order.find((a) => this.hasRoom(a.id, now, canon(a.id) === mine || a.id === current, model)) || order[0];
     const why = mine && pick.id !== mine && pick.id !== current
       ? (order[0].id === pick.id ? `${pick.label} resets first and has room` : `${order[0].label} is nearly full for now`)
       : undefined;
@@ -593,7 +647,7 @@ export class Accounts {
 
   /** auto's rule in one line, for the accounts card: "spending Yahoo first: it resets Tue 21:00". */
   strategyLine(now = this.now()) {
-    const ok = this.available(now);
+    const ok = this.available(now, null);
     if (!ok.length) return null;
     if (this.villageDefault && this.villageDefault !== 'auto') return `village default: ${this.get(this.villageDefault)?.label || this.villageDefault} (auto is off)`;
     const order = this.spendOrder(ok, now);
@@ -609,7 +663,7 @@ export class Accounts {
    * run dry before its own. Said in /health's pace lines rather than silently spread. -> a line, or null.
    */
   spendWarning(now = this.now()) {
-    const order = this.spendOrder(this.available(now), now);
+    const order = this.spendOrder(this.available(now, null), now);
     if (order.length < 2) return null;
     const [S, O] = order;
     const ps = this.pace(S.id, now);
@@ -653,15 +707,41 @@ export class Accounts {
     return want;
   }
 
+  // The settings line is text, so refresh it at expiry even if no turn is waiting.
+  expireModels(now = this.now()) {
+    let changed = false;
+    for (const s of Object.values(this.state)) {
+      for (const [family, until] of Object.entries(s?.modelsOut || {})) {
+        if (until <= now) { delete s.modelsOut[family]; changed = true; }
+      }
+    }
+    if (changed) { this.saveState(); this.onChange(); }
+  }
+
   /** For snapshots, the HUD and the settings: never a token. */
   view(now = this.now()) {
+    const limits = [];
+    const models = {};
+    for (const a of this.all()) {
+      const out = models[a.id] = {};
+      for (const id of this.sameQuota(a.id)) {
+        for (const [family, until] of Object.entries(this.state[id]?.modelsOut || {})) {
+          if (until > now) out[family] = Math.max(out[family] || 0, until);
+        }
+      }
+      if (this.aliasOf(a.id)) continue;
+      for (const [family, until] of Object.entries(out)) {
+        const open = !this.isExhausted(a.id, now) && !this.isSignedOut(a.id, now);
+        limits.push(`${a.label}${open ? ' available' : ''} · ${family} out until ${day(until)}`);
+      }
+    }
     return {
       addCommand: `node ${shellArg(ADD_SCRIPT)}`,
       villageDefault: this.villageDefault,
       firstReset: this.firstReset(now),
-      allExhausted: this.allExhausted(now),
-      strategy: this.strategyLine(now),
+      allExhausted: this.allExhausted(now, null),
       accounts: this.all().map((a) => ({
+        modelsOut: models[a.id],
         id: a.id, label: a.label, email: a.email, plan: a.plan, priority: a.priority, cli: a.id === CLI, sameAs: this.aliasOf(a.id),
         // Signed in to another account already here, not the one it was added for: re-login that folder (Plan limits).
         declaredEmail: a.declaredEmail || null, duplicateOf: this.duplicateOf(a.id),
@@ -679,6 +759,7 @@ export class Accounts {
         // Which mode its agents run in (when they have none of their own) and where that comes from: the accounts card.
         permissions: permissionsLine(a, inheritedPermissions()),
       })),
+      strategy: [this.strategyLine(now), ...limits].filter(Boolean).join(' · ') || null,
     };
   }
 }
@@ -803,6 +884,9 @@ export function limitFrom(msg) {
     return { kind: null, resetsAt: toMs(msg.rate_limit_info.resetsAt), window: msg.rate_limit_info.rateLimitType || null };
   }
   const kind = msg.api_error || msg.message?.api_error || null;
-  if ((msg.type === 'assistant' || msg.type === 'result') && LIMIT_KINDS.has(kind)) return { kind, resetsAt: null, window: null };
+  if ((msg.type === 'assistant' || msg.type === 'result') && LIMIT_KINDS.has(kind)) {
+    const model = modelFamily(msg.message?.model) ? msg.message.model : msg.model;
+    return { kind, resetsAt: null, window: null, ...(kind === MODEL_LIMIT && modelFamily(model) ? { model } : {}) };
+  }
   return null;
 }

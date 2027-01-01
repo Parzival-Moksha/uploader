@@ -15,7 +15,7 @@ export function createDeferredSpellSelection() {
 
 /**
  * Runs a spellbook selection sound without letting WebAudio or asset errors
- * abort spell arming, RP1 activation, or placement cancellation.
+ * abort spell arming or placement cancellation.
  */
 export function playSpellSelectSoundSafe(play: () => void): boolean {
   try {
@@ -31,22 +31,19 @@ export interface CombatSpellSelectionOptions {
   playSound: () => void
   setSelectedSpellId: (spellId: SpellId) => void
   closeSpellbook: () => void
-  readOnlyForcesRp1: boolean
-  enableRp1: () => void
   cancelPlacement: () => void
 }
 
 /**
  * Combat-spell selection path shared by Scene's spellbook click and VR's
- * `oasis:cast-spell` dispatch. Selection audio errors are caught so RP1
- * mode is still enabled and pending placement is cancelled before the next trigger.
+ * `oasis:cast-spell` dispatch. Selection audio errors are caught so pending
+ * placement is still cancelled before the next trigger.
  */
 export function armCombatSpellSelection(opts: CombatSpellSelectionOptions): { soundPlayed: boolean; armed: boolean } {
   const soundPlayed = playSpellSelectSoundSafe(opts.playSound)
   opts.setSelectedSpellId(opts.spellId)
   opts.closeSpellbook()
   if (SPELL_DEFS[opts.spellId]?.category !== 'combat') return { soundPlayed, armed: false }
-  if (!opts.readOnlyForcesRp1) opts.enableRp1()
   opts.cancelPlacement()
   return { soundPlayed, armed: true }
 }

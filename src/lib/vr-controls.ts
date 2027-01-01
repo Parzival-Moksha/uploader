@@ -115,6 +115,101 @@ export function vrWalkStep(x: number, y: number, yaw: number, delta: number, met
     (-x * Math.sin(yaw) + y * Math.cos(yaw)) * speed]
 }
 
+/** Seconds to ramp horizontal VR locomotion from standstill to full speed, and back to standstill. */
+export const VR_WALK_ACCEL_TIME = 0.5
+export const VR_WALK_DECEL_TIME = 0.5
+
+export interface VrWalkVelocity {
+  vx: number
+  vz: number
+  /**
+   * Peak speed (m/s) carried while slowing from a faster gait (e.g. releasing the stick after a sprint),
+   * so coming to a standstill still takes VR_WALK_DECEL_TIME instead of stretching across the lower walk limit.
+   */
+  rampRefSpeed?: number
+}
+
+export const VR_WALK_STILL: Readonly<VrWalkVelocity> = { vx: 0, vz: 0, rampRefSpeed: 0 }
+
+export interface VrWalkRampResult {
+  dx: number
+  dz: number
+  velocity: VrWalkVelocity
+}
+
+/**
+ * One frame of horizontal VR locomotion with proportional stick speed and 0.5 s ramp-up / ramp-down.
+ * `x` and `y` come from `vrStick()` (already scaled radially from the 0.18 deadzone to 1.0), so half stick
+ * targets 50% of `metresPerSecond` and full stick targets 100%. World-space velocity steps toward the target
+ * at `refSpeed / time` with trapezoidal integration so ramp duration and distance hold across XR frame rates.
+ */
+export function vrWalkRampStep(
+  state: VrWalkVelocity,
+  x: number,
+  y: number,
+  yaw: number,
+  delta: number,
+  metresPerSecond = VR_WALK_SPEED,
+  accelTime = VR_WALK_ACCEL_TIME,
+  decelTime = VR_WALK_DECEL_TIME,
+): VrWalkRampResult {
+  const prevVx = Number.isFinite(state.vx) ? state.vx : 0
+  const prevVz = Number.isFinite(state.vz) ? state.vz : 0
+  const prevRef = Number.isFinite(state.rampRefSpeed) && (state.rampRefSpeed ?? 0) > 0 ? state.rampRefSpeed! : 0
+  const dt = frameDt(delta)
+  if (dt === 0) {
+    return { dx: 0, dz: 0, velocity: { vx: prevVx, vz: prevVz, rampRefSpeed: prevRef } }
+  }
+  const maxSpeed = Number.isFinite(metresPerSecond) && metresPerSecond > 0 ? metresPerSecond : VR_WALK_SPEED
+  const validInput = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(yaw)
+  const rawLen = validInput ? Math.hypot(x, y) : 0
+  const stickScale = rawLen > 1 ? 1 / rawLen : 1
+  const sx = validInput ? x * stickScale : 0
+  const sy = validInput ? y * stickScale : 0
+  const targetVx = validInput ? (sx * Math.cos(yaw) + sy * Math.sin(yaw)) * maxSpeed : 0
+  const targetVz = validInput ? (-sx * Math.sin(yaw) + sy * Math.cos(yaw)) * maxSpeed : 0
+
+  const currentSpeed = Math.hypot(prevVx, prevVz)
+  const targetSpeed = Math.hypot(targetVx, targetVz)
+  const slowing = targetSpeed + 1e-9 < currentSpeed
+  const time = slowing
+    ? (Number.isFinite(decelTime) && decelTime > 0 ? decelTime : VR_WALK_DECEL_TIME)
+    : (Number.isFinite(accelTime) && accelTime > 0 ? accelTime : VR_WALK_ACCEL_TIME)
+  const carryRef = slowing ? Math.max(prevRef, currentSpeed) : 0
+  const refSpeed = Math.max(maxSpeed, carryRef)
+  const maxDelta = (refSpeed / time) * dt
+
+  const diffX = targetVx - prevVx
+  const diffZ = targetVz - prevVz
+  const diffLen = Math.hypot(diffX, diffZ)
+
+  let nextVx: number
+  let nextVz: number
+  let nextRef: number
+  if (diffLen <= maxDelta || diffLen === 0) {
+    nextVx = targetVx
+    nextVz = targetVz
+    nextRef = 0
+  } else {
+    const ratio = maxDelta / diffLen
+    nextVx = prevVx + diffX * ratio
+    nextVz = prevVz + diffZ * ratio
+    nextRef = carryRef > maxSpeed ? carryRef : 0
+  }
+
+  if (Math.hypot(nextVx, nextVz) <= 1e-6 && targetSpeed === 0) {
+    nextVx = 0
+    nextVz = 0
+    nextRef = 0
+  }
+
+  return {
+    dx: 0.5 * (prevVx + nextVx) * dt,
+    dz: 0.5 * (prevVz + nextVz) * dt,
+    velocity: { vx: nextVx, vz: nextVz, rampRefSpeed: nextRef },
+  }
+}
+
 /**
  * One stick step or one teleport, through the same solids as the desktop walk.
  * `solids` null means solids are off and the move is free. A body or an object stops the mover on x and z.

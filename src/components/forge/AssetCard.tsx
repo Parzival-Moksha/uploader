@@ -23,6 +23,7 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { DeleteButton } from './DeleteButton'
+import { useKitStyle } from '@/components/ui-kit'
 import { useThumbnailStore } from '@/lib/thumbnail-store'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -302,6 +303,10 @@ export function AssetCard({
   onInfo,
   deleteTitle,
 }: AssetCardProps) {
+  const kit = useKitStyle()
+  const isParchment = kit === 'parchment'
+  const isGlass = kit === 'glass'
+  const isTerminal = kit === 'terminal'
   const config = TYPE_CONFIG[type]
   const highlighted = isInWorld && accentColor
 
@@ -351,14 +356,29 @@ export function AssetCard({
 
   return (
     <div
-      className={`relative rounded-lg border overflow-hidden group transition-all duration-200 cursor-pointer hover:scale-[1.02] ${
+      data-kit-style={kit}
+      className={`relative border overflow-hidden group transition-all duration-200 cursor-pointer hover:scale-[1.02] ${isTerminal ? 'rounded-none' : 'rounded-lg'} ${
         compact ? 'text-[9px]' : ''
       }`}
       style={{
-        background: highlighted ? undefined : 'rgba(15, 15, 15, 0.8)',
+        background: highlighted
+          ? undefined
+          : isParchment
+            ? 'rgba(255, 250, 236, 0.84)'
+            : isGlass
+              ? 'rgba(12, 22, 38, 0.54)'
+              : isTerminal
+                ? '#07140c'
+                : 'rgba(15, 15, 15, 0.8)',
         borderColor: highlighted
           ? `${accentColor}4D`  // ~30% opacity
-          : 'rgba(255, 255, 255, 0.06)',
+          : isParchment
+            ? 'rgba(107, 68, 35, 0.48)'
+            : isGlass
+              ? 'rgba(210, 236, 255, 0.28)'
+              : isTerminal
+                ? 'rgba(34, 197, 94, 0.5)'
+                : 'rgba(255, 255, 255, 0.06)',
         ...(highlighted ? { backgroundColor: `${accentColor}0D` } : {}), // ~5% fill
       }}
       onClick={handleClick}
@@ -451,7 +471,7 @@ export function AssetCard({
       <div className={compact ? 'p-1' : 'p-1.5'}>
         {/* Name row */}
         <div
-          className="text-[9px] text-gray-400 group-hover:text-gray-200 truncate transition-colors"
+          className={`text-[9px] truncate transition-colors ${isParchment ? 'font-bold text-[#241508]' : isTerminal ? 'font-mono text-[#b8f8c8]' : 'text-gray-400 group-hover:text-gray-200'}`}
           title={name}
         >
           {name}
@@ -460,17 +480,17 @@ export function AssetCard({
         {/* Subtitle + type badge row */}
         <div className="flex items-center justify-between mt-0.5 gap-1">
           {subtitle ? (
-            <div className="text-[8px] text-gray-500 truncate flex-1 min-w-0">{subtitle}</div>
+            <div className={`text-[8px] truncate flex-1 min-w-0 ${isParchment ? 'text-[#543414]' : isTerminal ? 'text-[#86efac]/75' : 'text-gray-500'}`}>{subtitle}</div>
           ) : (
             <div className="flex-1" />
           )}
           <span
             className="text-[7px] font-mono px-1 py-px rounded flex-shrink-0"
-            style={{
-              background: config.bgColor,
-              color: config.color,
-              border: `1px solid ${config.borderColor}`,
-            }}
+            style={
+              isParchment
+                ? { background: 'rgba(107,68,35,0.14)', color: '#4a280a', border: '1px solid rgba(107,68,35,0.42)' }
+                : { background: config.bgColor, color: config.color, border: `1px solid ${config.borderColor}` }
+            }
           >
             {config.label}
           </span>

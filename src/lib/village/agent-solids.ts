@@ -11,8 +11,9 @@ import { effectiveWorldSceneKey, useCollabSession } from '../collab/collab-sessi
 import { geometryVersion } from '../forge/ground-guard'
 import { bodyStep } from '../forge/jump'
 import { PlacementRaycaster, placementSurfacePoint } from '../forge/placement-surface'
-import { floorAt, moveWithSolids, RADIUS, solidsOn, standingClear, STEP, walkSurfaceAt, type SolidIndex, type SolidQuery } from '../forge/solids'
-import { sampleTerrainHeightAt } from '../forge/terrain-brush'
+import { floorAt, hasCarryingBaseTerrain, moveWithSolids, RADIUS, solidsOn, standingClear, STEP, supportFloorAt, walkSurfaceAt, type SolidIndex, type SolidQuery } from '../forge/solids'
+import { hasTerrainRelief, sampleTerrainHeightAt } from '../forge/terrain-brush'
+import { renderedGroundPresetIds } from '../forge/ground-textures'
 import { worldSolidIndex } from '../forge/world-solids'
 import { groundPointOnTerrain, type Ray } from './agent-selection'
 
@@ -76,6 +77,9 @@ export function queryAgentWorldSolids(scene: THREE.Object3D, now = Date.now()): 
     world: effectiveWorldSceneKey(s.activeWorldId, useCollabSession.getState()),
     scene,
     groundPresetId: s.groundPresetId,
+    groundTiles: s.groundTiles,
+    terrainRelief: hasTerrainRelief(s.terrainHeights),
+    renderedGroundPresets: renderedGroundPresetIds(s.customGroundPresets),
     craftedScenes: s.craftedScenes,
     placedCatalogAssets: s.placedCatalogAssets,
     worldConjuredAssetIds: s.worldConjuredAssetIds,
@@ -198,12 +202,12 @@ export function takeAgentFloorLanding(
     state.awaitingMesh = false
     return { landing: false, holdLoading: false }
   }
-  const floorReady = Boolean(solids.surfaces) && !solids.loading
+  const floorReady = (Boolean(solids.surfaces) || hasCarryingBaseTerrain(solids)) && !solids.loading
   state.awaitingMesh = Boolean(solids.groundless) && !floorReady
 
   if (solids.loading) {
     state.elevated ??= feetY > terrainY + STEP
-    const support = floorAt(solids, x, z, feetY)
+    const support = supportFloorAt(solids, x, z, feetY, terrainY)
     if (support !== null && support >= feetY - STEP) {
       state.settledWorld = worldKey
       state.awaitingMesh = false
@@ -286,22 +290,22 @@ export function stepAgentWithSolids(input: AgentSolidStepInput): AgentSolidStepR
   let nextFeetY = move.feetY
   let blocked = move.blocked
 
-  // Groundless world edge guard: an agent currently standing on solid geometry never walks off
-  // into empty void (only lowered hidden terrain below), even while an unrelated model loads.
+  // Groundless world edge guard: an agent currently standing on solid geometry or painted/sculpted
+  // carrying ground never walks off into empty void or unpainted holes, even while an unrelated model loads.
   // Slide along the edge along X or Z if possible.
   if (
     solids.groundless
     && !landing
     && horizDist > 1e-6
-    && floorAt(solids, fromX, fromZ, feetY) !== null
-    && floorAt(solids, x, z, nextFeetY) === null
+    && supportFloorAt(solids, fromX, fromZ, feetY, terrainYAt(fromX, fromZ)) !== null
+    && supportFloorAt(solids, x, z, nextFeetY, terrainYAt(x, z)) === null
   ) {
     blocked = true
-    const tryX = Math.abs(x - fromX) > 1e-5 && floorAt(solids, x, fromZ, feetY) !== null
-    const tryZ = Math.abs(z - fromZ) > 1e-5 && floorAt(solids, fromX, z, feetY) !== null
+    const tryX = Math.abs(x - fromX) > 1e-5 && supportFloorAt(solids, x, fromZ, feetY, terrainYAt(x, fromZ)) !== null
+    const tryZ = Math.abs(z - fromZ) > 1e-5 && supportFloorAt(solids, fromX, z, feetY, terrainYAt(fromX, z)) !== null
     if (tryX && (!tryZ || Math.abs(x - fromX) >= Math.abs(z - fromZ))) {
       const m = moveWithSolids(solids, fromX, fromZ, x, fromZ, feetY, radius)
-      if (floorAt(solids, m.x, m.z, m.feetY) !== null) {
+      if (supportFloorAt(solids, m.x, m.z, m.feetY, terrainYAt(m.x, m.z)) !== null) {
         x = m.x
         z = m.z
         nextFeetY = m.feetY
@@ -312,7 +316,7 @@ export function stepAgentWithSolids(input: AgentSolidStepInput): AgentSolidStepR
       }
     } else if (tryZ) {
       const m = moveWithSolids(solids, fromX, fromZ, fromX, z, feetY, radius)
-      if (floorAt(solids, m.x, m.z, m.feetY) !== null) {
+      if (supportFloorAt(solids, m.x, m.z, m.feetY, terrainYAt(m.x, m.z)) !== null) {
         x = m.x
         z = m.z
         nextFeetY = m.feetY
@@ -432,7 +436,7 @@ function isClearOfOccupied(
 const STARTER_PLANE_EPS = 1e-3
 
 function isEmptyGroundlessIndex(solids: SolidQuery | null | undefined): boolean {
-  if (!solids || !solids.groundless || solids.loading || solids.surfaces || solids.hasAuthoredFloors) return false
+  if (!solids || !solids.groundless || solids.loading || solids.surfaces || solids.hasAuthoredFloors || hasCarryingBaseTerrain(solids)) return false
   if ('solids' in solids && Array.isArray((solids as SolidIndex).solids)) {
     return (solids as SolidIndex).solids.every(s => Boolean(s.blockingOnly))
   }
@@ -502,7 +506,7 @@ export function evaluateStandingFloor(
     if (candY > refY + maxRise || candY < refY - maxDrop) return null
     if (candY > groundRoofCap) return null
     if (needSolidFloor) {
-      const sup = floorAt(solids, x, z, candY)
+      const sup = supportFloorAt(solids, x, z, candY, terrainY)
       if (sup === null || Math.abs(sup - candY) > 0.25) return null
     }
     if (!standingClear(solids, x, z, candY, radius)) return null
@@ -567,7 +571,7 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
     return { x, y: targetTerrainY, z, relocated: false, found: true }
   }
   // Don't relocate away before the world's real geometry has loaded at all.
-  const hasGeometry = !solids.loading || Boolean(solids.surfaces) || solids.at(x, z).length > 0
+  const hasGeometry = !solids.loading || Boolean(solids.surfaces) || solids.at(x, z).length > 0 || hasCarryingBaseTerrain(solids)
   if (!hasGeometry) {
     const y = walkSurfaceAt(solids, x, z, refY, targetTerrainY, true)
     return { x, y, z, relocated: false, found: false }
@@ -576,9 +580,10 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
   const effMaxDrop = anchor ? maxDrop : Math.max(maxDrop, 2.5)
   const needSolidFloor = requiresGroundlessSolidFloor(solids, targetTerrainY, refY, maxRise, effMaxDrop)
   const baseTargetY = walkSurfaceAt(solids, x, z, refY, targetTerrainY, true)
+  const targetSupport = needSolidFloor ? supportFloorAt(solids, x, z, baseTargetY, targetTerrainY) : null
   const targetHasSupport = !needSolidFloor || (
-    floorAt(solids, x, z, baseTargetY) !== null
-    && Math.abs((floorAt(solids, x, z, baseTargetY) as number) - baseTargetY) <= 0.25
+    targetSupport !== null
+    && Math.abs(targetSupport - baseTargetY) <= 0.25
   )
   // When anchored to the player (bringing/following/summoning), hold near the player's height.
   // When unanchored (stationary seat/home/load rescue), allow valid lower terraces (e.g. Moon stepwell
@@ -937,10 +942,10 @@ export function resolveAgentDestinationOnRay(args: {
     if (dist <= maxDistance) {
       const terrainY = sampleTerrain(hx, hz)
       if (solids) {
-        // Confirm the hit sits over indexed solid support on groundless worlds (skipping non-solid
-        // leaves, water, or inverted reflections), regardless of unrelated pending model loads.
+        // Confirm the hit sits over indexed solid support or painted/sculpted carrying ground on
+        // groundless worlds (skipping non-solid leaves, water, or inverted reflections).
         const y = walkSurfaceAt(solids, hx, hz, hy, terrainY, true)
-        if (!solids.groundless || floorAt(solids, hx, hz, y) !== null) {
+        if (!solids.groundless || supportFloorAt(solids, hx, hz, y, terrainY) !== null) {
           return { x: hx, y, z: hz }
         }
       } else {
@@ -965,7 +970,7 @@ export function resolveAgentDestinationOnRay(args: {
   )
   if (!hit) return null
   const hitTerrainY = sampleTerrain(hit.x, hit.z)
-  if (solids && requiresGroundlessSolidFloor(solids, hitTerrainY, startY) && floorAt(solids, hit.x, hit.z, hit.y) === null) {
+  if (solids && requiresGroundlessSolidFloor(solids, hitTerrainY, startY) && supportFloorAt(solids, hit.x, hit.z, hit.y, hitTerrainY) === null) {
     return null
   }
   return hit

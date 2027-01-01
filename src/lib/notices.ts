@@ -35,12 +35,13 @@ export interface NoticeOptions {
 }
 
 export const NOTICE_LOG_MAX = 50
+export const NOTICE_TOAST_MAX = 12
 // Every notice shows first as a card for about eight seconds, then rests in the Agents list (Anorak, 3 Dec).
 export const NOTICE_TOAST_MS = 8000
 
-interface State { log: NoticeEntry[]; cards: NoticeEntry[]; toast: NoticeEntry | null; unread: number; seq: number }
+interface State { log: NoticeEntry[]; cards: NoticeEntry[]; toasts: NoticeEntry[]; toast: NoticeEntry | null; unread: number; seq: number }
 
-let state: State = { log: [], cards: [], toast: null, unread: 0, seq: 0 }
+let state: State = { log: [], cards: [], toasts: [], toast: null, unread: 0, seq: 0 }
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach(fn => fn())
 
@@ -50,6 +51,18 @@ export function subscribeNotices(fn: () => void): () => void { listeners.add(fn)
 /** Red is always a card; anything marked sticky too. */
 export function isSticky(tone: NoticeTone, opts: NoticeOptions = {}): boolean {
   return opts.sticky ?? tone === 'error'
+}
+
+function appendToast(existing: readonly NoticeEntry[], entry: NoticeEntry): NoticeEntry[] {
+  // The same message twice counts once (Anorakdev, 28 Dec): refresh it in place without duplicating.
+  const sameIdx = existing.findIndex(t => t.message === entry.message && t.from === entry.from)
+  if (sameIdx >= 0) {
+    const next = [...existing]
+    next[sameIdx] = entry
+    return next
+  }
+  const next = [...existing, entry]
+  return next.length > NOTICE_TOAST_MAX ? next.slice(-NOTICE_TOAST_MAX) : next
 }
 
 /** Add a notice. The same words from the same sender within two seconds are one notice. Returns its entry. */
@@ -63,14 +76,17 @@ export function pushNotice(message: string, tone: NoticeTone = 'warn', opts: Not
   if (!stale.length && !opts.about && last && last.message === text && last.from === from && now - last.at < 2000) return last
   const entry: NoticeEntry = { id: state.seq + 1, message: text, tone, from, at: now, sticky: opts.hint ? false : stale.length > 0 || isSticky(tone, opts), ...(opts.about ? { about: opts.about } : {}) }
   if (opts.hint) {
-    state = { ...state, toast: entry, seq: entry.id }
+    const toasts = appendToast(state.toasts, entry)
+    state = { ...state, toasts, toast: entry, seq: entry.id }
     emit()
     return entry
   }
+  const toasts = entry.sticky ? state.toasts : appendToast(state.toasts, entry)
   state = {
     log: [entry, ...state.log].slice(0, NOTICE_LOG_MAX),
     cards: entry.sticky ? [...state.cards.filter(card => !stale.includes(card)), entry] : state.cards,
-    toast: entry.sticky ? state.toast : entry,
+    toasts,
+    toast: toasts[toasts.length - 1] ?? null,
     unread: state.unread + 1,
     seq: entry.id,
   }
@@ -85,10 +101,11 @@ export function dismissCard(id: number): void {
   emit()
 }
 
-/** The toast's time is up (only if it is still that one). */
+/** The toast's time is up (removes that entry from the queue). */
 export function clearToast(id: number): void {
-  if (state.toast?.id !== id) return
-  state = { ...state, toast: null }
+  if (!state.toasts.some(t => t.id === id) && state.toast?.id !== id) return
+  const toasts = state.toasts.filter(t => t.id !== id)
+  state = { ...state, toasts, toast: toasts[toasts.length - 1] ?? null }
   emit()
 }
 
@@ -99,4 +116,31 @@ export function markNoticesRead(): void {
   emit()
 }
 
-export function resetNoticesForTests(): void { state = { log: [], cards: [], toast: null, unread: 0, seq: 0 } }
+export interface PhoneXpLaneState {
+  active: boolean
+  waiting: number
+}
+
+let phoneXpLane: PhoneXpLaneState = { active: false, waiting: 0 }
+const phoneXpLaneListeners = new Set<() => void>()
+function emitPhoneXpLane() { for (const fn of phoneXpLaneListeners) fn() }
+
+/** Coordinate the single fixed bottom notice lane on upright portrait phones between ProfileChangeToast and GlobalNotice. */
+export function setPhoneXpLaneState(active: boolean, waiting: number): void {
+  const nextWaiting = active ? Math.max(0, waiting) : 0
+  if (phoneXpLane.active === active && phoneXpLane.waiting === nextWaiting) return
+  phoneXpLane = { active, waiting: nextWaiting }
+  emitPhoneXpLane()
+}
+
+export function getPhoneXpLaneState(): PhoneXpLaneState { return phoneXpLane }
+
+export function subscribePhoneXpLane(fn: () => void): () => void {
+  phoneXpLaneListeners.add(fn)
+  return () => { phoneXpLaneListeners.delete(fn) }
+}
+
+export function resetNoticesForTests(): void {
+  state = { log: [], cards: [], toasts: [], toast: null, unread: 0, seq: 0 }
+  phoneXpLane = { active: false, waiting: 0 }
+}

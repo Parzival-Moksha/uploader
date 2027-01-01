@@ -1,8 +1,8 @@
 import type { Metadata } from 'next'
 import { Providers } from '@/components/Providers'
 import './globals.css'
-import { isHostedOasis } from '@/lib/oasis-profile'
 import { LocalServiceWorkerGuard } from '@/components/LocalServiceWorkerGuard'
+import { buildStaticRouteMetadataIcons } from '@/lib/favicons'
 
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 // 04515 — Root Layout
@@ -18,22 +18,20 @@ import { LocalServiceWorkerGuard } from '@/components/LocalServiceWorkerGuard'
 // A linked file never changes in the page, so the fonts load once.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-// The manifest comes from src/app/manifest.ts (Next links it). On this computer the Oasis wears its own
-// icon (the ":4516" sunset), so its tab and its installed window are easy to find.
-const localOasis = !isHostedOasis()
-
-const UI_FONT_PRELOADS = ['cinzel', 'cormorant-garamond', 'space-grotesk', 'jetbrains-mono'].map(f => `/fonts/ui/${f}-latin.woff2`)
+const UI_FONT_PRELOADS = ['cinzel', 'cormorant-garamond', 'space-grotesk', 'jetbrains-mono', 'orbitron'].map(f => `/fonts/ui/${f}-latin.woff2`)
 
 // A packaged Oasis says its version in the window title, like its desktop icon (Anorak, 1 Dec: "Oasis 0.7.4");
 // the version is baked in by its start script. The workshop and the deployed Oasis have none and stay 'Oasis'.
 const OASIS_TITLE = process.env.NEXT_PUBLIC_OASIS_VERSION ? `Oasis ${process.env.NEXT_PUBLIC_OASIS_VERSION}` : 'Oasis'
 
+// Static metadata pointing to host-resolved /crest-icon/* and /manifest.webmanifest routes so
+// root layout stays 100% statically renderable/cacheable (no headers() bailout) while every
+// Oasis host serves its own color-tinted 04515 Cyber Crest.
 export const metadata: Metadata = {
   title: OASIS_TITLE,
   description: 'Text-to-3D world builder',
-  icons: localOasis
-    ? { icon: [{ url: '/icons/oasis-local-48.png', sizes: '48x48', type: 'image/png' }, { url: '/favicon.svg', type: 'image/svg+xml' }], apple: '/icons/oasis-local-apple-180.png' }
-    : { icon: '/favicon.svg' },
+  manifest: '/manifest.webmanifest',
+  icons: buildStaticRouteMetadataIcons(),
   appleWebApp: {
     capable: true,
     title: 'Oasis',

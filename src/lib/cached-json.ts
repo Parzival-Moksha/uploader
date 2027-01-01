@@ -84,6 +84,16 @@ export function persistCachedJson<T>(url: string, merge?: (previous: T | undefin
   else if (raw) forgetStored(url)
 }
 
+/**
+ * Keep this URL's merge policy in memory only, and clear any older URL-keyed localStorage snapshot.
+ * Used when the server already owns an identity-scoped disk cache (such as /api/claude-plan) so a
+ * login switch never shows the prior login's browser-stored snapshot before the server responds.
+ */
+export function setCachedJsonMerge<T>(url: string, merge: (previous: T | undefined, next: T) => T): void {
+  entry(url).merge = (previous, next) => merge(previous as T | undefined, next as T)
+  if (typeof window !== 'undefined') forgetStored(url)
+}
+
 /** The kept answer (undefined before the first one). */
 export function getCachedJson<T>(url: string): T | undefined {
   return entries.get(url)?.data as T | undefined

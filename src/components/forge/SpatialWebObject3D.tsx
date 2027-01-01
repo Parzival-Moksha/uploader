@@ -23,10 +23,12 @@ import { CLICK_FIRST } from '@/lib/click-first'
 import { beginSliderDrag, endSliderDragFor, isSliderDragOwner, sliderProgressFromRay, sliderSnap } from '@/lib/spatial-slider'
 import { LettersNet, PlainLetters } from './LettersNet'
 import { SpatialDial3D } from './SpatialDial3D'
+import { isShowcaseResponseUrl } from '@/lib/forms-showcase'
 import { FormsFrontDoorAltar3D } from './FormsFrontDoorAltar3D'
 import { SpatialFormField3D, isFormFieldPanel } from './SpatialFormField3D'
 import { SpatialFormReceipt3D, isFormReceipt } from './SpatialFormReceipt3D'
-import { SpatialAnswerOrb3D, SpatialAnswerReadout3D, isAnswerOrb, isAnswerReadout } from './SpatialAnswerOrb3D'
+import { SculptedFormPedestal, SpatialAnswerOrb3D, SpatialAnswerReadout3D, isAnswerOrb, isAnswerReadout } from './SpatialAnswerOrb3D'
+import { VisaCrossingObject3D, isVisaCrossingObject } from './VisaCrossingObjects3D'
 import { SpatialStation3D } from './SpatialStation3D'
 import { SpatialDrum3D } from './SpatialDrum3D'
 import { ShowSwitch3D, StationPanelPair } from './StationPanel3D'
@@ -292,23 +294,23 @@ function ConfettiBand({
       return
     }
     const elapsed = (performance.now() - startedAt) / 1000
-    if (elapsed > 7.5) {
+    if (elapsed > 1.75) {
       mesh.count = 0
       return
     }
-    const live = elapsed < 6.8 ? pieces.length : Math.floor(pieces.length * Math.max(0, 1 - (elapsed - 6.8) / 0.7))
+    const live = elapsed < 1.25 ? pieces.length : Math.floor(pieces.length * Math.max(0, 1 - (elapsed - 1.25) / 0.5))
     for (let index = 0; index < live; index += 1) {
       const piece = pieces[index]
-      const burst = Math.min(1, elapsed / 1.1)
-      const settle = Math.max(0, elapsed - 1.15)
-      const swirl = piece.angle + elapsed * 0.75
-      const radius = piece.radius * (0.2 + burst)
+      const burst = Math.min(1, elapsed / 0.65)
+      const settle = Math.max(0, elapsed - 0.65)
+      const swirl = piece.angle + elapsed * 0.9
+      const radius = piece.radius * (0.25 + burst)
       const x = Math.cos(swirl) * radius
       const z = Math.sin(swirl) * radius
-      const y = 0.22 + piece.rise * Math.sin(burst * Math.PI * 0.72) - settle * piece.fall
+      const y = 0.25 + piece.rise * Math.sin(burst * Math.PI * 0.72) - settle * piece.fall
       dummy.position.set(x, Math.max(0.05, y), z)
       dummy.rotation.set(elapsed * piece.spin, elapsed * piece.spin * 0.37, piece.angle)
-      dummy.scale.set(piece.size, piece.size * 0.22, piece.size * 1.6)
+      dummy.scale.set(piece.size, piece.size * 0.22, piece.size * 1.45)
       dummy.updateMatrix()
       mesh.setMatrixAt(index, dummy.matrix)
     }
@@ -326,15 +328,15 @@ function ConfettiBand({
 
 function SubmitConfetti({ trigger, accent }: { trigger?: string; accent: string }) {
   const [startedAt, setStartedAt] = useState<number | null>(null)
-  const palette = useMemo(() => ['#facc15', '#fb7185', '#38bdf8', '#22c55e', '#f97316', '#f8fafc', accent], [accent])
+  const palette = useMemo(() => ['#facc15', '#fb7185', '#38bdf8', '#22c55e', '#f97316', accent], [accent])
   const pieces = useMemo<ConfettiPiece[]>(() => (
-    Array.from({ length: 210 }, (_, index) => ({
+    Array.from({ length: 90 }, (_, index) => ({
       angle: (index * 2.399963 + (index % 7) * 0.13) % (Math.PI * 2),
-      radius: 0.35 + ((index * 37) % 100) / 100 * 2.1,
-      rise: 4.4 + ((index * 19) % 100) / 100 * 1.9,
-      fall: 0.65 + ((index * 23) % 100) / 100 * 1.15,
-      spin: 3.5 + ((index * 29) % 100) / 100 * 7,
-      size: 0.045 + ((index * 31) % 100) / 100 * 0.055,
+      radius: 0.35 + ((index * 37) % 100) / 100 * 1.45,
+      rise: 2.0 + ((index * 19) % 100) / 100 * 1.2,
+      fall: 1.4 + ((index * 23) % 100) / 100 * 1.2,
+      spin: 4.0 + ((index * 29) % 100) / 100 * 7,
+      size: 0.025 + ((index * 31) % 100) / 100 * 0.025,
       colorIndex: index % palette.length,
     }))
   ), [palette.length])
@@ -535,9 +537,11 @@ function GoogleFormsAltar({
   )
 }
 
-/** What a sent Google Form gate says (Forms v3): the word, then the reassurance. */
+/** What a sent Google Form gate says (Forms v3): the word, then the reassurance. Samples say DONE / Just a sample so they never claim a real send. */
 const SENT_GATE_LABEL = 'SENT'
 const SENT_GATE_NOTE = 'Your answer has been sent'
+const SAMPLE_DONE_LABEL = 'DONE'
+const SAMPLE_DONE_NOTE = 'Just a sample'
 
 function SpellbookPickup3D({
   object,
@@ -654,16 +658,15 @@ export function SpatialWebObject3D({
   const [draggingSlider, setDraggingSlider] = useState(false)
   const sliderToken = useRef({}).current // this slider instance's identity in the drag-ownership record
   const groupRef = useRef<THREE.Group>(null)
-  const { effectiveRp1Mode } = useContext(SettingsContext)
+  const { worldReadOnly } = useContext(SettingsContext)
   const interactSpatialWebObject = useOasisStore(s => s.interactSpatialWebObject)
   const setSpatialWebObjectValue = useOasisStore(s => s.setSpatialWebObjectValue)
-  const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
   const spatialWebObjects = useOasisStore(s => s.spatialWebObjects)
   // In a Google Form world every click answers the form, so a click works with no free-mouse mode needed.
   const inFormWorld = isGoogleFormWorldObjects(spatialWebObjects)
   // A gift is taken by a plain click too, where E takes it; from farther off a click selects it, so it can be edited.
   const giftInReach = object.type === 'button' && object.action?.type === 'gift' && nearestHere
-  const canClickInteract = effectiveRp1Mode || isReadOnly || inFormWorld || giftInReach
+  const canClickInteract = worldReadOnly || inFormWorld || giftInReach
   const canRunDirectMeshInteraction = canClickInteract
   // A phone has no E or F key: its Interact button is the prompt, so the key plates stay off there.
   const showKeyPlate = interactionHint && !isProbablyMobileDevice()
@@ -863,6 +866,11 @@ export function SpatialWebObject3D({
     return <SpatialDrum3D object={object} accent={accent} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} interactionHint={interactionHint} keyLabel={keyShort(controlCode('focus'))} />
   }
 
+  // Visa for my mind: physical border-crossing form controls (suitcases, walk-through scanners, luggage scale, visa paper, stamp + barrier).
+  if (isVisaCrossingObject(object)) {
+    return <VisaCrossingObject3D object={object} accent={accent} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} interactionHint={interactionHint} />
+  }
+
   // Forms v2 (Hall of Questions): a choice as an orb on a pedestal, and the slim plate that shows the chosen answer.
   if (isAnswerOrb(object)) {
     return <SpatialAnswerOrb3D object={object} accent={accent} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} interactionHint={interactionHint} />
@@ -882,6 +890,10 @@ export function SpatialWebObject3D({
   }
 
   if (isPortalButton) {
+    const isFormSubmit = object.action?.type === 'submit_form' && object.formStyle === 'observatory'
+    const isSampleSubmit = isShowcaseResponseUrl(object.action?.destination?.responseUrl)
+    const submittedLabel = isSampleSubmit ? SAMPLE_DONE_LABEL : SENT_GATE_LABEL
+    const submittedNote = isSampleSubmit ? SAMPLE_DONE_NOTE : SENT_GATE_NOTE
     const buttonColor = isSubmittedButton ? '#64748b' : busy ? '#fecdd3' : object.type === 'toggle'
       ? object.value === true ? accent : '#94a3b8'
       : accent
@@ -897,12 +909,17 @@ export function SpatialWebObject3D({
           runInteraction()
         }}
       >
-        <mesh castShadow receiveShadow position={[0, -0.28, 0]} rotation={[0, 0, 0]}>
-          <cylinderGeometry args={[0.64, 0.74, 0.2, 48]} />
-          <meshStandardMaterial color="#1f2937" roughness={0.5} metalness={0.35} />
-        </mesh>
-        <mesh castShadow position={[0, busy ? -0.12 : -0.05, 0]} scale={[1, busy ? 0.68 : 1, 1]}>
-          <cylinderGeometry args={[0.42, 0.5, 0.18, 48]} />
+        {isFormSubmit ? (
+          /* Forms Send button stands on a larger Observatory stone & brass pedestal from the same family as the orb stands. */
+          <SculptedFormPedestal position={[0, -0.75, 0]} scale={[1.45, 1.18, 1.45]} />
+        ) : (
+          <mesh castShadow receiveShadow position={[0, -0.28, 0]} rotation={[0, 0, 0]}>
+            <cylinderGeometry args={[0.64, 0.74, 0.2, 48]} />
+            <meshStandardMaterial color="#1f2937" roughness={0.5} metalness={0.35} />
+          </mesh>
+        )}
+        <mesh castShadow position={[0, isFormSubmit ? (busy ? 0.01 : 0.06) : (busy ? -0.12 : -0.05), 0]} scale={[1, busy ? 0.68 : 1, 1]}>
+          <cylinderGeometry args={isFormSubmit ? [0.4, 0.47, 0.16, 48] : [0.42, 0.5, 0.18, 48]} />
           <meshStandardMaterial
             color={buttonColor}
             emissive={emissive}
@@ -911,25 +928,25 @@ export function SpatialWebObject3D({
             metalness={0.18}
           />
         </mesh>
-        <mesh position={[0, 0.07, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[0.52, 0.58, 64]} />
+        <mesh position={[0, isFormSubmit ? 0.005 : 0.07, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={isFormSubmit ? [0.49, 0.56, 64] : [0.52, 0.58, 64]} />
           <meshBasicMaterial color={buttonColor} transparent opacity={isSubmittedButton ? 0.28 : canRunDirectMeshInteraction ? 0.78 : 0.4} />
         </mesh>
         <pointLight color={buttonColor} intensity={isSubmittedButton ? 0.18 : canRunDirectMeshInteraction ? 1.2 : 0.45} distance={4} position={[0, 0.55, 0]} />
         <SubmitConfetti trigger={object.submittedAt} accent={accent} />
         <EmbossedText
-          position={[0, 0.68, 0.36]}
+          position={[0, isSubmittedButton ? 0.4 : 0.68, 0.36]}
           fontSize={0.16}
           maxChars={16}
           maxLines={2}
           color="#fff7ed"
           sideColor="#3b1020"
         >
-          {busy ? 'Sending...' : isSubmittedButton ? SENT_GATE_LABEL : object.label}
+          {busy ? 'Sending...' : isSubmittedButton ? submittedLabel : object.label}
         </EmbossedText>
         {isSubmittedButton ? (
-          <EmbossedText position={[0, 0.34, 0.42]} fontSize={0.09} maxChars={24} maxLines={2} color="#bbf7d0" sideColor="#052e16">
-            {SENT_GATE_NOTE}
+          <EmbossedText position={[0, 0.18, 0.42]} fontSize={0.09} maxChars={24} maxLines={2} color="#bbf7d0" sideColor="#052e16">
+            {submittedNote}
           </EmbossedText>
         ) : object.description && (
           <EmbossedText position={[0, 0.34, 0.42]} fontSize={0.07} maxChars={24} maxLines={2} color="#fecdd3" sideColor="#451a1f">

@@ -189,6 +189,8 @@ export const runtimeMoves: MoveStore = createMoveStore()
 
 export interface BeginMove {
   agent: { id: string; name: string; runtime?: string | null }
+  /** A replacement for a hand-over already in progress. */
+  redirecting?: boolean
   target: string
   label: string
   /** What the move lands in, for the words ("asks before every write"), or ''. */
@@ -227,7 +229,9 @@ export function beginMove(store: MoveStore, b: BeginMove): boolean {
   })
   const finish = (result: { booked?: boolean } | null | undefined, error: unknown) => {
     const outcome = settleMove(result, error)
-    const text = outcome === 'booked' ? `${agent.name} moves to ${b.label} at its next pause${setTo}.`
+    const text = outcome === 'booked' ? (b.redirecting
+      ? `You picked ${b.label} for ${agent.name}${b.lands ? ` (${b.lands})` : ''}.`
+      : `${agent.name} moves to ${b.label} at its next pause${setTo}.`)
       : outcome === 'ready' ? readyText
         : outcome === 'unsure' ? `No answer yet from the engine: ${agent.name} may still be moving to ${b.label}. This line updates when it has.`
           : `Runtime switch failed: ${b.describe(error)}. ${agent.name} stays on ${b.fromLabel}.`

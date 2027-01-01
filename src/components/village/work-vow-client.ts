@@ -8,6 +8,7 @@ import { onEngineEvent } from '../../lib/agent-engine-client'
 import { spentOn, activeMsBetween, isAutomationClient, ownTurnMs, WORK_BEAT_MS, type AgentWorkReport, type WorkActive, type WorkSnapshot } from '../../lib/village/work-vow'
 import { activeLane, pausedRunCard, activeIsMission, type WorkLane } from '../../lib/village/work-vow'
 import { commitInWindow, commitStateAt, runClock, type RunResult } from '../../lib/village/own-mission'
+import { CLIENT_SLEEP_JUMP_MS } from '../../lib/village/sleep-clock'
 import type { PageNote } from '../../lib/village/carbon-server'
 import { deliverNotes, pageDelivers } from './mindcraft-deliver'
 import { useOasisStore } from '../../store/oasisStore'
@@ -66,9 +67,23 @@ const G: WorkVowGlobal = holder.__oasisWorkVow ||= {
 let state: WorkVowState = G.state
 const listeners = G.listeners
 
+function surfaceRecoveryNote(recovery: WorkSnapshot['recoveryNote']): void {
+  if (!recovery || typeof window === 'undefined') return
+  const seen = (globalThis as unknown as { __oasisWorkRecoveryShown?: Set<string> }).__oasisWorkRecoveryShown
+    ?? ((globalThis as unknown as { __oasisWorkRecoveryShown?: Set<string> }).__oasisWorkRecoveryShown = new Set())
+  if (seen.has(recovery.id)) return
+  seen.add(recovery.id)
+  window.dispatchEvent(new CustomEvent('oasis:notice', {
+    detail: { message: recovery.text, tone: recovery.tone, from: 'Mindcraft', sticky: true },
+  }))
+}
+
 function set(patch: Partial<WorkVowState>): void {
   state = G.state
   const next = { ...state, ...patch }
+  if (syncSleepsAfter > 0 && next.snapshot && next.snapshot.now >= syncSleepsAfter) syncSleepsAfter = 0
+  // Surface a one-time sticky owner notice if the server reports a damaged work book.
+  surfaceRecoveryNote(next.snapshot?.recoveryNote)
   // X may leave a started clock paused. Its pause must never transfer to a replacement or to free time.
   const prior = state.snapshot?.active
   const active = next.snapshot?.active
@@ -208,13 +223,15 @@ function onEngine(event: { kind: string; agentId: string; ts: number } & Record<
     const span = id ? spans.get(id) : null
     if (!span || span.end !== null) return
     span.end = event.ts
-    // A helper counts in full, under its parent (the engine, which sees which tool asked, cuts a helper's own waits).
-    queueAgentWork({ ...who, ts: event.ts, kind: 'helper', ms: event.ts - span.start })
+    // A helper counts in full, under its parent, excluding host-confirmed PC sleep.
+    const sleeps = (state.snapshot?.sleeps || []).map(s => ({ start: s.from, end: s.to }))
+    queueAgentWork({ ...who, ts: event.ts, kind: 'helper', ms: ownTurnMs(event.ts - span.start, event.ts, sleeps) })
     return
   }
   if (typeof event.durationMs !== 'number' || !(event.durationMs > 0)) return
-  // The agent's own time: the turn minus the time it only waited on helpers or on the owner.
-  queueAgentWork({ ...who, ts: event.ts, kind: 'turn', ms: ownTurnMs(event.durationMs, event.ts, [...spans.values(), ...waits.values()]) })
+  // The agent's own time: the turn minus the time it only waited on helpers, on the owner, or during host-confirmed PC sleep.
+  const sleeps = (state.snapshot?.sleeps || []).map(s => ({ start: s.from, end: s.to }))
+  queueAgentWork({ ...who, ts: event.ts, kind: 'turn', ms: ownTurnMs(event.durationMs, event.ts, [...spans.values(), ...waits.values(), ...sleeps]) })
   for (const [id, span] of spans) if (span.end !== null && span.end <= event.ts) spans.delete(id)
   for (const [id, wait] of waits) if (wait.end !== null && wait.end <= event.ts) waits.delete(id)
 }
@@ -227,6 +244,8 @@ let pendingMs = G.pendingMs
 let lastReadAt = 0
 let lastTickAt = 0
 let lastBeatAt = 0
+/** When a tick jumped past CLIENT_SLEEP_JUMP_MS, wait for a host snapshot at or after this moment before ringing missionEnd. */
+let syncSleepsAfter = 0
 let inFlight: Promise<boolean> | null = null
 /** The route said no (hosted, shared on the network) or failed: try again after this moment. */
 let quietUntil = 0
@@ -261,8 +280,13 @@ async function post(body: unknown): Promise<{ counting?: boolean; credited?: num
   if (automation().automated) body = { ...(body as object), automation: true }
   try {
     const response = await fetch('/api/village/work', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: true, signal: AbortSignal.timeout(10_000) })
-    if (!response.ok) quietUntil = Date.now() + 60_000
-    return response.ok ? await response.json() : null
+    const data = await response.json().catch(() => null) as { counting?: boolean; credited?: number; otherTab?: boolean; other?: { client?: string; since: number }; snapshot?: WorkSnapshot; recoveryNote?: WorkSnapshot['recoveryNote'] } | null
+    if (data?.recoveryNote) surfaceRecoveryNote(data.recoveryNote)
+    if (!response.ok) {
+      quietUntil = Date.now() + 60_000
+      return null
+    }
+    return data
   } catch {
     return null
   }
@@ -275,8 +299,20 @@ function beat(): Promise<boolean> {
   return inFlight
 }
 
+/** Never let an older out-of-order server snapshot overwrite a newer one already held by the page. */
+function pickFreshSnapshot(incoming: WorkSnapshot | undefined, requested?: WorkSnapshot | null): WorkSnapshot | null {
+  const current = G.state.snapshot
+  if (!incoming) return current
+  if (current) {
+    if (incoming.now < current.now) return current
+    if (requested !== undefined && current !== requested && incoming.now <= current.now) return current
+  }
+  return incoming
+}
+
 async function sendBeat(): Promise<boolean> {
   lastBeatAt = Date.now()
+  const requested = G.state.snapshot
   const seconds = Math.floor(pendingMs / 1000)
   seq += 1
   const back = letGoHidden
@@ -287,33 +323,45 @@ async function sendBeat(): Promise<boolean> {
     if (answer.otherTab) {
       // A different tab reported within the last minute: it counts, what was counted here is its to count.
       pendingMs = 0
-      set({ snapshot: answer.snapshot || state.snapshot, pendingSeconds: 0, otherTab: true, running: false, other: answer.other })
+      set({ snapshot: pickFreshSnapshot(answer.snapshot, requested), pendingSeconds: 0, otherTab: true, running: false, other: answer.other })
       return true
     }
     // Turned away for another reason (a report that crossed this tab's own letting-go): nobody else
     // counts, so say "back" with the next report and keep the seconds.
     letGoHidden = true
     lastBeatAt = 0
-    set({ snapshot: answer.snapshot || state.snapshot, otherTab: false })
+    set({ snapshot: pickFreshSnapshot(answer.snapshot, requested), otherTab: false })
     return false
   }
   // The server took what the clock allows; anything it did not take is dropped, never sent twice.
   pendingMs = Math.max(0, pendingMs - seconds * 1000)
-  set({ snapshot: answer.snapshot || state.snapshot, pendingSeconds: Math.floor(pendingMs / 1000), otherTab: false, other: undefined })
+  set({ snapshot: pickFreshSnapshot(answer.snapshot, requested), pendingSeconds: Math.floor(pendingMs / 1000), otherTab: false, other: undefined })
   return true
 }
 
 function tick(): void {
   const now = Date.now()
   const visible = document.visibilityState === 'visible'
+  // A delayed browser timer tick (throttled tab or wake from sleep) must not credit fake pending Carbon seconds,
+  // and must refresh host-confirmed sleep spans before any mission expiry bell can fire.
+  const delayed = lastTickAt > 0 && now - lastTickAt > CLIENT_SLEEP_JUMP_MS
+  if (delayed) {
+    syncSleepsAfter = now
+    void refreshWorkVow()
+  }
   // A test browser's input is not the owner's work: it gains nothing (unless a counter playtest asks).
-  const gained = state.otherTab || paused || !maySend() ? 0 : activeMsBetween(lastTickAt, now, lastInputAt, visible)
-  // A tick that arrives late (a sleeping laptop, a throttled tab) is not three hours of work.
+  const gained = delayed || state.otherTab || paused || !maySend() ? 0 : activeMsBetween(lastTickAt, now, lastInputAt, visible)
+  // A tick that arrives slightly late (a throttled tab) is not minutes of work.
   pendingMs += Math.min(gained, 5000)
   lastTickAt = now
   G.seq = seq
   G.pendingMs = pendingMs
-  endRunIfDue(now)
+  if (syncSleepsAfter > 0 && (!state.snapshot || state.snapshot.now < syncSleepsAfter)) {
+    if (!delayed && now - lastReadAt >= 5000) void refreshWorkVow()
+  } else {
+    syncSleepsAfter = 0
+    endRunIfDue(now)
+  }
   ringDueCommits(now)
   // No book yet (the first read failed, the server was compiling): keep asking, every 5 s, until there is one.
   if (!state.snapshot && now - lastReadAt >= 5000) void refreshWorkVow()
@@ -342,9 +390,16 @@ function letGo(): void {
 /** Re-read the book (after starting or stopping a mission, or from another tab's change). */
 export async function refreshWorkVow(): Promise<void> {
   lastReadAt = Date.now()
+  const requested = G.state.snapshot
   try {
     const response = await fetch('/api/village/work', { cache: 'no-store' })
-    if (response.ok) set({ snapshot: await response.json() as WorkSnapshot })
+    if (response.ok) {
+      const next = pickFreshSnapshot(await response.json() as WorkSnapshot, requested)
+      if (next && next !== G.state.snapshot) set({ snapshot: next })
+    } else if (typeof response.json === 'function') {
+      const errBody = await response.json().catch(() => null) as { recoveryNote?: WorkSnapshot['recoveryNote'] } | null
+      if (errBody?.recoveryNote) surfaceRecoveryNote(errBody.recoveryNote)
+    }
   } catch { /* next time */ }
 }
 
@@ -414,8 +469,12 @@ async function runPost(run: object): Promise<OwnRunAnswer> {
   try {
     // The end tells an agent and rewrites the board before answering: give it time.
     const response = await fetch('/api/village/work', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ run }), signal: AbortSignal.timeout(40_000) })
-    const data = await response.json().catch(() => ({})) as OwnRunAnswer
-    if (data.snapshot) set({ snapshot: data.snapshot })
+    const data = await response.json().catch(() => ({})) as OwnRunAnswer & { recoveryNote?: WorkSnapshot['recoveryNote'] }
+    if (data.recoveryNote) surfaceRecoveryNote(data.recoveryNote)
+    if (data.snapshot) {
+      const next = pickFreshSnapshot(data.snapshot)
+      if (next && next !== G.state.snapshot) set({ snapshot: next })
+    }
     return response.ok ? data : { error: data.error || `HTTP ${response.status}` }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
@@ -543,7 +602,7 @@ function endRunIfDue(now: number): void {
   const active = state.snapshot?.active
   const run = active?.run
   if (!active || !run || run.plannedSeconds === null || run.pausedAt !== null || !maySend()) return
-  if (!runClock(active.startedAt, run, now).over) return
+  if (!runClock(active.startedAt, run, now, state.snapshot?.sleeps || []).over) return
   chimeOnce(`${active.startedAt}:${run.plannedSeconds}`)
   // It no longer ends by itself: running over is kept, the extra minutes count (the owner, 26 Nov: "nothing is policed").
 }
@@ -584,6 +643,7 @@ function run(): void {
   set({ automated: automation().automated && !automation().testMode })
   lastTickAt = Date.now()
   lastBeatAt = 0
+  syncSleepsAfter = 0
   for (const type of INPUTS) window.addEventListener(type, markWorkActivity, { capture: true, passive: true })
   const timer = window.setInterval(tick, 1000)
   window.addEventListener('pagehide', letGo)

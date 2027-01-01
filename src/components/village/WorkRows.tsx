@@ -8,6 +8,7 @@
 import React, { useContext, useEffect, useState } from 'react'
 import { missionMultiplier } from '../../lib/village/mission-xp'
 import { formatClock, localMidnight, type WorkDaySummary } from '../../lib/village/work-vow'
+import type { SleepSpan } from '../../lib/village/sleep-clock'
 import { runningAgentSeconds, type WorkingAgent } from './useLiveWork'
 import { MindcraftRoll } from './mindcraft-look'
 import { LiveStatsHarness, StatsAgentName, StatsAgentOpened } from './StatsAgentName'
@@ -66,14 +67,14 @@ export function carbonRows(summary: WorkDaySummary | undefined): WorkRow[] {
 }
 
 /** The agents' day as rows, the working ones on top of their own time, ticking (re-rendered each second by the caller). */
-export function siliconRows(agents: Array<{ key: string; name: string; seconds: number; xp?: number; mission?: string }>, working: WorkingAgent[], now: number, shipped?: Map<string, Array<{ line: string }>>): WorkRow[] {
+export function siliconRows(agents: Array<{ key: string; name: string; seconds: number; xp?: number; mission?: string }>, working: WorkingAgent[], now: number, shipped?: Map<string, Array<{ line: string }>>, sleeps: ReadonlyArray<SleepSpan> = []): WorkRow[] {
   const dayStart = localMidnight(now)
   // Under a name: what it did today in a player's words, not its job title (the owner, 6 Dec: "Morrow on Morrow the mission keeper").
   const linesOf = (name: string, id?: string) => { const l = (id ? shipped?.get(`id:${id}`) : undefined) || shipped?.get(name.toLowerCase()); return l && l.length ? l.map(e => e.line) : undefined }
   const rows: WorkRow[] = agents.map(a => ({ key: `s:${a.key}`, bookKey: a.key, label: a.name, seconds: a.seconds, xp: a.xp, lines: linesOf(a.name) }))
   const booked = new Map(rows.map(row => [row.bookKey, row]))
   for (const w of working) {
-    const running = runningAgentSeconds(w, now, dayStart)
+    const running = runningAgentSeconds(w, now, dayStart, sleeps)
     const row = booked.get(w.workKey || w.sessionId || w.id)
     if (row && !row.live) {
       row.agentId = w.id

@@ -107,6 +107,7 @@ export function readCatalogPlacement(value: unknown): CatalogPlacement | null {
     ...(typeof record.imageFrameStyle === 'string' ? { imageFrameStyle: record.imageFrameStyle } : {}),
     ...(typeof record.imageFrameThickness === 'number' ? { imageFrameThickness: record.imageFrameThickness } : {}),
     ...(typeof record.imageBoardAspect === 'number' && record.imageBoardAspect > 0 ? { imageBoardAspect: record.imageBoardAspect } : {}),
+    ...(typeof record.slideKey === 'string' && record.slideKey.length > 0 ? { slideKey: record.slideKey } : {}),
     ...(record.imageSelfLit === true ? { imageSelfLit: true } : {}),
     ...(typeof record.mediaOpacity === 'number' ? { mediaOpacity: record.mediaOpacity } : {}),
     ...(record.imageDisplayMode === '2d' || record.imageDisplayMode === '3d' ? { imageDisplayMode: record.imageDisplayMode } : {}),

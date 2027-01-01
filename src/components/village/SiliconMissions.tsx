@@ -17,7 +17,8 @@ import { useOasisStore } from '../../store/oasisStore'
 import { MindcraftRoll } from './mindcraft-look'
 import { focusVillageAgent } from './village-actions'
 import { doneKey, missionDoneAt } from '../../lib/village/mission-done'
-import { MissionList } from './MissionList'
+import { MissionList, type MissionDoneSectionProps } from './MissionList'
+import { useDoneMissions } from './useDoneMissions'
 import { MissionSplitPane } from './MissionSplitPane'
 import { MissionTimerBar } from './MissionTimerBar'
 import { ValorSlider } from './ValorSlider'
@@ -43,6 +44,7 @@ function TodayByAgentDrawer({ children, help }: { children: ReactNode; help?: st
 
 export function SiliconMissions({ todayByAgent, todayByAgentHelp, initialFile = null }: { todayByAgent?: ReactNode; todayByAgentHelp?: string; initialFile?: string | null }) {
   const [missions, setMissions] = useState<Mission[] | null>(null)
+  const [directMission, setDirectMission] = useState<Mission | null>(null)
   const [selected, setSelected] = useState<string | null>(initialFile)
   const [view, setView] = useState<'priority' | 'agent' | 'done-new' | 'done-old'>('priority')
   const [showDone, setShowDone] = useState(false)
@@ -51,16 +53,28 @@ export function SiliconMissions({ todayByAgent, todayByAgentHelp, initialFile = 
   const loadVersion = useRef(0)
   const roster = useOasisStore(s => s.agentEngine.order.map(id => s.agentEngine.agents[id]?.name || '').filter(Boolean).join('\n'))
   const names = useMemo(() => roster.split('\n').filter(Boolean), [roster])
+  const finishedView = view === 'done-new' || view === 'done-old'
+  const doneOrder: 'newest' | 'oldest' = view === 'done-old' ? 'oldest' : 'newest'
+  const done = useDoneMissions<Mission>('/api/village/missions', doneOrder)
+  const syncDoneTotal = done.syncTotal
+  const refreshLoadedDone = done.refreshLoaded
+  const needsAll = showDone && !finishedView
+
   const load = useCallback(async () => {
     const version = ++loadVersion.current
     try {
-      const response = await fetch('/api/village/missions', { cache: 'no-store' })
-      const data = await response.json()
+      const url = needsAll ? '/api/village/missions' : '/api/village/missions?scope=open'
+      const response = await fetch(url, { cache: 'no-store' })
+      const data = await response.json() as { missions?: Mission[]; doneCount?: number; error?: string }
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
       if (version !== loadVersion.current) return
-      setMissions(data.missions || [])
+      const next = data.missions || []
+      setMissions(next)
+      if (typeof data.doneCount === 'number') syncDoneTotal(data.doneCount)
+      else syncDoneTotal(next.filter(m => m.relation?.kind !== 'duplicate of' && m.relation?.kind !== 'merged into' && missionStatus(headOf(m.markdown)).kind === 'done').length)
       setError('')
       setReadFailed(false)
+      void refreshLoadedDone()
     } catch (problem) {
       if (version === loadVersion.current) {
         setError(problem instanceof Error ? problem.message : String(problem))
@@ -68,28 +82,71 @@ export function SiliconMissions({ todayByAgent, todayByAgentHelp, initialFile = 
         setReadFailed(true)
       }
     }
-  }, [])
+  }, [needsAll, syncDoneTotal, refreshLoadedDone])
   useEffect(() => { void load(); const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load() }, 30_000); return () => { loadVersion.current++; window.clearInterval(timer) } }, [load])
   // Refresh Silicon mission accounting through the existing ledger SSE update path.
   useLedgerPush(load, true)
+
+  // Deep-link fallback: if opened directly on an old done mission before scrolling into DONE, fetch that single file.
+  useEffect(() => {
+    if (!selected || !missions) { setDirectMission(null); return }
+    if (missions.some(m => m.file === selected) || done.items.some(m => m.file === selected)) {
+      setDirectMission(null)
+      return
+    }
+    let live = true
+    void fetch(`/api/village/missions?file=${encodeURIComponent(selected)}`, { cache: 'no-store' })
+      .then(r => r.ok ? r.json() as Promise<{ mission?: Mission }> : null)
+      .then(data => { if (live && data?.mission) setDirectMission(data.mission) })
+      .catch(() => {})
+    return () => { live = false }
+  }, [selected, missions, done.items])
+
+  // Switching View -> done-new / done-old loads the first 35 finished missions immediately.
+  useEffect(() => {
+    if ((view === 'done-new' || view === 'done-old') && !done.initialized) void done.loadMore()
+  }, [view, done.initialized, done.loadMore])
+
   const items = useMemo(() => {
-    const finished = view === 'done-new' || view === 'done-old'
+    if (finishedView) return []
     const kept = (missions || []).filter(m => m.relation?.kind !== 'duplicate of' && m.relation?.kind !== 'merged into'
-      && (finished ? missionStatus(headOf(m.markdown)).kind === 'done' : showDone || missionStatus(headOf(m.markdown)).kind !== 'done'))
+      && (showDone || missionStatus(headOf(m.markdown)).kind !== 'done'))
     const rows = kept.map(m => ({
       ...siliconListItem(readFailed ? { ...m, accounting: unknownSiliconAccounting() } : m, names),
       who: primaryMissionAgent(m.who, names),
       status: missionStatusFor(m, names),
-      done: finished ? doneKey(missionDoneAt(m.markdown)) : '',
+      done: doneKey(m.doneAt !== undefined ? m.doneAt : missionDoneAt(m.markdown)),
     }))
-    if (finished) return rows.sort((a, b) => (view === 'done-new' ? b.done.localeCompare(a.done) : a.done.localeCompare(b.done)) || a.title.localeCompare(b.title))
     return rows.sort((a, b) => (view === 'agent' ? (a.who || 'Unassigned').localeCompare(b.who || 'Unassigned') : 0) || (b.priority ?? -1) - (a.priority ?? -1) || a.title.localeCompare(b.title))
-  }, [missions, view, showDone, names, readFailed])
+  }, [missions, view, finishedView, showDone, names, readFailed])
+
+  const doneRows = useMemo(() => done.items.map(m => ({
+    ...siliconListItem(readFailed ? { ...m, accounting: unknownSiliconAccounting() } : m, names),
+    who: primaryMissionAgent(m.who, names),
+    status: missionStatusFor(m, names),
+  })), [done.items, names, readFailed])
+
+  const doneSection: MissionDoneSectionProps | null = (!showDone || finishedView)
+    ? {
+        items: doneRows,
+        total: done.total,
+        hasMore: done.hasMore,
+        loading: done.loading,
+        error: done.error,
+        initialized: done.initialized,
+        onLoadMore: () => { void done.loadMore() },
+        headingOnly: finishedView,
+        orderLabel: doneOrder === 'oldest' ? 'Oldest finished first' : 'Newest finished first',
+      }
+    : null
+
   const current = useMemo(() => {
-    const found = missions?.find(m => m.file === selected) || null
+    const found = missions?.find(m => m.file === selected)
+      || done.items.find(m => m.file === selected)
+      || (directMission?.file === selected ? directMission : null)
     if (!found) return null
     return readFailed ? { ...found, accounting: unknownSiliconAccounting() } : found
-  }, [missions, selected, readFailed])
+  }, [missions, done.items, directMission, selected, readFailed])
   const openAgent = (name: string) => {
     const state = useOasisStore.getState().agentEngine
     const agent = state.order.map(id => state.agents[id]).find(a => a && a.name.toLowerCase() === name.toLowerCase())
@@ -98,12 +155,12 @@ export function SiliconMissions({ todayByAgent, todayByAgentHelp, initialFile = 
   if (!missions) return <div className="p-4 text-white/65">{error || 'Reading agent missions…'}</div>
   const list = <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-[14px]">
-      <button type="button" className="mc-field px-2 py-1" onClick={() => setSelected(null)}>All missions · {items.length}</button>
+      <button type="button" className="mc-field px-2 py-1" onClick={() => setSelected(null)}>All missions · {finishedView ? done.total : items.length}</button>
       <label className="mc-field px-2 py-1">View <select aria-label="Agent mission view" value={view} onChange={event => setView(event.target.value as typeof view)}><option value="priority">by priority</option><option value="agent">by agent</option><option value="done-new">done, newest</option><option value="done-old">done, oldest</option></select></label>
       <label className="flex items-center gap-1"><input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} /> Include done</label>
     </div>
     <p className="shrink-0 text-[12px] leading-tight text-white/60">Doing = file says doing · Next = queued with an agent · Open = unassigned · Waiting = blocked. Spent = agent ledger work (excludes owner review &amp; machine); Tokens = reported (0 zero, n/a missing, ~ est, * partial, ? unknown).</p>
-    <MissionList items={items} lane="silicon" selected={selected} onOpen={setSelected} byAgent={view === 'agent'} onAgent={openAgent} />
+    <MissionList items={items} lane="silicon" selected={selected} onOpen={setSelected} byAgent={view === 'agent'} onAgent={openAgent} doneSection={doneSection} />
     {todayByAgent && <TodayByAgentDrawer help={todayByAgentHelp}>{todayByAgent}</TodayByAgentDrawer>}
     {error && <span role="alert" className="text-[13px] text-rose-200">{error}</span>}
   </div>

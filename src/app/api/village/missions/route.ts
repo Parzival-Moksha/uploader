@@ -26,6 +26,9 @@ import { isAutomationRequest } from '@/lib/village/work-vow'
 import { removeHeader, setHeader } from '../../../../../packages/oasis-agent-engine/src/mission-thread.js'
 import { MissionBusyError, withMissionLock } from '../../../../../packages/oasis-agent-engine/src/mission-file-lock.js'
 import { isDoneState } from '@/lib/village/mission-list'
+import { headOf, missionStatus } from '@/lib/village/mission-status'
+import { compareDoneNewestFirst, DONE_PAGE_SIZE, missionDoneStampInFile, paginateDone, resolveMissionDoneStamp } from '@/lib/village/mission-done'
+import { doneListVersion, readGitDoneDates, readMissionHeaderSnippet } from '@/lib/village/mission-done-server'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -78,6 +81,56 @@ export async function GET(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
   const dir = missionsDir()
+  const params = new URL(request.url).searchParams
+
+  const readLedgerContext = async () => {
+    // Bare legacy ledger stems cannot distinguish the two lanes. Leave collisions unknown.
+    const carbonStems = await fs.readdir(questionsDir())
+      .then(files => new Set(files.filter(name => /\.md$/i.test(name)).map(name => name.replace(/\.md$/i, '').toLowerCase())))
+      .catch(error => (error as NodeJS.ErrnoException).code === 'ENOENT' ? new Set<string>() : null)
+    const [recent, accountingMap] = carbonStems
+      ? await Promise.all([
+          readRecentMissionWork(Date.now(), undefined, carbonStems).catch(() => null),
+          readSiliconMissionAccounting(undefined, carbonStems).catch(() => null),
+        ])
+      : [null, null]
+    return { carbonStems, recent, accountingMap }
+  }
+
+  // Single-file deep-link lookup (O(1) read when opening a DONE Silicon mission from a thread link).
+  const singleFile = params.get('file')
+  if (singleFile !== null) {
+    const target = missionPath(singleFile)
+    if (!target) return fail(400, 'invalid mission file')
+    try {
+      const [{ carbonStems, recent, accountingMap }, raw] = await Promise.all([readLedgerContext(), fs.readFile(target, 'utf8')])
+      const mission = parseMission(singleFile, raw)
+      const stem = singleFile.replace(/\.md$/i, '')
+      const stemKey = stem.toLowerCase()
+      const known = recent && (recent[stem] !== undefined || !carbonStems?.has(stemKey))
+      const accounting = accountingMap === null
+        ? unknownSiliconAccounting()
+        : accountingMap[stemKey] ?? emptySiliconAccounting()
+      const done = missionStatus(headOf(mission.markdown)).kind === 'done'
+      const needsGit = done && !missionDoneStampInFile(mission.markdown)
+      const gitDates = needsGit ? await readGitDoneDates(dir) : new Map()
+      const stamp = done ? resolveMissionDoneStamp(mission.markdown, gitDates.get(singleFile) ?? null) : null
+      const pictureUrl = await siliconPictureUrl(path.join(dir, 'pictures'), singleFile, mission.picture)
+      return NextResponse.json({
+        dir,
+        mission: {
+          ...mission,
+          pictureUrl,
+          ...(known ? { lastWorkAt: recent[stem] ?? null } : {}),
+          accounting,
+          ...(done ? { doneAt: stamp?.at ?? null, doneSource: stamp?.source ?? null } : {}),
+        },
+      })
+    } catch {
+      return fail(404, 'mission not found')
+    }
+  }
+
   let names: string[]
   try {
     names = (await fs.readdir(dir)).filter(isMissionFile).sort()
@@ -85,28 +138,107 @@ export async function GET(request: NextRequest) {
     // No folder on this machine: an empty wall, not an error.
     return NextResponse.json({ dir, missions: [], error: 'missions folder not found' })
   }
-  // Bare legacy ledger stems cannot distinguish the two lanes. Leave collisions unknown.
-  const carbonStems = await fs.readdir(questionsDir()).then(files => new Set(files.filter(name => /\.md$/i.test(name)).map(name => name.replace(/\.md$/i, '').toLowerCase()))).catch(error => (error as NodeJS.ErrnoException).code === 'ENOENT' ? new Set<string>() : null)
-  const [recent, accountingMap] = carbonStems
-    ? await Promise.all([
-        readRecentMissionWork(Date.now(), undefined, carbonStems).catch(() => null),
-        readSiliconMissionAccounting(undefined, carbonStems).catch(() => null),
-      ])
-    : [null, null]
-  const missions = (await Promise.all(names.map(async name => {
+
+  const scope = params.get('scope')
+  const wantDone = params.get('done') === '1'
+  const { carbonStems, recent, accountingMap } = await readLedgerContext()
+  const attachLedger = (name: string) => {
+    const stem = name.replace(/\.md$/i, '')
+    const stemKey = stem.toLowerCase()
+    const known = recent && (recent[stem] !== undefined || !carbonStems?.has(stemKey))
+    const accounting = accountingMap === null
+      ? unknownSiliconAccounting()
+      : accountingMap[stemKey] ?? emptySiliconAccounting()
+    return { ...(known ? { lastWorkAt: recent[stem] ?? null } : {}), accounting }
+  }
+
+  // ?scope=open: fast Mindcraft opening — read headers first so done/hidden files are counted without reading/parsing bodies or covers.
+  if (scope === 'open') {
+    let doneCount = 0
+    const openOnly = (await Promise.all(names.map(async name => {
+      try {
+        const fullPath = path.join(dir, name)
+        const { snippet, fullText, headerComplete } = await readMissionHeaderSnippet(fullPath)
+        const headerText = headerComplete ? snippet : await fs.readFile(fullPath, 'utf8')
+        const head = headOf(headerText)
+        if (head['duplicate of'] || head['merged into']) return null
+        if (missionStatus(head).kind === 'done') {
+          doneCount += 1
+          return null
+        }
+        const raw = fullText ?? (headerComplete ? await fs.readFile(fullPath, 'utf8') : headerText)
+        return parseMission(name, raw)
+      } catch {
+        return null
+      }
+    }))).filter((mission): mission is NonNullable<typeof mission> => mission !== null)
+    const openWithMeta = await Promise.all(openOnly.map(async mission => ({
+      ...mission,
+      pictureUrl: await siliconPictureUrl(path.join(dir, 'pictures'), mission.file, mission.picture),
+      ...attachLedger(mission.file),
+    })))
+    return NextResponse.json({ dir, missions: rankMissions(openWithMeta), doneCount })
+  }
+
+  // ?done=1&offset=0&limit=35: lazy-loaded DONE section ordered by real completion time, cover-checked per page only.
+  if (wantDone) {
+    const finished = (await Promise.all(names.map(async name => {
+      try {
+        const fullPath = path.join(dir, name)
+        const { snippet, fullText, headerComplete } = await readMissionHeaderSnippet(fullPath)
+        const headerText = headerComplete ? snippet : await fs.readFile(fullPath, 'utf8')
+        const head = headOf(headerText)
+        if (head['duplicate of'] || head['merged into'] || missionStatus(head).kind !== 'done') return null
+        const raw = fullText ?? (headerComplete ? await fs.readFile(fullPath, 'utf8') : headerText)
+        return parseMission(name, raw)
+      } catch {
+        return null
+      }
+    }))).filter((mission): mission is NonNullable<typeof mission> => mission !== null)
+    const needsGit = finished.some(m => !missionDoneStampInFile(m.markdown))
+    const gitDates = needsGit ? await readGitDoneDates(dir) : new Map()
+    const stamped = finished.map(m => {
+      const s = resolveMissionDoneStamp(m.markdown, gitDates.get(m.file) ?? null)
+      return { ...m, doneAt: s?.at ?? null, doneSource: s?.source ?? null }
+    })
+    const oldest = params.get('order') === 'oldest'
+    stamped.sort((a, b) => {
+      if (!oldest) return compareDoneNewestFirst(a, b)
+      if (!a.doneAt && !b.doneAt) return a.file.localeCompare(b.file)
+      if (!a.doneAt) return 1
+      if (!b.doneAt) return -1
+      return compareDoneNewestFirst(b, a)
+    })
+    const page = paginateDone(stamped, params.get('offset'), params.get('limit') ?? DONE_PAGE_SIZE)
+    const pageWithMeta = await Promise.all(page.items.map(async mission => ({
+      ...mission,
+      pictureUrl: await siliconPictureUrl(path.join(dir, 'pictures'), mission.file, mission.picture),
+      ...attachLedger(mission.file),
+    })))
+    return NextResponse.json({
+      dir,
+      missions: pageWithMeta,
+      total: page.total,
+      offset: page.offset,
+      limit: page.limit,
+      hasMore: page.hasMore,
+      version: doneListVersion(stamped),
+    })
+  }
+
+  const parsed = (await Promise.all(names.map(async name => {
     try {
-      const mission = parseMission(name, await fs.readFile(path.join(dir, name), 'utf8'))
-      const stem = name.replace(/\.md$/i, '')
-      const stemKey = stem.toLowerCase()
-      const known = recent && (recent[stem] !== undefined || !carbonStems?.has(stemKey))
-      const accounting = accountingMap === null
-        ? unknownSiliconAccounting()
-        : accountingMap[stemKey] ?? emptySiliconAccounting()
-      return { ...mission, pictureUrl: await siliconPictureUrl(path.join(dir, 'pictures'), name, mission.picture), ...(known ? { lastWorkAt: recent[stem] ?? null } : {}), accounting }
+      return parseMission(name, await fs.readFile(path.join(dir, name), 'utf8'))
     } catch {
       return null // deleted between the listing and the read
     }
   }))).filter((mission): mission is NonNullable<typeof mission> => mission !== null)
+
+  const missions = await Promise.all(parsed.map(async mission => ({
+    ...mission,
+    pictureUrl: await siliconPictureUrl(path.join(dir, 'pictures'), mission.file, mission.picture),
+    ...attachLedger(mission.file),
+  })))
   return NextResponse.json({ dir, missions: rankMissions(missions) })
 }
 

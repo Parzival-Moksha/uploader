@@ -169,6 +169,7 @@ export function planUntil(refusal, { now = Date.now(), misses = 1 } = {}) {
 
 /** The plan in plain words. */
 export function planName(runtime) {
+  if (runtime === 'gemini') return 'Antigravity';
   if (runtime === 'grok') return 'the Grok plan';
   if (runtime === 'codex') return 'the ChatGPT plan behind Codex';
   return `the plan behind ${runtime === 'pi' ? 'Pi' : 'Hermes'}'s model`;
@@ -178,7 +179,8 @@ export function planName(runtime) {
 export function planNotice({ runtime, kind, until, now = Date.now() }) {
   const name = planName(runtime);
   const what = kind === 'rate' ? 'is over its rate limit' : 'has run out';
-  return `${name[0].toUpperCase()}${name.slice(1)} ${what}. The messages here are kept, not lost: they go out at ${clockOf(until, now)}, or as soon as someone writes here again.`;
+  const retry = `The next try here is at ${clockOf(until, now)}, or sooner if you write again.`;
+  return `${name[0].toUpperCase()}${name.slice(1)} ${what}. Messages stay queued. ${kind === 'rate' ? '' : 'Another available runtime can take over. '}${retry}`;
 }
 
 const SIGN_IN = /\bauth(?:entication|orization)?\b[^\n]{0,40}\b(?:required|failed|expired|missing)\b|not (?:signed|logged) in|\b(?:sign|log) ?in\b|unauthori[sz]ed|\b(?:HTTP|status|code|error)\b[ :=(]{0,3}(?:status |code ){0,2}401\b|^\W*401\W*$|\b(?:invalid|incorrect|wrong|expired|missing)[^\n]{0,20}\bapi[-_ ]?key|\btoken\b[^\n]{0,20}\bexpired|\bexpired[^\n]{0,20}\btoken|no (?:api key|credentials)/i;

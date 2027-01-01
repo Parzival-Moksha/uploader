@@ -33,7 +33,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
-import { cancelOwnCommit, commitOwnMission, confirmRunTold, extendOwnMission, endOwnMission, noteOwnMission, notifyOwnMission, ownMissionNotes, pauseOwnMission, saveOwnMission, startOwnMission, declareAgentMission, editManualTime, reportAgentWork, reportWorkBeat, setWorkSettings, switchWorkMission, workDaySummary, workAgentHours, workMindcraft, workMissionTimers, workHours, workMissionActivity, workRebuilt, workVowSnapshot } from '@/lib/work-vow-server'
+import { ensureWelcomeSeedIntentBeforeWorkBook } from '@/lib/first-quests/welcome-missions-server'
+import { cancelOwnCommit, commitOwnMission, confirmRunTold, extendOwnMission, endOwnMission, lastWorkBookRecoveryNote, noteOwnMission, notifyOwnMission, ownMissionNotes, pauseOwnMission, saveOwnMission, startOwnMission, declareAgentMission, editManualTime, reportAgentWork, reportWorkBeat, setWorkSettings, switchWorkMission, workDaySummary, workAgentHours, workMindcraft, workMissionTimers, workHours, workMissionActivity, workRebuilt, workVowSnapshot } from '@/lib/work-vow-server'
 import { clientLabel, isAutomationRequest, type AgentWorkReport } from '@/lib/village/work-vow'
 import { fromOasisPage } from '@/lib/village/own-mission'
 
@@ -60,7 +61,11 @@ export async function GET(request: NextRequest) {
     if (new URL(request.url).searchParams.get('run')) return NextResponse.json({ notes: await ownMissionNotes() })
     return NextResponse.json(await workVowSnapshot())
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 })
+    const recoveryNote = lastWorkBookRecoveryNote()
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : String(error), ...(recoveryNote ? { recoveryNote } : {}) },
+      { status: 500 },
+    )
   }
 }
 
@@ -109,9 +114,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, snapshot: await setWorkSettings({ freeValor: body.settings.freeValor }) })
     }
     if (Array.isArray(body.agentWork)) {
+      if (!(await ensureWelcomeSeedIntentBeforeWorkBook())) {
+        return NextResponse.json({ error: 'welcome mission seed intent could not be recorded yet' }, { status: 503 })
+      }
       const reports = (body.agentWork as Array<Partial<AgentWorkReport>>).filter((r): r is AgentWorkReport =>
         Boolean(r) && typeof r.key === 'string' && r.key.length > 0 && r.key.length <= 120 && typeof r.ts === 'number' && typeof r.ms === 'number' && (r.kind === 'turn' || r.kind === 'helper' || (r.kind === 'machine' && typeof r.job === 'string' && r.job.length > 0 && r.job.length <= 160)))
-        .map(r => ({ key: r.key, name: String(r.name || r.key).slice(0, 80), ts: r.ts, kind: r.kind, ms: r.ms, ...(r.kind === 'machine' ? { job: r.job } : {}) }))
+        .map(r => {
+          const segments = Array.isArray(r.segments)
+            ? r.segments
+                .filter((s): s is { end: number; ms: number } => Boolean(s) && typeof s.end === 'number' && Number.isFinite(s.end) && typeof s.ms === 'number' && Number.isFinite(s.ms) && s.ms > 0)
+                .slice(0, 64)
+                .map(s => ({ end: s.end, ms: s.ms }))
+            : undefined
+          return { key: r.key, name: String(r.name || r.key).slice(0, 80), ts: r.ts, kind: r.kind, ms: r.ms, ...(segments?.length ? { segments } : {}), ...(r.kind === 'machine' ? { job: r.job } : {}) }
+        })
       return NextResponse.json({ ok: true, ...(await reportAgentWork(reports, (body as { source?: unknown }).source === 'engine')) })
     }
     if ('mission' in body) {
@@ -134,9 +150,17 @@ export async function POST(request: NextRequest) {
       ? { key: body.focus.agent.key.slice(0, 120), name: String(body.focus.agent.name || body.focus.agent.key).slice(0, 80) }
       : null
     const focus = { agent, mission: typeof body.focus?.mission === 'string' ? body.focus.mission : null, lane: body.focus?.lane, mindcraft: (body.focus as { mindcraft?: unknown } | null)?.mindcraft === true }
+    // Establish fresh-install welcome seed intent BEFORE normal bookkeeping creates the first work-vow.local.json.
+    if (!(await ensureWelcomeSeedIntentBeforeWorkBook())) {
+      return NextResponse.json({ error: 'welcome mission seed intent could not be recorded yet' }, { status: 503 })
+    }
     return NextResponse.json({ ok: true, ...(await reportWorkBeat({ tab: body.tab, seq: body.seq, seconds: body.seconds, release: body.release === true, back: body.back === true, focus, client: clientLabel(userAgent) })) })
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 })
+    const recoveryNote = lastWorkBookRecoveryNote()
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : String(error), ...(recoveryNote ? { recoveryNote } : {}) },
+      { status: 500 },
+    )
   }
 }
 

@@ -7,15 +7,17 @@
 
 import { Center, Text3D } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
-import React, { useRef } from 'react'
+import React, { useContext, useRef } from 'react'
 import * as THREE from 'three'
+
+import { SettingsContext } from '@/components/scene-lib'
 
 import { clampText3DInput, fontUrlFor, TEXT3D_FONT_OPTIONS, type Text3DObject } from '@/lib/forge/text-3d-object'
 import { useOasisStore } from '@/store/oasisStore'
 import { LettersNet, PlainLetters } from './LettersNet'
 
-// The 9 streamed fonts depend on unpkg @ three@0.162.0. If the chosen font does not arrive the words stand in our own
-// helvetiker, and if that one does not either, in plain letters (LettersNet), never a crash of the whole page.
+// All 10 3D Text fonts ship locally under /fonts/. If a chosen font file still fails to load, fall back to
+// helvetiker_regular, and if that fails too, to plain letters (LettersNet), never crashing the page.
 const FALLBACK_FONT_URL = TEXT3D_FONT_OPTIONS[0].url
 
 interface Text3DGlyphsProps {
@@ -87,7 +89,7 @@ function Text3DGlyphs({ text, fontUrl, size, depth, color, toneBias, shininess }
 export function Text3DObjectMesh({ object }: { object: Text3DObject }) {
   const selectObject = useOasisStore(s => s.selectObject)
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
-  const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
+  const { worldReadOnly } = useContext(SettingsContext)
   const groupRef = useRef<THREE.Group>(null)
   const worldPositionRef = useRef(new THREE.Vector3())
   const textCameraPositionRef = useRef(new THREE.Vector3())
@@ -112,12 +114,12 @@ export function Text3DObjectMesh({ object }: { object: Text3DObject }) {
   const proxyWidth = Math.max(object.size * 1.4, Math.min(14, text.length * object.size * 0.62))
   const proxyHeight = Math.max(object.size * 1.4, object.size * 1.95)
   const handleSelect = (e: { stopPropagation: () => void }) => {
-    if (isReadOnly) return
+    if (worldReadOnly) return
     e.stopPropagation()
     selectObject(object.id)
   }
   const handleInspect = (e: { stopPropagation: () => void }) => {
-    if (isReadOnly) return
+    if (worldReadOnly) return
     e.stopPropagation()
     selectObject(object.id)
     setInspectedObject(object.id)

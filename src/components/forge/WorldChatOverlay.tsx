@@ -7,6 +7,7 @@ import { type ClipboardEvent, type CSSProperties, FormEvent, useCallback, useEff
 
 import { useAudioManager } from '@/lib/audio-manager'
 import { useUILayer } from '@/lib/input-manager'
+import { usePhoneFullPanel } from '@/lib/phone-panel-lock'
 import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { removeWorldChatImagesOf, sanitizeChatDisplayName, sanitizeChatDisplayText, sendWorldChatImage, sendWorldChatMessage, useWorldChat } from '@/lib/world-chat'
 import { useCollabSession, type CollabRole } from '@/lib/collab/collab-session'
@@ -31,12 +32,16 @@ const CHAT_CSS = `
 [data-world-chat-form][data-kit-style="parchment"] { background: #e8d5a8; border: 2px solid #6b4a1e; color: #2b1a08; }
 [data-world-chat-form][data-kit-style="parchment"] input { background: #fff8e2; border-color: #6b4a1e; color: #2b1a08; }
 [data-world-chat-form][data-kit-style="parchment"] input::placeholder { color: rgba(43,26,8,0.6); }
+[data-world-chat-form][data-kit-style="terminal"] { background: #050b07; border: 1px solid #22c55e; border-radius: 0; color: #b8f8c8; font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; }
+[data-world-chat-form][data-kit-style="terminal"] input { border-radius: 0; border-color: #22c55e; background: #030805; color: #dcfce7; }
+[data-world-chat-form][data-kit-style="terminal"] input::placeholder { color: rgba(134,239,172,0.56); }
+[data-world-chat-form][data-kit-style="terminal"] input:focus { border-color: #fbbf24; }
 [data-world-chat-form] .kit-btn { padding: 8px 12px 7px; font-size: 11px; letter-spacing: 0.08em; white-space: nowrap; }
 [data-world-chat-people-list] { background: rgba(10,12,18,0.96); border: 1px solid rgba(255,255,255,0.22); border-radius: 10px; color: #f5f1e6; box-shadow: 0 10px 28px rgba(0,0,0,0.68); }
 [data-world-chat-people-list][data-kit-style="glass"] { background: color-mix(in srgb, var(--kit-glass-bg, rgba(31,33,37,0.1)) 22%, rgba(10,13,20,0.94)); border-color: color-mix(in srgb, var(--kit-glass-border, rgba(255,255,255,0.18)) 65%, rgba(255,255,255,0.28)); color: #f4f8fc; }
 [data-world-chat-people-list][data-kit-style="forged"] { border: 2px solid #8a6a30; border-radius: 4px; background: linear-gradient(180deg, rgba(16,17,22,0.98), rgba(9,10,14,0.99)); color: #f1dca8; }
 [data-world-chat-people-list][data-kit-style="parchment"] { background: #e8d5a8; border: 2px solid #6b4a1e; color: #2b1a08; }
-[data-world-chat-people-list][data-kit-style="rune"] { background: linear-gradient(180deg, #352717, #1c140c); border: 1px solid #b89358; color: #f6e7c8; }
+[data-world-chat-people-list][data-kit-style="terminal"] { background: #050b07; border: 1px solid #22c55e; border-radius: 0; color: #b8f8c8; font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; }
 /* On a phone the open box stands over the bottom edge, where the stick and the button column are: while you type they step aside (Citizens, 14 Dec: the box covered Jump and the top of Dash). */
 :root[data-world-chat-open] [data-mobile-joystick], :root[data-world-chat-open] [data-mobile-stack] { visibility: hidden !important; pointer-events: none !important; }
 /* Landscape phone with room voice: keep chat, person cards and remote agent cards to the right of TALK (left: 144..264px) and bounded by the smaller of keyboard-visible height and FULLSCREEN/FPS clearance. */
@@ -117,6 +122,7 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   const closeChat = useCallback(() => setOpen(false), [setOpen])
 
   useUILayer('world-chat', visible && open)
+  usePhoneFullPanel(Boolean(visible && open), 'world-chat')
   useRailMenuExclusion('chat', Boolean(visible && open), closeChat)
   // Tell the touch controls to step aside while the box is open (the page root carries it for as long as the box stands).
   useEffect(() => {

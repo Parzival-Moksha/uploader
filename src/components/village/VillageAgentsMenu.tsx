@@ -386,8 +386,8 @@ export function VillageAgentsMenu() {
   const visibleCount = visibleRows.length + visibleVoices.length
   const stickySearchBg = kit === 'parchment'
     ? '#e6d3a7'
-    : kit === 'rune'
-      ? '#24190f'
+    : kit === 'terminal'
+      ? '#050b07'
       : kit === 'forged'
         ? 'rgba(14,15,20,0.96)'
         : 'rgba(14,16,24,0.92)'

@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Agent, cleanAllowedTools } from './agent.js';
+import { nextKeptContextWindows } from './context-window.js';
 import { HermesAgent, ACP_RUNTIMES, normalizeRemote, resolveHermesHome, runtimeModeFor, normalizeEndpoint, endpointForPiMove, scratchFolderFor } from './hermes.js';
 import { modelKeyValues, modelKeysView, modelPairFor, resolveEndpointAddress, setModelKey } from './modelkeys.js';
 import { Observer } from './observe.js';
@@ -36,7 +37,7 @@ import { restartLine, RESUME_TEXT, transcriptTurnOpen, wasMidTurn } from './resu
 import { Characters, QUESTIONS_DIR, characterNote, detectBrowserMcp, remoteCharacterNote, cardStamp, charactersDirFor } from './character.js';
 import { allowedByRules } from './allow-rules.js';
 import { Looks } from './looks.js';
-import { Accounts, CACHE_COLD_MS, CLI, accountsFilesFor, inheritedPermissions, inheritedSettingsArgs, paceLine, readAuthStatus } from './accounts.js';
+import { Accounts, CACHE_COLD_MS, CLI, MODEL_LIMIT, accountsFilesFor, inheritedPermissions, inheritedSettingsArgs, paceLine, readAuthStatus } from './accounts.js';
 import { tinyTurn } from './probe.js';
 import { LIMIT_RESUME_TEXT } from './agent.js';
 import { CHECK_EVERY_MS as NET_CHECK_EVERY_MS, Network, RECHECK_MS as NET_RECHECK_MS, breakLine, fileCheck, lineHolds } from './network.js';
@@ -77,6 +78,7 @@ import { VIDEO_EXT, cleanDay, cleanTitle, closeVideo, comesByRole, pruneRecords,
 import { startClipWatchdog, stopClipWatchdog, clipWatchdogState } from './clip-watchdog.js';
 import { startTelegram } from './telegram.js';
 import { AgentHours } from './agent-hours.js';
+import { SleepClock, sleepOverlapMs } from './sleep-clock.js';
 import { StuckTurnWatch } from './stuck-turn.js';
 import { tokenHeaders } from './token.js';
 import { isVoiceKey, listVoices } from './voice.js';
@@ -90,20 +92,21 @@ import { addEntry, entryFromEvent, logEntry, ownerLogView } from './owner-log.js
 import { rulesText } from './allow-rules.js';
 import { appendRestartLog, formatWaitingLine, holdsForRestart, IDLE_WAIT_LOG_INTERVAL_MS, restartBlockers, shouldLogIdleWait, waitingWords } from './restart-wait.js';
 import { waitingForMove } from './waiting.js';
-import { summaryOn, setSummaryOn } from './move-summary.js';
+import { summaryModels, summaryOn, setSummaryOn } from './move-summary.js';
 import { buildMoveBrief } from './move-brief.js';
 import { piSessionDirFor, piSessionsOf } from './pi-session.js';
-import { OVERFLOW_CHARS, briefTokens, chooseThread, readThread, renderThread, sinceFresh, sinceSession, threadEntries, threadStores, withDroppedJobs, withDrops, withNewest } from './thread-brief.js';
+import { fenceFor, fencesFileFor, staysInFence } from './fence.js';
+import { OVERFLOW_CHARS, briefTokens, chooseThread, dayTokens, readThread, renderThread, sinceFresh, sinceSession, threadEntries, threadStores, withDroppedJobs, withDrops, withNewest } from './thread-brief.js';
 import { localServers, runLocalSummary } from './local-model.js';
 import { runAcpSummary, summaryHarnessOrder } from './acp-summary.js';
 import { olderAcross, pastStores, slotOf, stretchRecord } from './stretches.js';
 import { isLocalEndpoint, parseContextInt, probeLlamaServerContext, resolvePiContextConfig } from './pi-context.js';
 import { bookedLine, bookingDecision, bookingDue, cleanBooking, failedLine, takenBackLine } from './booked-move.js';
-import { MOVE_MS, agyPools, clockOf, outUntil } from './agy-quota.js';
+import { agyPools, clockOf, outUntil } from './agy-quota.js';
 import { AppsOut, MAX_MOVES_PER_HOUR, NEW_AGENT_APPS, PLAN_APPS, backLine, claudeLeft, geminiStandingMode, hisOwnMode, homeNow, movedLine, planTargets, readCodexLeft, readNewAgent, readPlanMove, returnDue, stuckLine, writeNewAgent, writePlanMove } from './plan-move.js';
 import { OWNER_RULE_FILE, asksLine, decideMove, freerThan, keepsOwnerRule, landsWords, modeItRan, moreThanPlain, moveOffer, summonMode, wontAsk } from './move-mode.js';
 import { oneLine, summonAsk } from './summon-ask.js';
-import { openMissions, readHandover, restartNote } from './runtime-note.js';
+import { HANDOVER_CHARS, openMissions, readHandover, restartNote, saidFiles } from './runtime-note.js';
 import { appendShipped, cleanShipped, readShipped } from './shipped.js';
 import { BUILD_JOB, buildAgentNameProblem, buildAskWords, buildCapProblem, buildChanges, buildExtrasAdded, buildStopLine, buildRulesWithin, cleanBuildProfile, hasUnseen, profileForJob, restsAfterBuild } from './build.js';
 import fs from 'node:fs';
@@ -163,7 +166,7 @@ if (process.env.OASIS_CLAUDE_START_WINDOW_MS) claudeStarts.windowMs = Number(pro
  * write it. -> gives back what stays unused, or null when there is no room now (its caller tries again later).
  */
 function moveStarts(agent, to) {
-  const summary = !accounts.allExhausted() && summaryOn(process.env, SUMMARY_FILE) ? SUMMARY_STARTS : 0;
+  const summary = !accounts.allExhausted(now(), summaryModels()) && summaryOn(process.env, SUMMARY_FILE) ? SUMMARY_STARTS : 0;
   const n = summary + (to === 'claude' ? 1 : 0);
   return n ? claudeStarts.reserve(agent.id, n) : () => {};
 }
@@ -254,7 +257,7 @@ const network = new Network({
 });
 const scheduler = new Scheduler({
   // Held while every account is out or the line is down; a wake-up that came due goes out once afterwards.
-  blocked: (a) => accounts.allExhausted() || lineHolds(a, network.reason, { wake: true }) || Boolean(a.stopHeld),
+  blocked: (a) => accounts.allExhausted(now(), a.accountModel ?? null) || lineHolds(a, network.reason, { wake: true }) || Boolean(a.stopHeld),
   agents: () => ownedAgents(),
   now,
   settingsFile: process.env.OASIS_SCHEDULE_SETTINGS || scheduleSettingsFileFor(ROSTER_FILE),
@@ -287,7 +290,13 @@ const ledger = process.env.OASIS_FAKE_CLAUDE === '1' ? null : new Ledger({ dir: 
 // Delta push (the ledger design, part 6): each booked line is told to the open pages, which re-read their stats at once
 // instead of at their next poll. Only who, mission, kind, time and XP: no tokens, no paths (Morrow, 8 Dec).
 const ledgerPush = ledger ? { credit: (line) => { const out = ledger.credit(line); if (out) broadcast({ type: 'ledger', line: { end: out.end, who: out.who, name: out.name, kind: out.kind, mission: out.mission, ms: out.ms, xp: out.xp } }); return out; } } : null;
-const agentHours = new AgentHours({ ledger: ledgerPush, missions: missionState, headers: tokenHeaders, spoolFile: process.env.OASIS_AGENT_HOURS_SPOOL || path.join(ROOT, 'data', `agent-hours.unbooked.${PORT}.local.json`), enabled: process.env.OASIS_AGENT_HOURS !== '0' && process.env.OASIS_FAKE_CLAUDE !== '1', log: (...a) => hub.log(...a) });
+const sleepClock = new SleepClock({
+  onSleep: (span, sleeps) => {
+    hub.log(`sleep clock: PC sleep detected (${Math.round((span.to - span.from) / 60_000)} min, ${new Date(span.from).toLocaleTimeString('en-GB')} -> ${new Date(span.to).toLocaleTimeString('en-GB')})`);
+    broadcast({ type: 'sleeps', sleeps });
+  },
+});
+const agentHours = new AgentHours({ ledger: ledgerPush, missions: missionState, sleepClock, headers: tokenHeaders, spoolFile: process.env.OASIS_AGENT_HOURS_SPOOL || path.join(ROOT, 'data', `agent-hours.unbooked.${PORT}.local.json`), enabled: process.env.OASIS_AGENT_HOURS !== '0' && process.env.OASIS_FAKE_CLAUDE !== '1', log: (...a) => hub.log(...a) });
 // A turn left open with nothing happening (stuck-turn.js; the owner 21 Dec via Anorak): told once to Anorak, never interrupted.
 const STUCK_TURN_TO = process.env.OASIS_STUCK_TURN_TO || 'Anorakdev';
 const STUCK_TURN_ORIGIN = Object.freeze({ kind: 'sender', name: 'Turn watchdog' });
@@ -514,6 +523,7 @@ const hub = {
   },
   /** Where a Pi agent's talks are kept (pi-session.js), so its session opens again at the next start. */
   piSessions: (agentId) => piSessionsOf(PI_SESSION_DIR, agentId),
+  fenceFor: (a) => fenceFor(fencesFileFor(ROSTER_FILE), a),
   /**
    * A Pi agent whose session could not be opened again: the newest part of its thread, for its first message. No model
    * is asked and little goes along: Glimmer reads some 500 tokens a second. null: there is no thread. What still waits in
@@ -537,7 +547,7 @@ const hub = {
   wakesToday: (agent) => scheduler.countToday(agent),
   scheduleCheck: (agent) => { try { scheduler.check(agent); } catch (e) { hub.log(`[${agent.name}] schedule check failed: ${e.message}`); } },
   /** Claude accounts (accounts.js). The token only ever goes into a child's environment (accountEnv). */
-  chooseAccount: (agent) => accounts.choose(accountAsk(agent)) || accountComingBackFirst(),
+  chooseAccount: (agent) => accounts.choose(accountAsk(agent)) || accountComingBackFirst(agent.accountModel),
   accountEnv: (id) => accounts.envFor(id),
   /** An account's own Claude folder (a full login), for which plugins it has (worldtools.js). */
   accountConfigDir: (id) => accounts.configDirOf(id),
@@ -552,28 +562,31 @@ const hub = {
   // A login that is not signed in (agent.js, after a turn): skipped by choose() until a retry turn works (accounts.js).
   accountSignedOut: (id, text) => accounts.markSignedOut(id, text),
   accountSignedIn: (id) => accounts.signedIn(id),
-  allAccountsOut: () => accounts.allExhausted(),
+  allAccountsOut: (a) => accounts.allExhausted(now(), a.accountModel),
+  modelWait: (a, until) => !accounts.allExhausted(now(), null) && until
+    ? `No login can run ${a.accountModel} right now. Claude can try again at ${clockOf(until, now())}. Another runtime can take over sooner.` : null,
   // Antigravity's usage limits (agy-quota.js): the fallback is on unless he turns it off (agyFallback, OASIS_AGY_FALLBACK).
   agyFallbackOn: () => !/^(0|off|false|no)$/i.test(setting('agyFallback')),
   // Any other app whose plan refused a turn (plan-move.js): it is out for everybody, and this agent moves on.
   onPlanHold: (agent, refusal) => { appsOut.mark(agent.runtime, refusal, now()); setTimeout(planTick, 0).unref?.(); },
   appWorked: (runtime) => appsOut.worked(runtime, now()),
-  onAgyHold: (agent) => { setTimeout(() => { moveOffAntigravity(agent).catch((e) => hub.log(`[${agent.name}] move off Antigravity failed: ${e.message}`)); }, 0).unref?.(); },
+  onAgyHold: () => { setTimeout(planTick, 0).unref?.(); },
   // While a restart he asked for waits: hold what would start a new turn, unless it is his (drainHolds in sendNow).
   drainHolds: (_agent, opts = {}) => holdsForRestart(idleRestart && !idleRestart.stuck, opts.from),
   /** Whether this account can still take turns (not out): an agent with helpers running stays on it (agent.js). */
-  accountUsable: (id) => Boolean(id) && accounts.available().some((a) => a.id === id || accounts.sameQuota(a.id).includes(id)),
+  accountUsable: (id, agent) => Boolean(id) && accounts.available(now(), agent.accountModel).some((a) => a.id === id || accounts.sameQuota(a.id).includes(id)),
   /** The work running under an agent's claude now (procs.js workHelpers, a fresh process list; [] off Windows). */
   helpersOf: async (pid) => { const list = await listOnce(); return list ? workHelpers(list, pid).map(helperText) : []; },
   /** One Telegram line to the owner, from the engine itself (an account move that had to stop an agent's work). */
   tellOwner: (text) => { try { telegram?.say(text); } catch { /* the thread and the page say it */ } },
   /** The owner wrote to an agent that waits for an account: ask the accounts now rather than trust their reset times. */
   checkAccountsNow: () => { void checkOutAccounts({ asked: true }).catch((e) => hub.log(`accounts: check failed: ${e.message}`)); },
-  firstAccountReset: () => accounts.firstReset(),
+  firstAccountReset: (a) => accounts.firstReset(now(), a.accountModel),
   /** When an account is back from being out (ms), or null. */
-  accountBackAt: (id) => accounts.view().accounts.find((a) => a.id === id)?.exhaustedUntil || null,
+  accountBackAt: (id, a) => accounts.isExhausted(id, now(), a.accountModel) ? accounts.backAt(id, a.accountModel) : null,
   now: () => now(),
   onLimit: (agent, limit) => failover(agent, limit),
+  onHelperLimit: (id, limit) => accounts.exhaust(id, limit),
   /** The internet (network.js). */
   isOffline: () => network.offline,
   offlineSince: () => network.offlineSince,
@@ -899,7 +912,7 @@ function accountAsk(agent) {
   // Its last turn: this run's, else the one the roster kept from before an engine restart.
   const last = agent.lastTurnAt || agent.lastOutcome?.at || 0;
   // While a compaction is asked and not finished it stays where its cache is (agent.js compactAccount).
-  return { pin: agent.compactAccount?.() || agent.accountPin, current: agent.accountId, chrome: agent.chrome, idleMs: busy ? 0 : last ? t - last : Infinity, movedAt: agent.accountMovedAt || 0, loads };
+  return { model: agent.accountModel, pin: agent.compactAccount?.() || agent.accountPin, current: agent.accountId, chrome: agent.chrome, idleMs: busy ? 0 : last ? t - last : Infinity, movedAt: agent.accountMovedAt || 0, loads };
 }
 
 /** Per account, the week used against the week gone and the dry date at the last 6 h's rate (accounts.js paceLine). */
@@ -912,8 +925,8 @@ function paceLines() {
 }
 
 /** Every account is out: start a process on the one that comes back first (a start spends nothing). */
-function accountComingBackFirst() {
-  const list = accounts.view().accounts.filter((a) => !a.sameAs).sort((a, b) => (a.exhaustedUntil || 0) - (b.exhaustedUntil || 0));
+function accountComingBackFirst(model) {
+  const list = accounts.all().filter((a) => !accounts.aliasOf(a.id)).sort((a, b) => accounts.backAt(a.id, model) - accounts.backAt(b.id, model));
   return list[0] ? { id: list[0].id, label: list[0].label } : null;
 }
 
@@ -925,26 +938,27 @@ function accountsChanged() {
 
 let outageTold = false;
 /**
- * A turn of `agent` was refused for usage (agent.js afterResult). That account is out until its reset; the agent stops
- * and resumes the same session on the next account with a carry-on note, so the refused turn runs again. Idle agents
- * on the same account move now; busy ones move before their next turn (agent.js sendNow). Every account out: they
- * wait, the owner gets one Telegram line, and accountsTick() resumes them when the first account is back.
+ * Retry this agent on a login that takes its model, or keep its carry-on note for accountsTick.
+ * Only a login-wide refusal moves idle neighbours or announces a village outage.
  */
 function failover(agent, limit) {
   const from = agent.accountId;
-  if (from) accounts.exhaust(from, { resetsAt: limit.resetsAt, window: limit.window, kind: limit.kind });
-  if (accounts.allExhausted()) {
-    agent.park(accounts.firstReset(), true);
-    tellOutage();
-    return;
+  const modelOnly = limit.kind === MODEL_LIMIT;
+  if (from) accounts.exhaust(from, { ...limit, model: agent.accountModel });
+  if (hub.allAccountsOut(agent)) {
+    agent.park(hub.firstAccountReset(agent), true);
+    if (accounts.allExhausted(now(), null)) { tellOutage(); return; }
+  } else {
+    const why = modelOnly ? `${agent.accountModel} is unavailable on ${accountLabel(from)}` : `${accountLabel(from)} is out of usage`;
+    agent.oweCarryOn(LIMIT_RESUME_TEXT); // before the restart: a move made meanwhile takes it along
+    agent.sendChain = agent.sendChain
+      .then(async () => {
+        await agent.inTurn(() => agent.switchAccount(why));
+        await agent.flushLeftovers({ resume: true, resumeText: LIMIT_RESUME_TEXT });
+      })
+      .catch((e) => hub.log(`[${agent.name}] failover failed: ${e.message}`));
   }
-  agent.oweCarryOn(LIMIT_RESUME_TEXT); // before the restart: a move made meanwhile takes it along
-  agent.sendChain = agent.sendChain
-    .then(async () => {
-      await agent.inTurn(() => agent.switchAccount(`${accountLabel(from)} is out of usage`));
-      await agent.flushLeftovers({ resume: true, resumeText: LIMIT_RESUME_TEXT });
-    })
-    .catch((e) => hub.log(`[${agent.name}] failover failed: ${e.message}`));
+  if (modelOnly) return;
   for (const other of ownedAgents()) {
     if (other === agent || !(other.proc || other.resting) || !other.isIdle() || !accounts.sameQuota(from || '').includes(other.accountId)) continue;
     // Without a new process each: 32 of them started at once on 24 Dec, and the line stalled. The next message starts it.
@@ -1145,10 +1159,12 @@ setInterval(() => scratch.checkDisk(), 10 * 60_000).unref();
 // Warm compaction (warm-compact.js; Anorak 8 Dec): once a minute, an agent switched on, idle about 50 minutes with a
 // context over 200k, is asked to bring its handover file up to date, then compacted while its cache is still warm.
 /** What decideMove needs to know about a move of this agent to that app, read now. */
+/** Read anew each time: its entry may have come after its last start. */
+const fencedIn = (a) => staysInFence(hub.fenceFor(a), a);
 function moveInput(a, to, { ran, plan = null }) {
   const hermesHome = () => resolveHermesHome(plan?.hermesHome || null).path;
   return {
-    agent: a, to, label: runtimeLabel(to), ran, plan, strict: strictOn(), ownerRule: ownerRule(),
+    agent: a, to, label: runtimeLabel(to), ran, plan, strict: strictOn(), ownerRule: ownerRule(), fenced: fencedIn(a),
     fit: (m) => runtimeModeFor(to, m), wont: () => wontAsk(to, { cwd: a.cwd, hermesHome: to === 'hermes' ? hermesHome() : null }),
   };
 }
@@ -1157,7 +1173,7 @@ function moveInput(a, to, { ran, plan = null }) {
 // helper only for HELPER_GRACE_MS, then the move goes ahead and the thread names what it stopped) or drop (its mode changed
 // since he booked). The booking is cleared before the move, so one that fails is reported once and not tried again;
 // changeRuntime checks everything again at that moment.
-async function runBooked(a) {
+async function runBooked(a, { takeOver = false } = {}) {
   const b = a.bookedMove;
   // The helper clock belongs to this booking and this pause: a new turn (it ends later) or a new booking starts it again
   // (Merge Goat: a helper started by a later turn must get its own grace, not the one of an earlier pause).
@@ -1165,10 +1181,13 @@ async function runBooked(a) {
   if (a.bookedHelpersKey !== clock) { a.bookedHelpersKey = clock; a.bookedHelpersSince = null; a.bookedLookAt = 0; }
   if (Date.now() < (a.bookedLookAt || 0)) return; // it waited for helpers: look again every 30 s, the listing is a PowerShell over every process
   const helpers = typeof a.helpers === 'function' ? await a.helpers().catch(() => []) : [];
-  if (a.bookedMove !== b || !a.isIdle()) return; // a new pick, a take-back or a new turn while we looked
+  if (agents.get(a.id) !== a || (a.switchingNow && !takeOver) || a.bookedMove !== b || !a.isIdle({ takeOver })) return;
+  if (takeOver && (a.stopHeld || hub.stopping?.())) return;
   a.bookedHelpersSince = helpers.length ? (a.bookedHelpersSince || Date.now()) : null;
   const label = runtimeLabel(b.runtime);
-  const d = bookingDecision({ booking: b, mode: a.permissionMode || null, helpers, helpersFor: a.bookedHelpersSince ? Date.now() - a.bookedHelpersSince : 0, graceMs: HELPER_GRACE_MS, restoring: hub.restoreSessionHeld(a.id), queued: a.agyHeld || a.planHeld || a.parked || a.offline || a.notOpened ? 0 : journal.queuedFor(a.id).length });
+  // A refill or an ACP exit can clear the hold during hand-over. The journal still goes along.
+  const held = takeOver || a.agyHeld || a.planHeld || a.parked || a.offline || a.notOpened;
+  const d = bookingDecision({ booking: b, mode: a.permissionMode || null, helpers, helpersFor: a.bookedHelpersSince ? Date.now() - a.bookedHelpersSince : 0, graceMs: HELPER_GRACE_MS, restoring: hub.restoreSessionHeld(a.id), queued: held ? 0 : journal.queuedFor(a.id).length });
   if (d.do === 'wait') {
     // A subagent holds with no time limit: every 30 s. Helper programs: not sooner than their grace ends, not later than 30 s.
     const left = helpers.some((h) => String(h).startsWith('subagent ')) ? 30_000 : HELPER_GRACE_MS - (a.bookedHelpersSince ? Date.now() - a.bookedHelpersSince : 0);
@@ -1193,7 +1212,8 @@ async function runBooked(a) {
     hub.log(`[${a.name}] ${lost}`);
   }
   try {
-    await commands.changeRuntime({ agentId: a.id, runtime: b.runtime, model: b.model, effort: b.effort, endpoint: b.endpoint, mode: b.mode, sessionId: b.sessionId, book: true, askedBy: b.by, [BOOKED]: { person: b.asker === 'person', promised: b.promised || null } }, null, undefined);
+    if (takeOver) a.switchingNow = false; // no await before the replacement takes the same agent
+    await commands.changeRuntime({ agentId: a.id, runtime: b.runtime, model: b.model, effort: b.effort, endpoint: b.endpoint, mode: b.mode, sessionId: b.sessionId, book: true, askedBy: b.by, [BOOKED]: { person: b.asker === 'person', promised: b.promised || null, takeOver } }, null, undefined);
   } catch (e) {
     hub.emit(a.id, 'notice', { subtype: 'move-booked', text: failedLine(label, e.message) });
     hub.log(`[${a.name}] booked move to ${b.runtime} failed: ${e.message}`);
@@ -1202,7 +1222,7 @@ async function runBooked(a) {
   } finally { places(); }
 }
 // ─── a plan that ran out: the agent carries on in another app (plan-move.js; the owner, 23 Dec) ──────────────
-// Both Claude accounts out, or any other app's plan refused, for more than 30 minutes, with work waiting: it moves to
+// No Claude login left for its model, or any other app's plan used up, with work waiting: it moves to
 // the app his setting names, its messages go with it (changeRuntime), and it goes back when that plan has refilled. Its
 // mode keeps what he gave it. Nothing to move to: it waits, as before, with the reason in its thread.
 const PLAN_MOVE_FILE = path.join(path.dirname(ROSTER_FILE), 'agent-engine.plan-move.local.json');
@@ -1220,18 +1240,19 @@ const modelFits = (app, model) => modelFitsHarness(app, model, runtimesCached()?
 function planHold(a) {
   if (a.kind !== 'owned') return null;
   if (!(a instanceof HermesAgent)) {
-    if (!a.parked || !accounts.allExhausted() || !(a.parked.resume || journal.queuedFor(a.id).length)) return null;
-    const until = accounts.firstReset() ?? now() + 60 * 60_000;
-    return until - now() > MOVE_MS ? { until } : null;
+    // The same test that parked this agent: every login may be out for its model alone.
+    if (!a.parked || !hub.allAccountsOut(a) || !(a.parked.resume || journal.queuedFor(a.id).length)) return null;
+    return { until: hub.firstAccountReset(a) ?? now() + 60 * 60_000 };
   }
   // The Oasis moved it to an app that did not take it in: on to the next one, or back (planClosed). With the line down
   // that says nothing about the app: it opens again when the line is back (lineBroke). After his Stop it stays.
   if (a.notOpened) return a.planHome && !a.stopHeld && !lineHolds(a, network.reason, { wake: true }) && journal.queuedFor(a.id).length ? { until: a.planHome.until, closed: a.notOpened } : null;
-  if (!a.planHeld || !a.planLong || !a.queue.length) return null;
+  if (a.agyHeld > Date.now() && a.queue.length && hub.agyFallbackOn()) return { until: a.agyHeld, agyHome: a.agyHomeHold };
+  if (!a.planHeld || !a.planExhausted || !a.queue.length) return null;
   return { until: a.planKind === 'balance' ? null : appsOut.out(a.runtime, now()) || a.planHeld };
 }
 /** Bound to the app or the machine it runs on: changeRuntime would refuse it, or it would lose what it is. */
-const staysPut = (a) => Boolean(a.remote || a.locked || a.allowedOnly || a.command || a.building || a.buildProfile || a.buildFor);
+const staysPut = (a) => Boolean(fencedIn(a) || a.remote || a.locked || a.allowedOnly || a.command || a.building || a.buildProfile || a.buildFor);
 
 /**
  * Does it bill by use? a: an agent, or { runtime } for an app nobody runs on yet. A Claude agent on the API key (its own
@@ -1269,8 +1290,8 @@ async function planApps(agentId = null) {
   const view = (await runtimesView().catch(() => null)) || {};
   const fake = (id) => Boolean(process.env[`OASIS_${id.toUpperCase()}_BIN`]);
   const claudeProblem = fake('claude') ? null : claudeSignInProblem({ installed: !/not found/.test(resolveClaude().how), loggedIn: claudeLoggedInNow(), accounts: accounts.tokens.length });
-  const claudeOut = accounts.allExhausted();
-  const usable = accounts.available().map((acc) => accounts.state[acc.id]?.windows);
+  const usable = accounts.available(now(), null).map((acc) => accounts.state[acc.id]?.windows);
+  const claudeOut = !usable.length;
   const shut = (id) => { const why = appsOut.shutFor(id, agentId, now()); return why && `it did not open (${why})`; };
   const app = (id, problem, signedIn, left = null, outUntil = appOutUntil(id)) => ({ label: runtimeLabel(id), problem: (fake(id) ? null : problem) || shut(id), signedIn: fake(id) || signedIn, left, outUntil, perToken: billsByUse(id) });
   return {
@@ -1344,7 +1365,7 @@ async function planGoHome(a, { closed = null } = {}) {
   // Away from an app that did not open it goes home in any case, and waits there.
   const homeOut = () => {
     if (closed) return null;
-    if (home.runtime === 'claude') return accounts.allExhausted() ? 'out of usage again' : null;
+    if (home.runtime === 'claude') return accounts.allExhausted(now(), a.keptClaude?.creditFamily || a.keptClaude?.model) ? 'out of usage again' : null;
     const until = homeShutUntil(a, home.runtime);
     return until ? `${appOutUntil(home.runtime) ? 'out of usage' : 'closed'} until ${clockOf(until, now())}` : null;
   };
@@ -1357,13 +1378,14 @@ async function planGoHome(a, { closed = null } = {}) {
     const elsewhere = ownedAgents().some((x) => x !== a && x.sessionId === left) || (await holders.strangers(left, { sure: true }).catch(() => [true])).length > 0;
     if (elsewhere) { hub.log(`[${a.name}] its old Claude session is open elsewhere: it goes on in a new one`); left = null; }
   }
+  if (agents.get(a.id) !== a || a.stopHeld || a.bookedMove || a.switchingNow || hub.stopping?.()) return false;
   try {
     await commands.changeRuntime({ agentId: a.id, runtime: home.runtime, ...(left ? { sessionId: left } : {}), model: home.model, effort: home.effort, endpoint: home.endpoint, askedBy: `the Oasis (${closed ? `${runtimeLabel(from)} did not open` : `${runtimeLabel(home.runtime)} has usage again`})`, [PLAN_MOVE]: { ...mode, hermesHome: home.hermesHome, wanted: () => { const out = homeOut(); if (out) throw new Error(out); return true; } } }, null, undefined);
     homeTried.delete(a.id);
     hub.emit(a.id, 'notice', { subtype: 'move-booked', text: backLine({ home: runtimeLabel(home.runtime), from: runtimeLabel(from), closed }) });
     return true;
   } catch (e) {
-    if (a.stopHeld) return false; // he pressed Stop meanwhile: it stays where it is, and waits for him
+    if (a.stopHeld || a.bookedMove || agents.get(a.id) !== a) return false;
     if (!homeTried.has(a.id)) hub.emit(a.id, 'notice', { subtype: 'move-booked', text: `It could not go back to ${runtimeLabel(home.runtime)} (${e.message}): it carries on here and tries again.` });
     homeTried.set(a.id, Date.now());
     hub.log(`[${a.name}] could not go back to ${home.runtime} yet: ${e.message}`);
@@ -1402,8 +1424,8 @@ async function planStep(a) {
   const hold = planHold(a);
   if (!hold) planStuck.delete(a.id);
   const home = a.planHome;
-  const goHome = home && !a.stopHeld && Date.now() - (homeTried.get(a.id) || 0) > 10 * 60_000
-    && returnDue(home, { now: now(), outUntil: homeShutUntil(a, home.runtime), claudeBack: !accounts.allExhausted() });
+  const goHome = home && !fencedIn(a) && !a.stopHeld && Date.now() - (homeTried.get(a.id) || 0) > 10 * 60_000
+    && returnDue(home, { now: now(), outUntil: homeShutUntil(a, home.runtime), claudeBack: !accounts.allExhausted(now(), a.keptClaude?.creditFamily || a.keptClaude?.model) });
   if (!goHome && hold?.closed) {
     a.movingOff = true;
     let line;
@@ -1414,15 +1436,25 @@ async function planStep(a) {
     }
     if (line) { hub.log(`[${a.name}] the line was gone while ${a.runtime} opened: it opens again`); a.sendChain = a.sendChain.then(() => a.reopen()).catch((e) => hub.log(`[${a.name}] opening ${a.runtime} again failed: ${e.message}`)); return; }
   }
-  if (!goHome && (!hold || staysPut(a) || Date.now() - (planStuck.get(a.id) || 0) < 5 * 60_000)) return;
+  if (!goHome && !hold) return;
   const setting = readPlanMove(PLAN_MOVE_FILE);
-  if (!goHome && setting.mode === 'wait' && !hold.closed) return;
+  if (!goHome && (staysPut(a) || (setting.mode === 'wait' && !hold.closed))) {
+    // Cross-app moves are off. Antigravity can still use its own Gemini quota.
+    if (hold.agyHome) a.agyStayHere();
+    return;
+  }
+  if (!goHome && !hold.agyHome && Date.now() - (planStuck.get(a.id) || 0) < 5 * 60_000) return;
   const places = moveStarts(a, goHome ? home.runtime : (a.runtime || 'claude') === 'claude' ? 'elsewhere' : 'claude'); // no room among the Claude starts now: the next tick tries again
   if (!places) return;
   a.movingOff = true;
   try {
     if (goHome) { await planGoHome(a, { closed: a.notOpened?.why || null }); return; }
     const still = () => agents.get(a.id) === a && !a.switchingNow && !a.bookedMove && !hub.stopping?.() && a.isIdle() && Boolean(planHold(a));
+    if (hold.agyHome) {
+      await tryClaudeAccount(a, still);
+      if (still() && a.agyHomeHold) a.agyStayHere();
+      return;
+    }
     if (hold.closed) { await planClosed(a, hold, { setting, still }); return; }
     const r = await movePlanAgent(a, hold, { setting, still, wanted: () => Boolean(planHold(a)) });
     if (!r?.why || !still()) return;
@@ -1446,57 +1478,29 @@ function claudeModelFor(a, { home = false } = {}) {
   return same ? { model: same[1], effort: same[2] } : a.keptClaude?.model ? {} : { model: 'claude-sonnet-5-6' };
 }
 
-// A Gemini agent with no Antigravity quota left for it moves the same way (the owner, 11 Dec), by the same setting.
-// One that came from a Claude account (agyHomeDue, 22 Dec) goes back there as soon as the Claude quota is out, on the
-// model and effort it had there; when no account can take it, it carries on with Gemini here (agyStayHere), not Codex.
-async function moveOffAntigravity(a) {
-  if (a.movingOff) return;
-  a.movingOff = true;
-  let later = false;
-  try { later = (await moveOffNow(a)) === 'later'; } finally { a.movingOff = false; }
-  if (later) return; // it waits for room among the Claude starts, and asks again
-  if (agents.get(a.id) === a && !a.switchingNow && !hub.stopping?.() && a.isIdle() && a.agyHeld && a.queue.length && a.agyHomeHold) a.agyStayHere();
-}
-async function moveOffNow(a) {
-  const waits = () => agents.get(a.id) === a && !a.switchingNow && a.agyHeld - Date.now() > MOVE_MS && a.queue.length > 0;
-  const home = Boolean(a.agyHomeHold);
-  const setting = home ? { mode: 'app', app: 'claude', model: null } : readPlanMove(PLAN_MOVE_FILE);
-  if (!waits() || !hub.agyFallbackOn() || hub.stopping?.() || setting.mode === 'wait' || staysPut(a)) return;
-  // A send still being handed over (or a decision open): ask again in a moment, not "could not move".
-  if (!a.isIdle()) { setTimeout(() => { moveOffAntigravity(a).catch((e) => hub.log(`[${a.name}] move off Antigravity failed: ${e.message}`)); }, 2000).unref?.(); return; }
-  const places = moveStarts(a, 'claude');
-  if (!places) { setTimeout(() => { moveOffAntigravity(a).catch((e) => hub.log(`[${a.name}] move off Antigravity failed: ${e.message}`)); }, 5000).unref?.(); return 'later'; }
-  try { await moveOffWith(a, { home, setting, waits }); } finally { places(); }
-}
-async function moveOffWith(a, { home, setting, waits }) {
-  let why = [];
-  if (home) {
-    const claude = (await planApps()).claude;
-    if (claude.problem) why.push(`Claude: ${claude.problem}`);
-    else if (!waits()) return;
-    else if (!ownerRule() && a.planHome?.runtime === 'claude') { // the Oasis moved it here: back as it was there
-      if (await planGoHome(a)) return;
-      why.push('Claude: not yet');
-    } else {
-      try {
-        await commands.changeRuntime({ agentId: a.id, runtime: 'claude', ...claudeModelFor(a, { home }), askedBy: 'the Oasis (Antigravity usage limit)' }, null, undefined);
-        hub.emit(a.id, 'notice', { subtype: 'move-booked', text: "Antigravity's usage limit: moved to Claude, with the messages that were waiting." });
-        hub.log(`[${a.name}] moved off Antigravity to claude`);
-        return;
-      } catch (e) { why.push(`Claude: ${e.message}`); }
-    }
-  } else {
-    const r = await movePlanAgent(a, { until: a.agyHeld }, { setting, still: () => waits() && a.isIdle(), wanted: () => a.agyHeld - Date.now() > MOVE_MS && a.queue.length > 0 });
-    if (!r?.why) return;
-    why = r.why;
+// Antigravity's Claude quota ran out. An agent from Claude tries its original account first.
+// If that fails, agyStayHere tries Gemini in the same session before the shared fallback list.
+async function tryClaudeAccount(a, still) {
+  const claude = (await planApps(a.id)).claude;
+  if (!still() || !a.agyHomeHold) return;
+  let why = claude.problem;
+  const setting = readPlanMove(PLAN_MOVE_FILE);
+  if (!why && (setting.mode === 'wait' || staysPut(a))) return;
+  if (!why && claude.perToken && !(setting.mode === 'app' && setting.app === 'claude')) why = 'it bills by use';
+  if (!why && accounts.allExhausted(now(), a.keptClaude?.creditFamily || a.keptClaude?.model)) why = 'no login can run its model';
+  if (!why && !ownerRule() && a.planHome?.runtime === 'claude') {
+    if (await planGoHome(a)) return;
+    why = 'not yet';
   }
-  if (!why.length || !waits()) return;
-  if (home) {
-    hub.emit(a.id, 'notice', { subtype: 'move-booked', text: `It could not go back to its Claude account (${why.join('; ').slice(0, 240)}): it carries on here.` });
-    hub.log(`[${a.name}] could not go back to its Claude account (${why.join('; ').slice(0, 240)}): it stays on Antigravity`);
+  if (!why) try {
+    await commands.changeRuntime({ agentId: a.id, runtime: 'claude', ...claudeModelFor(a, { home: true }), askedBy: 'the Oasis (Antigravity usage limit)' }, null, undefined);
+    hub.emit(a.id, 'notice', { subtype: 'move-booked', text: "Antigravity's usage limit: moved to Claude, with the messages that were waiting." });
+    hub.log(`[${a.name}] moved off Antigravity to claude`);
     return;
-  }
-  hub.emit(a.id, 'notice', { subtype: 'move-booked', text: `Antigravity's usage limit, and it could not move (${why.join('; ').slice(0, 240)}): its messages wait until ${clockOf(a.agyHeld)}.` });
+  } catch (e) { why = e.message; }
+  if (!still()) return;
+  hub.emit(a.id, 'notice', { subtype: 'move-booked', text: `It could not go back to its Claude account (${String(why).slice(0, 240)}). Checking Gemini.` });
+  hub.log(`[${a.name}] could not go back to its Claude account (${String(why).slice(0, 240)}): it stays on Antigravity`);
 }
 
 setInterval(() => {
@@ -1513,7 +1517,7 @@ setInterval(() => {
     try {
       const due = warmCompactDue({ warmCompact: a.warmCompact, idle: a.isIdle(), endedAt: a.turnEndedAt, usedTokens: a.lastContext?.usedTokens, pending: Boolean(a.compactPending || a.compactWatch), doneFor: a.warmCompactFor });
       // Its account is out: the ask itself would move it and write the whole conversation again elsewhere.
-      if (!due || (a.accountId && !hub.accountUsable(a.accountId))) continue;
+      if (!due || (a.accountId && !hub.accountUsable(a.accountId, a))) continue;
       a.warmCompactFor = a.turnEndedAt;
       const today = oasisTodayFile();
       const handover = today ? path.join(path.dirname(today), 'handover', `${handoverSlug(a.name)}.md`) : 'docs/handover/<your name>.md';
@@ -1639,7 +1643,7 @@ function tellOutage() {
   outageTold = true;
   const first = accounts.firstReset();
   const when = first ? new Date(first).toTimeString().slice(0, 5) : 'later';
-  const line = `⏸ Every Claude account is out of usage. The village waits and goes on by itself at ${when} at the latest; it checks every 10 minutes in case one comes back sooner (an upgrade, extra usage).`;
+  const line = `Every Claude account is out of usage. Claude is expected back ${first ? 'at ' : ''}${when}. ${readPlanMove(PLAN_MOVE_FILE).mode === 'wait' ? 'Automatic moves are off.' : 'Agents with work will try another available runtime.'}`;
   hub.log(`accounts: ${line}`);
   try { telegram?.say(line); } catch { /* no Telegram: the HUD says it */ }
 }
@@ -1678,7 +1682,7 @@ function checkOutAccounts({ asked = false } = {}) {
     }
     if (r.ok && r.refused) {
       if (r.usage) accounts.record(a.id, r.usage);
-      if (r.usage?.resetsAt) accounts.exhaust(a.id, { resetsAt: r.usage.resetsAt, window: r.usage.rateLimitType, kind: r.kind });
+      if (r.usage?.resetsAt || r.kind === MODEL_LIMIT) accounts.exhaust(a.id, { model: 'haiku', resetsAt: r.usage?.resetsAt, window: r.usage?.rateLimitType, kind: r.kind });
       hub.log(`accounts: checked ${label}: still out`);
       return { id: a.id, back: false };
     }
@@ -1712,7 +1716,7 @@ function checkAllBrowsers({ force = false } = {}) {
   if (browsersChecking) return browsersChecking;
   const chromeAgents = ownedAgents().filter((a) => a.chrome);
   if (!force && (clients.size === 0 || !chromeAgents.length)) return Promise.resolve([]);
-  const due = accounts.available().filter((a) => accounts.isFullLogin(a.id));
+  const due = accounts.available(now(), 'haiku').filter((a) => accounts.isFullLogin(a.id));
   if (!due.length) return Promise.resolve([]);
   browsersChecking = Promise.all(due.map(async (a) => {
     if (!await claudeStarts.turn('account check')) return { id: a.id, count: null, reason: 'the engine is stopping' };
@@ -1750,7 +1754,7 @@ function freshenAccounts({ force = false } = {}) {
     freshTried.set(a.id, t);
     const r = await checkTurn(a.env || a.token);
     if (r.usage) accounts.record(a.id, r.usage);
-    if (r.ok && r.refused && r.usage?.resetsAt) accounts.exhaust(a.id, { resetsAt: r.usage.resetsAt, window: r.usage.rateLimitType, kind: r.kind });
+    if (r.ok && r.refused && (r.usage?.resetsAt || r.kind === MODEL_LIMIT)) accounts.exhaust(a.id, { model: 'haiku', resetsAt: r.usage?.resetsAt, window: r.usage?.rateLimitType, kind: r.kind });
     if (!r.usage) hub.log(`accounts: could not read ${accountLabel(a.id)}'s usage (${r.reason || 'no rate_limit_event'})`);
     return { id: a.id, read: Boolean(r.usage) };
   }))
@@ -1765,17 +1769,18 @@ const lateSummaries = new LateSummaries({
   on: () => summaryOn(process.env, SUMMARY_FILE), clean: (t) => secretScrubber(knownSecrets())(t),
   account: () => {
     if (shuttingDown || network.offline || ownedAgents().some((a) => a.parked) || claudeStarts.line.length || claudeStarts.free() < SUMMARY_STARTS) return null;
-    const acc = accounts.chooseAmong({});
+    const acc = accounts.chooseAmong({ model: summaryModels() });
     return acc && accounts.hasRoom(acc.id) ? accounts.envFor(acc.id) : null;
   },
 });
 /** Every 15 s, and when the test clock moves: an account is back, so the agents that waited go on. */
 async function accountsTick() {
+  accounts.expireModels();
   lateSummaries.dropOld();
-  if (accounts.allExhausted()) return;
+  if (accounts.allExhausted(now(), null)) return;
   if (outageTold) { outageTold = false; hub.log('accounts: an account is back'); accountsChanged(); }
   for (const a of ownedAgents()) {
-    if (!a.parked) continue;
+    if (!a.parked || hub.allAccountsOut(a)) continue;
     a.sendChain = a.sendChain.then(() => a.unpark()).catch((e) => hub.log(`[${a.name}] resume after the outage failed: ${e.message}`));
   }
   await lateSummaries.tick().catch((e) => hub.log(`late summary: ${e.message}`));
@@ -2435,6 +2440,31 @@ ${you.note}` : text);
     scheduleSnapshot();
     return { ok: true, data: r };
   },
+  /** Unified per-agent context window: Claude (--autocompact), Codex (CODEX_CONFIG), Grok (ACP _meta.contextWindow). */
+  async setContextWindow({ agentId, agent, tokens }, ws, ctx) {
+    const a = findAgent(agentId ?? agent);
+    if (!a || a.kind !== 'owned') throw new Error(a ? `${a.name} is not an agent the Oasis runs` : `unknown agent ${agentId ?? agent ?? ''}`);
+    lockGuard(a, ws, ctx, 'context size');
+    const o = whoAsks(ws, ctx);
+    const lead = isLead(o);
+    if (!(o.kind === 'owner' || o.kind === 'sender' || lead || (o.kind === 'agent' && o.id === a.id))) {
+      throw new Error(`${a.name}'s context size is set by ${originWords(o)}: only ${a.name} itself, Anorak, the owner or a named sender may`);
+    }
+    if (typeof a.setAutocompact === 'function') {
+      const r = a.setAutocompact(tokens);
+      hub.log(`[${a.name}] context size: ${r.autocompact ?? "the CLI's default"} (${r.applied}) (asked by ${originWords(o)})`);
+      scheduleSnapshot();
+      return { ok: true, data: r };
+    }
+    if (typeof a.setContextWindow === 'function') {
+      const r = await a.setContextWindow(tokens);
+      if (!r.ok) return r;
+      hub.log(`[${a.name}] context size: ${r.data?.contextWindow ?? 'default'} (${r.data?.applied || 'now'}) (asked by ${originWords(o)})`);
+      scheduleSnapshot();
+      return r;
+    }
+    return { ok: false, error: `${a.name} does not support changing context size.` };
+  },
   setEffort({ agentId, effort }) { return getAgent(agentId, { owned: true }).setEffort(effort); },
   /** Claude in Chrome for an agent (chrome.js): restarts its process with the same session. */
   setChrome({ agentId, chrome }, ws, ctx) {
@@ -2571,7 +2601,11 @@ ${you.note}` : text);
     if (a.building?.onlineMission) throw new Error(`${a.name} is an isolated online-mission builder and stays on Claude`);
     const to = String(runtime || '').toLowerCase();
     if (to !== 'claude' && !ACP_RUNTIMES[to]) throw new Error(`unknown runtime ${runtime ?? ''} (claude, ${Object.keys(ACP_RUNTIMES).join(', ')})`);
-    if (a.switchingNow) throw new Error(`${a.name} is moving now: ask again when it has moved`);
+    // Only a choice from the panel may replace an automatic hand-over. A second command never
+    // starts another concurrent move, and all the usual mode, lock and destination checks still run.
+    const automatic = Boolean(plan || (!ctx && !booked && askedBy));
+    const replace = a.switchingNow?.automatic && book === true && ctx && fromOwnersPage(ctx);
+    if (a.switchingNow && !replace) throw new Error(`${a.name} is moving now: ask again when it has moved`);
     const from = a.runtime || 'claude';
     if (from === to) throw new Error(`${a.name} already runs on ${to}`);
     if (a.remote) throw new Error(`${a.name} runs on another machine: its runtime is that machine's`);
@@ -2594,6 +2628,7 @@ ${you.note}` : text);
     const ran = modeItRan(a); // read now: after the move began its process is gone
     const decide = () => {
       if (agents.get(a.id) !== a) throw new Error(`${a.name} is no longer here`);
+      if (automatic && a.bookedMove) throw new Error('a runtime was chosen during the automatic move');
       if (plan?.allowed && !plan.allowed()) throw new Error('the setting changed meanwhile');
       // A locked agent's settings change only from his page.
       lockGuard(a, _ws, ctx, 'runtime');
@@ -2609,7 +2644,7 @@ ${you.note}` : text);
     };
     decide();
     // Busy: a move asked for (book) is kept and happens at its next pause (booked-move.js); otherwise it is refused as before.
-    const busy = typeof a.isIdle === 'function' && !a.isIdle();
+    const busy = replace || (typeof a.isIdle === 'function' && !a.isIdle({ takeOver: booked?.takeOver }));
     if (busy && !book) throw new Error(`${a.name} is busy (a turn, a queued message or an open decision): its runtime changes between turns`);
     if (to === 'grok' && runtimesCached()?.grok?.loggedIn === false && !process.env.OASIS_GROK_BIN) throw new Error('Grok is not signed in on this computer. Fix: run `grok login` in a terminal.');
     if (model && to === 'claude') { const fit = modelFitsHarness('claude', model); if (!fit.ok) throw new Error(fit.why); }
@@ -2634,7 +2669,9 @@ ${you.note}` : text);
     }
     a.bookedMove = null; // a move made now replaces any booking
     const heldBefore = Boolean(a.stopHeld);
-    a.switchingNow = true; // until it has moved (the old process stops for up to 8 s): a new pick or a take-back meanwhile is refused, not lost
+    const moving = { to, automatic };
+    a.switchingNow = moving;
+    if (a.parked) scheduleSnapshot();
     let stopped = false;
     try {
     const identity = a.identity || a.sessionId || null;
@@ -2648,8 +2685,10 @@ ${you.note}` : text);
       const back = !!sessionId;
       const today = oasisTodayFile();
       const clean = secretScrubber(knownSecrets()); // on every raw text before it is cut, and once more on what leaves (Hacker 1950)
-      const budget = briefTokens(await smallContextOf(to, { endpoint: piEndpoint, hermesHome: plan?.hermesHome || null }));
-      const handover = today ? readHandover(path.dirname(today), a.name, { maxChars: Math.min(12000, budget) }) : null;
+      const context = await smallContextOf(to, { endpoint: piEndpoint, hermesHome: plan?.hermesHome || null });
+      const budget = briefTokens(context);
+      const day = dayTokens(context ?? (to === 'claude' ? (a.autocompact ?? a.keptClaude?.autocompact ?? null) : null)); // a Claude agent set to compact early has no room for it either
+      const handover = today ? readHandover(path.dirname(today), a.name, { maxChars: Math.min(HANDOVER_CHARS, budget), clean }) : null;
       const log = a instanceof HermesAgent ? threadLogFile(THREAD_LOG_DIR, a.id) : null;
       const file = log ? (logHasEvents(log) ? log : null) : oldSession ? findSessionFile(oldSession, a.cwd) : null;
       const queuedIds = new Set(journal.queuedFor(a.id).map((e) => e.uuid).filter(Boolean));
@@ -2676,15 +2715,15 @@ ${you.note}` : text);
       };
       const made = await buildMoveBrief({
         // An app that never took it in has nothing of its thread: with nothing read from before it, the last brief tells it.
-        entries, budget, clean, complete: Boolean(file) && read.complete && !(a.notOpened && a.lastMoveNote && !entries.some((e) => !e.dropped)),
+        entries, budget, day, clean, complete: Boolean(file) && read.complete && !(a.notOpened && a.lastMoveNote && !entries.some((e) => !e.dropped)),
         // Older than all that was read: only the brief of the move before this one still tells of it. A session it goes back to has had that one.
         earlier: back ? null : a.lastMoveNote || null,
         facts: {
-          name: a.name, from, to, back, handover, fromModel: a.resolvedModel || a.model || null, missions: today ? openMissions(path.dirname(today), a.name) : [],
+          name: a.name, from, to, back, handover, fromModel: a.resolvedModel || a.model || null, missions: today ? openMissions(path.dirname(today), a.name) : [], saidIn: today ? saidFiles(path.dirname(today)) : [],
           oldThread: oldSession ? { runtime: from, sessionId: oldSession, file } : null,
         },
         summary: {
-          kept: (a.moveSummary ||= {}), file: SUMMARY_FILE, startFor: a.id, login: () => { const acc = accounts.choose({}); return acc ? accounts.envFor(acc.id) : null; },
+          kept: (a.moveSummary ||= {}), file: SUMMARY_FILE, startFor: a.id, login: () => { const acc = accounts.choose({ model: summaryModels() }); return acc ? accounts.envFor(acc.id) : null; },
           // No Claude to ask (often why it moves at all): local Qwen when running, then destination / other usable harnesses, else code excerpts + late summary.
           local: (prompt, o) => runLocalSummary(prompt, { servers: localServers(), log: (m) => hub.log(m), ...o }),
           harnesses: summaryApps.map((id) => ({ id, run: (prompt, o) => runAcpSummary(id, prompt, { ...o, onRefusal: (r) => markSummaryRefusal(id, r) }) })),
@@ -2714,6 +2753,8 @@ ${you.note}` : text);
     const claudeSide = from === 'claude'
       ? { model: a.model || null, effort: a.effort || null, allowedTools: a.allowedTools || null, allowRules: a.allowRules || null, account: a.accountPin || null, ...(a.autocompact ? { autocompact: a.autocompact } : {}), ...(a.warmCompact ? { warmCompact: true } : {}), ...(a.chrome ? { chrome: true } : {}) }
       : a.keptClaude ? { ...a.keptClaude, agyStays: undefined } : null; // a new move decides anew where it lives
+    // Per-app context window rides along so moving away (e.g. plan out) and back restores each app's chosen size.
+    const keptContextWindows = nextKeptContextWindows(a.keptContextWindows, from, from === 'claude' ? a.autocompact : a.contextWindow);
     const spec = {
       id: a.id, name: a.name, cwd: a.cwd, identity, model: piEndpoint ? piEndpoint.model : (model || null), permissionMode: nextMode || null,
       effort: effort || null, worldTools: a.worldTools !== false, eyes: a.eyes === true, speak: a.speak, speakSet: true,
@@ -2725,13 +2766,20 @@ ${you.note}` : text);
     };
     if (to === 'claude' && claudeSide) {
       if (!model && claudeSide.model) spec.model = claudeSide.model;
+      if ((!model || model === claudeSide.model) && claudeSide.creditFamily) spec.creditFamily = claudeSide.creditFamily;
       if (!effort && claudeSide.effort) spec.effort = claudeSide.effort;
       if (claudeSide.allowedTools) spec.allowedTools = claudeSide.allowedTools;
       if (claudeSide.allowRules) spec.allowRules = claudeSide.allowRules;
       if (claudeSide.account) spec.account = claudeSide.account;
       for (const k of ['autocompact', 'warmCompact', 'chrome']) if (claudeSide[k]) spec[k] = claudeSide[k];
     }
+    if (from === 'claude' && (a.creditFamily || (a.parked && !accounts.allExhausted(now(), null)))) claudeSide.creditFamily = a.accountModel;
     if (to !== 'claude' && claudeSide) spec.keptClaude = claudeSide;
+    if (keptContextWindows) {
+      spec.keptContextWindows = keptContextWindows;
+      if (to === 'claude' && !spec.autocompact && keptContextWindows.claude) spec.autocompact = keptContextWindows.claude;
+      if (to !== 'claude' && keptContextWindows[to]) spec.contextWindow = keptContextWindows[to];
+    }
     if (to === 'hermes' && plan?.hermesHome) spec.hermesHome = plan.hermesHome;
     if (standing && (before || a.permissionMode !== 'bypassPermissions')) spec.beforeStanding = { mode: before ? before.mode : a.permissionMode || null };
     if (held) spec.askingHeld = true;
@@ -2781,8 +2829,25 @@ ${you.note}` : text);
     scheduleSnapshot();
     return { ok: true, from, to, oldSession, data: next.snapshot() };
     } finally {
-      a.switchingNow = false;
       places();
+      if (agents.get(a.id) === a && stopped && !a.proc) {
+        // A pick may arrive even during the last wait for exit. Do not restart the empty app
+        // or strand the pick behind the old process's killing flag.
+        a.switching = false;
+        a.killing = false;
+      }
+      // Keep new messages in the journal until the last panel pick takes over, including
+      // during helper checks, before or after process exit, and across a quota refill.
+      try {
+        while (automatic && agents.get(a.id) === a && a.switchingNow === moving && a.bookedMove && !a.stopHeld) {
+          const pick = a.bookedMove;
+          await runBooked(a, { takeOver: true });
+          if (a.bookedMove === pick) break; // an active helper or session restore still holds it
+        }
+      } finally {
+        if (a.switchingNow === moving) a.switchingNow = false;
+        if (agents.get(a.id) === a && a.parked) scheduleSnapshot();
+      }
       // The move did not happen: what was held for it goes out where the agent still is. Stopped for it already: it starts
       // again (a parked or offline one is started when its account or the line is back). One whose turn died while the line
       // was being checked is carried on here: the answer may have come during the move, when nobody could take it.
@@ -2806,7 +2871,7 @@ ${you.note}` : text);
   cancelRuntimeMove({ agentId, agent } = {}, _ws, ctx) {
     const a = findAgent(agentId ?? agent);
     if (!a || a.kind !== 'owned') throw new Error(a ? `${a.name} runs in another window` : `unknown agent ${agentId ?? agent ?? ''}`);
-    if (a.switchingNow) throw new Error(`${a.name} is moving now: it cannot be taken back`);
+    if (a.switchingNow && !(a.switchingNow.automatic && a.bookedMove && ctx && fromOwnersPage(ctx))) throw new Error(`${a.name} is moving now: it cannot be taken back`);
     const asker = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : { kind: 'owner', via: 'oasis' };
     const lead = isLead(asker);
     if (!(asker.kind === 'owner' || asker.kind === 'sender' || lead)) throw new Error(`${a.name}'s booked move is taken back by ${originWords(asker)}: only the owner, a named sender or Anorak may`);
@@ -3234,8 +3299,9 @@ ${you.note}` : text);
     if (!st) throw new Error(`no job ${job} in ${JOBS_DIR}`);
     if (st.agentId !== a.id) throw new Error(`job ${job} was not started by ${a.name}`);
     if (st.state !== 'done' || typeof st.startedAt !== 'number' || typeof st.endedAt !== 'number' || st.endedAt < st.startedAt) throw new Error(`job ${job} has not ended`);
-    const ms = Math.min(st.endedAt - st.startedAt, 7 * 86_400_000);
-    const booked = agentHours.bookMachine(a, { ms, ts: st.endedAt, job });
+    const rawMs = Math.min(st.endedAt - st.startedAt, 7 * 86_400_000);
+    const ms = Math.max(0, rawMs - sleepOverlapMs(st.startedAt, st.endedAt, sleepClock.recent(st.startedAt)));
+    const booked = agentHours.bookMachine(a, { start: st.startedAt, ms: rawMs, ts: st.endedAt, job });
     hub.log(`[${a.name}] machine hours: ${Math.round(ms / 60000)} min for "${String(st.name || job).slice(0, 60)}"${booked ? '' : ' (hours off in this engine)'}`);
     return { ok: true, data: { booked, ms } };
   },
@@ -4168,7 +4234,7 @@ wss.on('connection', (ws, req) => {
   for (const [id, list] of backlog) if (agents.has(id)) bl[id] = list;
   const show = pendingShow && Date.now() - pendingShow.at < 90000 && agents.has(pendingShow.agentId) ? pendingShow.agentId : undefined;
   pendingShow = null;
-  ws.send(JSON.stringify({ type: 'hello', agents: snapshots(), backlog: bl, server: { port: PORT, commit: ENGINE_COMMIT, claude: resolveClaude().how, restart: restartInfo(), accounts: accounts.view(), network: network.view(), services: servicesView }, ...(securityLines.length ? { security: securityLines } : {}), ...(show ? { show } : {}) }));
+  ws.send(JSON.stringify({ type: 'hello', agents: snapshots(), backlog: bl, server: { port: PORT, commit: ENGINE_COMMIT, claude: resolveClaude().how, restart: restartInfo(), accounts: accounts.view(), network: network.view(), services: servicesView, sleeps: sleepClock.recent() }, ...(securityLines.length ? { security: securityLines } : {}), ...(show ? { show } : {}) }));
   ws.on('message', async (raw) => {
     let msg;
     try { msg = JSON.parse(String(raw)); } catch { return; }
@@ -4467,6 +4533,7 @@ function shutdown(sig) {
   journal.stop({ planned: true, reason: sig });
   claudeStarts.close();
   scheduler.stop();
+  sleepClock.stop();
   stopEars();
   stopMessageEars();
   stopClipWatchdog();
@@ -4514,6 +4581,7 @@ portProbe.close(() => server.listen(PORT, HOST, () => {
   journal.load();
   journal.beat();
   // Telegram first (it only starts polling on the next tick): a resumed agent that owes a reply there is known to it.
+  sleepClock.start();
   agentHours.start();
   if (process.env.OASIS_STUCK_TURN_WATCH !== '0' && (PORT === 4530 || process.env.OASIS_STUCK_TURN_WATCH === '1')) stuckTurns.start();
   telegram = startTelegram({ port: PORT, root: ROOT, log: hub.log, journal, listAgents: snapshots, send: (agentId, text, opts) => commands.send({ agentId, text, ...(opts?.source ? { source: opts.source } : {}) }), interrupt: (agentId) => commands.interrupt({ agentId }),
@@ -4552,7 +4620,7 @@ portProbe.close(() => server.listen(PORT, HOST, () => {
     const fuelOf = (a) => {
       if (a instanceof HermesAgent) return null;
       if (a.accountId) return { key: a.accountId, ahead: accounts.pace(a.accountId)?.ahead === true };
-      const open = accounts.available();
+      const open = accounts.available(now(), a.accountModel);
       return { key: 'claude', ahead: open.length > 0 && open.every((x) => accounts.pace(x.id)?.ahead === true) };
     };
     const deliver = async (a, text) => {
@@ -4567,7 +4635,7 @@ portProbe.close(() => server.listen(PORT, HOST, () => {
       // Dry: parked for its window, or offline; a Claude agent whose account is used up or signed out now; one with no
       // account yet when every account is.
       listAgents: () => [...agents.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, status: a.status,
-        dry: Boolean(a.parked || a.offline) || (a instanceof HermesAgent ? false : (a.accountId ? accounts.isExhausted(a.accountId) || accounts.isSignedOut(a.accountId) : accounts.allExhausted())),
+        dry: Boolean(a.parked || a.offline) || (a instanceof HermesAgent ? false : (a.accountId ? accounts.isExhausted(a.accountId, now(), a.accountModel) || accounts.isSignedOut(a.accountId) : hub.allAccountsOut(a))),
         fuel: fuelOf(a), perToken: perTokenOf(a) })),
       current: (id) => missionState.get(id),
       // A failed send puts back what was there (stem null clears; how and at as they were).

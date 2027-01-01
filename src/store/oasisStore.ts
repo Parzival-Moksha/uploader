@@ -3,7 +3,11 @@
 // The memory of the Oasis
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import { isSlideDeckWorld } from '../lib/presentation-mode'
+import { isSlideDeckWorld, slideDeckSlides } from '../lib/presentation-mode'
+import { remapSlideTransforms, slideIdMapOf } from '../lib/slide-manage'
+import { adoptAuthoredSlides, applyAlignment, authoredForSave, captureAuthored, deckLookForSave, DECK_LOOK_DEFAULT, legacyEffect, readAuthored, readDeckLook, remapAuthored, restoreAuthored, standScaleForSave, type AlignmentId, type AuthoredDeck, type SkyMoodId, type TransitionId, type WorldPresetId } from '../lib/powerpoint-presets'
+import { readSlideEffect, readSlidePlaces, readSlideTransitionSeconds, readStandScale, slideDeckForSave, SLIDE_EFFECT_DEFAULT, SLIDE_TRANSITION_DEFAULT, STAND_SCALE_DEFAULT, type SlideEffect, type SlidePlace } from '../lib/slide-place'
+import { formExitPortalPosition } from '../lib/google-form-hall'
 import { collabGuestHoldsWorld, collabOnlineWorldCanEdit, isCollabGuest, isCollabOnlineWorld, isCollabWorldFenced, useCollabSession } from '../lib/collab/collab-session'
 import { spellSoundFor } from '../lib/spell-sounds'
 import { create } from 'zustand'
@@ -18,6 +22,7 @@ import {
   type TerrainBrushDirection,
   type TerrainBrushMode,
 } from '../lib/forge/terrain-brush'
+import { parseGroundCellValue } from '../lib/forge/painted-ground'
 import {
   loadWorld, debouncedSaveWorld, flushPendingSaveWorld, saveWorld, saveWorldInOrder,
   getWorldRegistry, getActiveWorldId, setActiveWorldId,
@@ -73,6 +78,23 @@ export type {
   PlacementVfxType,
 } from '../lib/forge/placement-types'
 
+/** Places from a world blob. Missing or broken data is a gallery: no places, and the step length at its default. */
+function slideDeckFields(source: { slidePlaces?: unknown; slideTransitionSeconds?: unknown; slideEffect?: unknown; slidePreset?: unknown; slideAlignment?: unknown; slideTransition?: unknown; slideSky?: unknown; slideStandScale?: unknown; slideAuthored?: unknown } | null | undefined): { slidePlaces: SlidePlace[]; slideTransitionSeconds: number; slideEffect: SlideEffect; slidePreset: WorldPresetId; slideAlignment: AlignmentId; slideTransition: TransitionId; slideSky: SkyMoodId; slideStandScale: number; slideAuthored: AuthoredDeck | null } {
+  const look = readDeckLook(source)
+  return {
+    slidePlaces: readSlidePlaces(source?.slidePlaces),
+    slideTransitionSeconds: readSlideTransitionSeconds(source?.slideTransitionSeconds),
+    slideEffect: legacyEffect(look.transition),
+    slidePreset: look.preset,
+    slideAlignment: look.alignment,
+    slideTransition: look.transition,
+    slideSky: look.sky,
+    slideStandScale: readStandScale(source?.slideStandScale),
+    // A Places deck is its own record. A line-up keeps the authored copy beside it.
+    slideAuthored: look.alignment === 'places' ? null : readAuthored(source?.slideAuthored),
+  }
+}
+
 // Per-client throttle for terrain-brush broadcasts. Module-level (one per
 // browser tab) is correct here — we want this user's brush rate-limited
 // independently of any other globals. Every frame goes out at its own place, at the room's pace
@@ -126,6 +148,8 @@ import {
 import { DEFAULT_AGENT_WINDOW_RENDER_MODE } from '../lib/agent-window-renderers'
 import { useAudioManager, type SoundEvent } from '../lib/audio-manager'
 import { formAnswerFormatHint, formReceiptRowsFromFields, missingRequiredLabels, normalizeFormAnswer } from '../lib/form-answer'
+import { formatFormReceiptHeader } from '../lib/form-field-panel'
+import { isShowcaseResponseUrl } from '../lib/forms-showcase'
 import {
   buildSpatialWebSubmission,
   safeSpatialSubmitEndpoint,
@@ -135,6 +159,8 @@ import {
   FORMS_DOOR_OPEN_EVENT,
   resolveSpatialWebObjectPosition,
   spatialObjectBelongsToGoogleFormSubmit,
+  getActiveSpatialTypingId,
+  setActiveSpatialTypingId,
   summarizeSpatialWebSubmission,
   type SpatialWebEventName,
   type SpatialWebObject,
@@ -146,7 +172,7 @@ import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, stu
 import { studioSkillToLearn, studioStationKeychain } from '../lib/studio/studio-locks'
 import { noteStationTurn } from '../lib/studio/studio-notes'
 import { applyShow, noteShowStation } from '../lib/studio/shows-client'
-import { readWorldSpawn, readZoneStarts, type WorldSpawn, type ZoneStart } from '../lib/world-spawn'
+import { readWorldSpawn, readZoneStarts, sameWorldSpawn, suppressSpawnTeleportForWorld, type WorldSpawn, type ZoneStart } from '../lib/world-spawn'
 import { SHOW_SWITCH_ID } from '../lib/studio/shows'
 import { giveGift } from '../lib/forge/gift-bridge'
 import { RUN_STATUS_ID, followStudioJob, setStudioJobPhase, studioJobBusy } from '../lib/studio/studio-job-follow'
@@ -701,6 +727,7 @@ export interface WorldSnapshot {
   text3dObjects: Text3DObject[]
   transforms: Record<string, { position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number }>
   behaviors: Record<string, ObjectBehavior>
+  groundPresetId: string
   groundTiles: Record<string, string>
   worldLights: WorldLight[]
   terrainParams: TerrainParams | null
@@ -719,7 +746,7 @@ const MAX_UNDO_STACK = 20
 const DEFAULT_TERRAIN_BRUSH_INTENSITY = 1.5
 const DEFAULT_TERRAIN_BRUSH_RADIUS = 3
 
-function captureWorldSnapshot(state: { placedCatalogAssets: CatalogPlacement[]; worldConjuredAssetIds: string[]; craftedScenes: CraftedScene[]; portalGates: PortalGate[]; spatialWebObjects: SpatialWebObject[]; paintStrokes: PaintStroke[]; text3dObjects: Text3DObject[]; transforms: Record<string, any>; behaviors: Record<string, ObjectBehavior>; groundTiles: Record<string, string>; worldLights: WorldLight[]; terrainParams: TerrainParams | null; terrainHeights: number[] }): WorldSnapshot {
+function captureWorldSnapshot(state: { placedCatalogAssets: CatalogPlacement[]; worldConjuredAssetIds: string[]; craftedScenes: CraftedScene[]; portalGates: PortalGate[]; spatialWebObjects: SpatialWebObject[]; paintStrokes: PaintStroke[]; text3dObjects: Text3DObject[]; transforms: Record<string, any>; behaviors: Record<string, ObjectBehavior>; groundPresetId: string; groundTiles: Record<string, string>; worldLights: WorldLight[]; terrainParams: TerrainParams | null; terrainHeights: number[] }): WorldSnapshot {
   // Deep-clone the small structures (transforms, behaviors, etc.) but treat
   // paintStrokes + text3dObjects as immutable arrays — we never mutate
   // individual strokes after addPaintStroke; subsequent operations replace
@@ -733,6 +760,7 @@ function captureWorldSnapshot(state: { placedCatalogAssets: CatalogPlacement[]; 
     spatialWebObjects: state.spatialWebObjects,
     transforms: state.transforms,
     behaviors: state.behaviors,
+    groundPresetId: state.groundPresetId,
     groundTiles: state.groundTiles,
     worldLights: state.worldLights,
     terrainParams: state.terrainParams,
@@ -860,6 +888,33 @@ interface OasisState {
   worldAmbience: string                // the world's own ambience (src/lib/ambience.ts); '' = none set
   worldZoneStarts?: ZoneStart[]
   worldSpawn: WorldSpawn | null        // where a newcomer lands when nothing else places him (lib/world-spawn.ts)
+  worldSpawnPending: boolean           // true while a room `spawn.set` command is waiting for server ack
+  /** A place for every slide. Empty: this deck is the gallery, including every deck saved before places existed. */
+  slidePlaces: SlidePlace[]
+  /** Step length in seconds, 0 to 4. Kept with the deck when it has places. */
+  slideTransitionSeconds: number
+  /** Fly through, crossfade, or cut. Kept with the deck when it has places. */
+  slideEffect: SlideEffect
+  /** Which of the five worlds this deck is walked in. */
+  slidePreset: WorldPresetId
+  /** How the slides are lined up. `places` keeps each slide's own place. */
+  slideAlignment: AlignmentId
+  /** The five steps. Older saves still carry slideEffect as fly, fade, or cut. */
+  slideTransition: TransitionId
+  /** auto uses the preset's sky. A mood covers every slide. */
+  slideSky: SkyMoodId
+  /** How far every stand sits from its board. 1 is the line-up's own distance. */
+  slideStandScale: number
+  /** Places and board edits from before a line-up. Choosing Places puts them back. Null while the deck is on Places. */
+  slideAuthored: AuthoredDeck | null
+  setSlideTransitionSeconds: (seconds: number) => void
+  setSlideStandScale: (scale: number) => void
+  setSlideEffect: (effect: SlideEffect) => void
+  setSlidePreset: (preset: WorldPresetId) => void
+  setSlideAlignment: (alignment: AlignmentId) => void
+  setSlideTransition: (transition: TransitionId) => void
+  setSlideSky: (sky: SkyMoodId) => void
+  replaceSlideDeck: (placements: CatalogPlacement[], places: SlidePlace[], ids?: Record<string, string>) => void
   activeWorldId: string
   worldRegistry: WorldMeta[]
   /** The objects in this store came from a room (an Online World, or the host's world on a guest page). Set in the same step
@@ -876,8 +931,8 @@ interface OasisState {
   _lastRoomSnapshotRevision: number
   _roomCommandSaveGuards: Record<string, RoomCommandSaveGuard>
   setWorldCommandAuthority: (authority: WorldCommandAuthority | null) => void
-  markWorldCommandSubmitted: (worldId: string, commandId: string) => void
-  markWorldCommandSettled: (worldId: string, commandId: string, outcome: 'accepted' | 'rejected' | 'superseded' | 'legacy') => void
+  markWorldCommandSubmitted: (worldId: string, commandId: string, kind?: WorldCommandKind) => void
+  markWorldCommandSettled: (worldId: string, commandId: string, outcome: 'accepted' | 'rejected' | 'superseded' | 'legacy', kind?: WorldCommandKind) => void
   applyRoomWorldSnapshot: (worldId: string, state: WorldState, options?: { revision?: number; reason?: string }) => void
 
   // ─═̷─═̷─📋 MINDCRAFT 3D — mission map selected mission ─═̷─═̷─📋
@@ -1067,6 +1122,9 @@ interface OasisState {
   setWorldSkyBackground: (id: string) => void
   /** The world's own ambience ('off' | 'wind' | 'birds' | 'drone'); saved with the world like its sky. */
   setWorldAmbience: (id: string) => void
+  /** Set or clear where visitors arrive in this world (lib/world-spawn.ts). Returns false if refused or invalid. */
+  setWorldSpawn: (spawn: WorldSpawn | null, options?: { notify?: boolean }) => boolean
+  applyRemoteSpawnChange: (spawn: WorldSpawn | null) => void
   applyRemoteSkyChange: (skyBackgroundId: string) => void
   // ─═̷─═̷─💡 LIGHT ACTIONS ─═̷─═̷─💡
   addWorldLight: (type: WorldLightType) => void
@@ -1149,6 +1207,49 @@ function formAnswersFrozen(objects: ReadonlyArray<SpatialWebObject>, formId: str
 
 // Identity of the latest enterViewMode request: two reads of the same world id must not be told apart by the id alone.
 let viewModeRequestSeq = 0
+
+function mergeUndoWorldLights(current: WorldLight[], from: WorldLight[], to: WorldLight[]): WorldLight[] {
+  const fromById = new Map(from.map(light => [light.id, light]))
+  const toById = new Map(to.map(light => [light.id, light]))
+  const currentById = new Map(current.map(light => [light.id, light]))
+  const next: WorldLight[] = []
+  const seen = new Set<string>()
+  for (const cur of current) {
+    const prev = fromById.get(cur.id)
+    const target = toById.get(cur.id)
+    if (!prev && !target) {
+      next.push(cur)
+      seen.add(cur.id)
+      continue
+    }
+    if (prev && !target) continue
+    if (prev && target) {
+      if (JSON.stringify(prev) === JSON.stringify(target)) {
+        next.push(cur)
+      } else {
+        const merged: Record<string, unknown> = { ...cur }
+        const keys = new Set([...Object.keys(prev), ...Object.keys(target)])
+        for (const key of keys) {
+          const pv = (prev as unknown as Record<string, unknown>)[key]
+          const tv = (target as unknown as Record<string, unknown>)[key]
+          if (JSON.stringify(pv ?? null) !== JSON.stringify(tv ?? null)) {
+            if (tv === undefined) delete merged[key]
+            else merged[key] = tv
+          }
+        }
+        next.push(merged as unknown as WorldLight)
+      }
+      seen.add(cur.id)
+    }
+  }
+  for (const target of to) {
+    if (!seen.has(target.id) && !fromById.has(target.id) && !currentById.has(target.id)) {
+      next.push(target)
+      seen.add(target.id)
+    }
+  }
+  return next
+}
 
 export const useOasisStore = create<OasisState>((set, get, api) => {
   // Expose store to CDP MCP for player tests
@@ -1292,7 +1393,19 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   }
   let load: LoadSaves = {}
   let cardsShown = 0
-  const newLine = <T,>(loadedAt: T): T => { cancelDelayedWorldSave(); if (load.lostOnLeaving && !load.out) tellLeftUnreached(load); else settleCardAtEnd(load); contentLine += 1; load = {}; return loadedAt }
+  let capturingSpawnCommand: { worldId: string; commandId: string | null } | null = null
+  let pendingSpawnCommand: {
+    id: string
+    worldId: string
+    prevSpawn: WorldSpawn | null
+    nextSpawn: WorldSpawn | null
+    notice: string | null
+  } | null = null
+  const clearPendingSpawnCommand = () => {
+    pendingSpawnCommand = null
+    if (get().worldSpawnPending) set({ worldSpawnPending: false })
+  }
+  const newLine = <T,>(loadedAt: T): T => { cancelDelayedWorldSave(); clearPendingSpawnCommand(); if (load.lostOnLeaving && !load.out) tellLeftUnreached(load); else settleCardAtEnd(load); contentLine += 1; load = {}; return loadedAt }
   // A hand on this page emptied the world, in which load. Only that load's saves may say "cleared"; an empty state from
   // anywhere else (a bad load, a stale page) goes without, and the server keeps the world it has. The mark ends as soon
   // as the world holds something again, however that came, and once the server has taken the clear.
@@ -1602,6 +1715,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         worldAmbience: content.ambience || '',
         worldZoneStarts: readZoneStarts(content.zoneStarts),
         worldSpawn: readWorldSpawn(content.spawn),
+        ...slideDeckFields(content),
         customGroundPresets,
         placedAgentWindows: agents.windows,
         placedAgentAvatars: agents.avatars,
@@ -1650,7 +1764,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   // is saved only to the visited world, only when it is open-build, with the visit's own loaded time; his own world only
   // when no visit is on screen. Taken before anything is cleared, so the snapshot is the world the target names.
   const worldSnapshotOf = (state: OasisState) => {
-    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, worldSpawn, worldZoneStarts, customGroundPresets, placedAgentAvatars, placedAgentWindows } = state
+    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, worldSpawn, worldZoneStarts, customGroundPresets, placedAgentAvatars, placedAgentWindows, slidePlaces, slideTransitionSeconds, slideEffect, slidePreset, slideAlignment, slideTransition, slideSky, slideStandScale, slideAuthored } = state
     const normalizedAgentWorldState = normalizeSharedAgentAvatarWorldState({
       windows: placedAgentWindows,
       avatars: placedAgentAvatars,
@@ -1660,7 +1774,15 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     // the LLM hasn't materialized anything yet. Using objects.length (not name)
     // because the scene name gets updated mid-stream before objects arrive.
     const completedScenes = craftedScenes.filter(s => s.objects.length > 0)
-    const usedCustomIds = new Set(Object.values(groundTiles).filter(id => id.startsWith('custom_')))
+    const usedCustomIds = new Set<string>()
+    if (groundPresetId) {
+      const baseId = parseGroundCellValue(groundPresetId).presetId
+      if (baseId.startsWith('custom_')) usedCustomIds.add(baseId)
+    }
+    for (const raw of Object.values(groundTiles)) {
+      const { presetId } = parseGroundCellValue(raw)
+      if (presetId.startsWith('custom_')) usedCustomIds.add(presetId)
+    }
     const relevantCustom = customGroundPresets.filter(p => usedCustomIds.has(p.id))
     return {
       terrain: terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes: completedScenes,
@@ -1672,6 +1794,10 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       ...(worldZoneStarts ? { zoneStarts: worldZoneStarts } : {}),
       ...(worldSpawn ? { spawn: worldSpawn } : {}),
       ...(relevantCustom.length > 0 && { customGroundPresets: relevantCustom }),
+      ...slideDeckForSave(slidePlaces, slideTransitionSeconds, slideEffect),
+      ...deckLookForSave(slidePlaces.length, { slidePreset, slideAlignment, slideTransition, slideSky }),
+      ...standScaleForSave(slidePlaces.length, slideStandScale),
+      ...authoredForSave(slidePlaces.length, slideAlignment, slideAuthored),
       agentWindows: normalizedAgentWorldState.windows, agentAvatars: normalizedAgentWorldState.avatars,
     }
   }
@@ -1779,7 +1905,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     }
     // This save captures the latest state right now, so any pending 100 ms delayed trigger is subsumed.
     cancelDelayedWorldSave()
-    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, viewingWorldId, customGroundPresets, placedAgentWindows, placedAgentAvatars, _loadedObjectCount, _worldLoadedAt, worldSpawn, worldZoneStarts } = get()
+    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, viewingWorldId, customGroundPresets, placedAgentWindows, placedAgentAvatars, _loadedObjectCount, _worldLoadedAt, worldSpawn, worldZoneStarts, slidePlaces, slideTransitionSeconds, slideEffect, slidePreset, slideAlignment, slideTransition, slideSky, slideStandScale, slideAuthored } = get()
     const normalizedAgentWorldState = normalizeSharedAgentAvatarWorldState({
       windows: placedAgentWindows,
       avatars: placedAgentAvatars,
@@ -1803,8 +1929,17 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       return Promise.resolve(null)
     }
 
-    // Only include customGroundPresets in save if any tiles reference them
-    const usedCustomIds = new Set(Object.values(groundTiles).filter(id => id.startsWith('custom_')))
+    // Only include customGroundPresets in save if the base ground or any painted tiles reference them
+    // (decode `@stretch` suffixes first so stretched custom tiles like `custom_foo@2` keep their preset).
+    const usedCustomIds = new Set<string>()
+    if (groundPresetId) {
+      const baseId = parseGroundCellValue(groundPresetId).presetId
+      if (baseId.startsWith('custom_')) usedCustomIds.add(baseId)
+    }
+    for (const raw of Object.values(groundTiles)) {
+      const { presetId } = parseGroundCellValue(raw)
+      if (presetId.startsWith('custom_')) usedCustomIds.add(presetId)
+    }
     const relevantCustom = customGroundPresets.filter(p => usedCustomIds.has(p.id))
     const worldState = {
       terrain: terrainParams,
@@ -1827,6 +1962,10 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       ...(worldZoneStarts ? { zoneStarts: worldZoneStarts } : {}),
       ...(worldSpawn ? { spawn: worldSpawn } : {}),
       ...(relevantCustom.length > 0 && { customGroundPresets: relevantCustom }),
+      ...slideDeckForSave(slidePlaces, slideTransitionSeconds, slideEffect),
+      ...deckLookForSave(slidePlaces.length, { slidePreset, slideAlignment, slideTransition, slideSky }),
+      ...standScaleForSave(slidePlaces.length, slideStandScale),
+      ...authoredForSave(slidePlaces.length, slideAlignment, slideAuthored),
       agentWindows: normalizedAgentWorldState.windows,
       agentAvatars: normalizedAgentWorldState.avatars,
     }
@@ -1934,6 +2073,42 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       if (!toText.has(object.id)) {
         worldMutationBus.broadcast({ kind: 'text3d_removed', payload: { id: object.id } })
       }
+    }
+    if (from.groundPresetId !== to.groundPresetId) {
+      worldMutationBus.broadcast({ kind: 'ground_changed', payload: { groundPresetId: to.groundPresetId } })
+    }
+    const baseObjectFor = (snap: WorldSnapshot, id: string): { position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number } | undefined => {
+      const stateNow = get()
+      return snap.placedCatalogAssets.find(o => o.id === id)
+        ?? snap.craftedScenes.find(o => o.id === id)
+        ?? snap.portalGates.find(o => o.id === id)
+        ?? snap.spatialWebObjects.find(o => o.id === id)
+        ?? stateNow.placedAgentWindows.find(o => o.id === id)
+        ?? stateNow.placedAgentAvatars.find(o => o.id === id)
+    }
+    const transformIds = new Set([...Object.keys(from.transforms), ...Object.keys(to.transforms)])
+    for (const id of transformIds) {
+      const prev = from.transforms[id]
+      const next = to.transforms[id]
+      if (JSON.stringify(prev ?? null) === JSON.stringify(next ?? null)) continue
+      const base = baseObjectFor(to, id)
+      const position = next?.position ?? base?.position
+      if (!position) continue
+      worldMutationBus.broadcast({
+        kind: 'object_transformed',
+        payload: {
+          id,
+          position,
+          rotation: next?.rotation ?? base?.rotation ?? [0, 0, 0],
+          scale: next?.scale ?? base?.scale ?? 1,
+        },
+      })
+    }
+    const fromLights = new Map(from.worldLights.map(light => [light.id, light]))
+    for (const light of to.worldLights) {
+      const prev = fromLights.get(light.id)
+      if (!prev || JSON.stringify(prev.position) === JSON.stringify(light.position)) continue
+      worldMutationBus.broadcast({ kind: 'light_updated', payload: { id: light.id, updates: { position: light.position } } })
     }
   }
 
@@ -2239,6 +2414,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         worldAmbience: world?.ambience || '',
         worldZoneStarts: readZoneStarts(world?.zoneStarts),
         worldSpawn: readWorldSpawn(world?.spawn),
+        ...slideDeckFields(world),
         customGroundPresets: withGroundPresetsOf(world),
         placedAgentWindows: normalizedAgentWorldState.windows,
         placedAgentAvatars: normalizedAgentWorldState.avatars,
@@ -2256,34 +2432,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       })
       rememberWorldVisit({ id: worldId })
       console.log(`[World] Switched to: ${worldId}`, world ? `(terrain: ${!!world.terrain}, scenes: ${world.craftedScenes?.length || 0}, assets: ${world.conjuredAssetIds?.length || 0}, catalog: ${world.catalogPlacements?.length || 0}, sky: ${world.skyBackgroundId || 'night007'})` : '(empty)')
-
-      if (world && (sanitizedAgentAvatars.changed || normalizedAgentWorldState.changed) && canWriteCurrentWorld()) {
-        void saveWorld({
-          terrain: world.terrain || null,
-          terrainHeights: normalizeTerrainHeights(world.terrainHeights),
-          groundPresetId: world.groundPresetId || 'none',
-          groundTiles: world.groundTiles || {},
-          craftedScenes: world.craftedScenes || [],
-          conjuredAssetIds: world.conjuredAssetIds || [],
-          catalogPlacements: world.catalogPlacements || [],
-          portalGates,
-          spatialWebObjects,
-          paintStrokes: world.paintStrokes || [],
-          text3dObjects: world.text3dObjects || [],
-          transforms: normalizedAgentWorldState.transforms,
-          behaviors: world.behaviors || {},
-          lights,
-          skyBackgroundId: world.skyBackgroundId || 'night007',
-          // Every field a save sends, from the world's own data: a repair never drops its ambience or its spawn.
-          ambience: world.ambience || undefined,
-          zoneStarts: readZoneStarts(world.zoneStarts),
-          spawn: readWorldSpawn(world.spawn) ?? undefined,
-          ...(Array.isArray(world.customGroundPresets) && world.customGroundPresets.length > 0 ? { customGroundPresets: world.customGroundPresets } : {}),
-          agentWindows: normalizedAgentWorldState.windows,
-          agentAvatars: normalizedAgentWorldState.avatars,
-        }, worldId, world.savedAt ? { clientLoadedAt: world.savedAt } : {})
-          .then(resultOfLine(contentLine))
-      }
+      // Opening a world never writes to it: any avatar normalization already lives in store state and rides along on the next real save.
 
       // Shared SSE world-events fanout handles remote tool updates.
       if (isBrowser) {
@@ -2420,7 +2569,16 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   worldLights: [],
   worldSkyBackground: '',
   worldAmbience: '',
-  worldSpawn: null, worldZoneStarts: undefined,
+  worldSpawn: null, worldSpawnPending: false, worldZoneStarts: undefined,
+  slidePlaces: [],
+  slideTransitionSeconds: SLIDE_TRANSITION_DEFAULT,
+  slideEffect: SLIDE_EFFECT_DEFAULT,
+  slidePreset: DECK_LOOK_DEFAULT.preset,
+  slideAlignment: DECK_LOOK_DEFAULT.alignment,
+  slideTransition: DECK_LOOK_DEFAULT.transition,
+  slideSky: DECK_LOOK_DEFAULT.sky,
+  slideStandScale: STAND_SCALE_DEFAULT,
+  slideAuthored: null,
   activeWorldId: isBrowser ? getActiveWorldId() : 'forge-default',
   worldRegistry: [],
   _worldFromRoom: false,
@@ -2432,8 +2590,30 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   _worldCommandAuthority: null,
   _lastRoomSnapshotRevision: 0,
   _roomCommandSaveGuards: {},
-  setWorldCommandAuthority: (authority) => set({ _worldCommandAuthority: authority }),
-  markWorldCommandSubmitted: (worldId, commandId) => {
+  setWorldCommandAuthority: (authority) => {
+    const prevAuthority = get()._worldCommandAuthority
+    set({ _worldCommandAuthority: authority })
+    // Connection dropped while waiting for a room `spawn.set` reply: restore the old spot, re-enable buttons,
+    // and warn if we are still standing in that same world.
+    if (pendingSpawnCommand && (!authority || authority.worldId !== pendingSpawnCommand.worldId || !authority.canWrite)) {
+      const pending = pendingSpawnCommand
+      pendingSpawnCommand = null
+      const stillHere = pending.worldId === currentLoadedWorldId()
+      if (stillHere) {
+        suppressSpawnTeleportForWorld(pending.worldId)
+        set({ worldSpawn: pending.prevSpawn, worldSpawnPending: false })
+        if (pending.notice && prevAuthority?.worldId === pending.worldId) {
+          tellWorld('Could not set arrival spot here. Try again.', 'warn')
+        }
+      } else {
+        set({ worldSpawnPending: false })
+      }
+    }
+  },
+  markWorldCommandSubmitted: (worldId, commandId, kind) => {
+    if (capturingSpawnCommand && kind === 'spawn.set' && capturingSpawnCommand.worldId === worldId) {
+      capturingSpawnCommand.commandId = commandId
+    }
     const now = Date.now()
     set(state => {
       const existing = state._roomCommandSaveGuards[worldId] || {
@@ -2454,7 +2634,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       }
     })
   },
-  markWorldCommandSettled: (worldId, commandId, outcome) => {
+  markWorldCommandSettled: (worldId, commandId, outcome, _kind) => {
     const now = Date.now()
     set(state => {
       const existing = state._roomCommandSaveGuards[worldId]
@@ -2490,6 +2670,28 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     if (outcome === 'rejected' && worldId === currentLoadedWorldId()) {
       // Drop any waiting full-snapshot save so a rejected optimistic mutation cannot ride out with an earlier edit.
       cancelPendingSave()
+    }
+    if (pendingSpawnCommand && pendingSpawnCommand.id === commandId) {
+      const pending = pendingSpawnCommand
+      pendingSpawnCommand = null
+      const stillHere = pending.worldId === currentLoadedWorldId()
+      if (!stillHere) {
+        set({ worldSpawnPending: false })
+        return
+      }
+      if (outcome === 'accepted') {
+        set({ worldSpawnPending: false })
+        if (pending.notice) {
+          if (pending.nextSpawn) get().spawnPlacementVfx(pending.nextSpawn.position)
+          tellWorld(pending.notice, 'info')
+        }
+      } else {
+        suppressSpawnTeleportForWorld(pending.worldId)
+        set({ worldSpawn: pending.prevSpawn, worldSpawnPending: false })
+        if (pending.notice) {
+          tellWorld('Could not set arrival spot here. Try again.', 'warn')
+        }
+      }
     }
   },
 
@@ -2570,6 +2772,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       worldAmbience: world.ambience || '',
       worldZoneStarts: readZoneStarts(world.zoneStarts),
       worldSpawn: readWorldSpawn(world.spawn),
+      ...slideDeckFields(world),
       customGroundPresets: mergedCustom,
       placedAgentWindows: normalizedAgentWorldState.windows,
       placedAgentAvatars: normalizedAgentWorldState.avatars,
@@ -2854,7 +3057,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     if (!object) return
     // An answered question stays answerable: E or a click reopens it with its current answer, until Send.
     // A readout plate only shows; and once the form is sent nothing in it changes any more (only its exit button answers).
-    if (object.visualStyle === 'answer-readout') return
+    if (object.visualStyle === 'answer-readout' || object.visualStyle === 'form-state' || object.visualStyle === 'visa-state') return
     if (object.formId && spatialObjectBelongsToGoogleForm(object) && object.action?.type !== 'submit_form'
       && formAnswersFrozen(get().spatialWebObjects, object.formId)) return
     // A gift goes into the presser's own hands: nothing is marked, saved, sent to others or lit up in the world, so it
@@ -3047,7 +3250,8 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       if (typeof window === 'undefined') return
       const sourceWorldId = get().viewingWorldId || get().activeWorldId
       if (!sourceWorldId || sourceWorldId === WELCOME_HUB_WORLD_ID) return
-      const portalPosition: [number, number, number] = [effectPosition[0] + 3, 0, effectPosition[2]]
+      // Place the exit portal clearly to the right of the 6.6 m receipt (edge at +3.3) at the receipt's depth (local +5.2, -4.6) so neither the portal nor its sign runs into the receipt in any layout.
+      const portalPosition = formExitPortalPosition(effectPosition, object.rotation?.[1] ?? 0)
       const schedule = window.setTimeout || globalThis.setTimeout
       schedule(async () => {
         // Only on an Oasis that has Portal Zero (the deployed Oasis and the package do not): no gate to nowhere.
@@ -3089,11 +3293,12 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       }, delayMs)
     }
 
-    const openLocalPortalToOasis = (delayMs: number) => {
+    const openLocalPortalToOasis = (delayMs: number, customPosition?: [number, number, number]) => {
       if (typeof window === 'undefined') return
       const sourceWorldId = get().viewingWorldId || get().activeWorldId
       if (!sourceWorldId) return
-      const portalPosition: [number, number, number] = [effectPosition[0] + 3, 0, effectPosition[2]]
+      // Place the exit portal clearly to the right of the 6.6 m receipt (edge at +3.3) at the receipt's depth (local +5.2, -4.6) so neither the portal nor its "Enter the Oasis" sign runs into the receipt in any layout.
+      const portalPosition = customPosition ?? formExitPortalPosition(effectPosition, object.rotation?.[1] ?? 0)
       const schedule = window.setTimeout || globalThis.setTimeout
       schedule(() => {
         // The visitor may have travelled on since the Send: the exit belongs to the hall that was sent from.
@@ -3123,7 +3328,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           ],
         }))
         playFormsPortalRevealSound()
-        get().spawnPlacementVfx(portalPosition, 'realitydetonation')
+        get().spawnPlacementVfx(portalPosition, 'fireflies', { duration: 1.2 })
       }, delayMs)
     }
 
@@ -3252,23 +3457,34 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       let nextText: string | null = null
       let ask = object.label || 'Your text'
       let lastTyped: string | null = null
-      for (let attempt = 0; attempt < 4 && typeof window !== 'undefined'; attempt += 1) {
-        const typed: string | null = await (await import('@/components/ui-kit')).kitPrompt({ title: ask, placeholder: object.placeholder, defaultValue: lastTyped ?? currentValue, confirm: 'OK' })
-        if (typed === null) break
-        // A prompt that answers after the Send began (or after it finished) changes nothing.
-        if (formAnswersFrozen(get().spatialWebObjects, object.formId)) return
-        lastTyped = typed
-        if (typed.trim() === '' && !object.required) { nextText = ''; break } // an optional answer can be cleared
-        const clean = normalizeFormAnswer(object.inputKind, typed)
-        if (clean !== null) { nextText = clean; break }
-        ask = `${object.label || 'Your text'}\n${formAnswerFormatHint(object.inputKind)}`
-        playSpatialWebSound('error')
+      setActiveSpatialTypingId(id)
+      try {
+        for (let attempt = 0; attempt < 4 && typeof window !== 'undefined'; attempt += 1) {
+          const typed: string | null = await (await import('@/components/ui-kit')).kitPrompt({ title: ask, placeholder: object.placeholder, defaultValue: lastTyped ?? currentValue, confirm: 'OK' })
+          if (typed === null) break
+          // A prompt that answers after the Send began (or after it finished) changes nothing.
+          if (formAnswersFrozen(get().spatialWebObjects, object.formId)) return
+          lastTyped = typed
+          if (typed.trim() === '' && !object.required) { nextText = ''; break } // an optional answer can be cleared
+          const clean = normalizeFormAnswer(object.inputKind, typed)
+          if (clean !== null) { nextText = clean; break }
+          ask = `${object.label || 'Your text'}\n${formAnswerFormatHint(object.inputKind)}`
+          playSpatialWebSound('error')
+        }
+      } finally {
+        if (getActiveSpatialTypingId() === id) setActiveSpatialTypingId(null)
       }
       if (nextText !== null && !formAnswersFrozen(get().spatialWebObjects, object.formId)) {
         playSpatialWebSound('buttonClick')
         markInteraction({ value: nextText }, 'change')
         clearSpatialPromptSelection()
-        get().spawnPlacementVfx(effectPosition)
+        if (object.visualStyle === 'form-paper' || object.visualStyle === 'visa-paper') {
+          // Physical visa/form paper writes quietly in ink — zero confetti or random placement VFX.
+        } else if (spatialObjectBelongsToGoogleForm(object)) {
+          get().spawnPlacementVfx(effectPosition, 'fireflies', { duration: 1.0 })
+        } else {
+          get().spawnPlacementVfx(effectPosition)
+        }
         scheduleSpatialInteractionSave()
       }
       return
@@ -3521,18 +3737,62 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           ].join('\n')
         : ''
       const receipt = `${status}${gradeLines}\n\n${summarizeSpatialWebSubmission(payload)}`
+      const isSample = isShowcaseResponseUrl(action.destination?.responseUrl)
+      const receiptHeader = formatFormReceiptHeader({ status, grade, isSample, submitSucceeded })
       const outputIds = get().spatialWebObjects
         .filter(entry => entry.formId === object.formId && entry.type === 'output' && entry.id !== id)
         .map(entry => entry.id)
       for (const outputId of outputIds) {
-        patchSpatialObject(outputId, { value: receipt, submittedAt: payload.submittedAt, receiptRows, receiptStatus: status })
+        patchSpatialObject(outputId, { value: receipt, submittedAt: payload.submittedAt, receiptRows, receiptStatus: receiptHeader })
       }
       markInteraction({ submittedAt: submitSucceeded ? payload.submittedAt : object.submittedAt }, 'submit')
       if (submitSucceeded) {
-        playSpatialWebSound('winner')
-        get().spawnPlacementVfx(effectPosition)
-        if (action.destination?.type === 'google_form' || spatialObjectBelongsToGoogleForm(object)) {
-          openLocalPortalToOasis(2500)
+        const isStampStyle = object.visualStyle === 'form-stamp' || object.visualStyle === 'visa-stamp'
+        if (!isStampStyle) {
+          playSpatialWebSound('winner')
+        }
+        const isGoogleForm = action.destination?.type === 'google_form' || spatialObjectBelongsToGoogleForm(object)
+        // Google Form halls celebrate with the pedestal's own short confetti burst; stamp crossings use the officer's thud + dry dust.
+        if (!isGoogleForm) {
+          get().spawnPlacementVfx(effectPosition)
+        }
+        if (isGoogleForm) {
+          if (isBrowser) {
+            const stampDetail = { formId: object.formId, submitId: id, submittedAt: payload.submittedAt }
+            window.dispatchEvent(new CustomEvent('oasis:form-stamped', { detail: stampDetail }))
+            window.dispatchEvent(new CustomEvent('oasis:visa-stamped', { detail: stampDetail }))
+            const submitYaw = object.rotation?.[1] ?? 0
+            const browserPos: [number, number, number] = isStampStyle
+              ? [2.45, 2.05, -13.0]
+              : [
+                  Number((effectPosition[0] + Math.cos(submitYaw) * 3.15).toFixed(3)),
+                  2.05,
+                  Number((effectPosition[2] - Math.sin(submitYaw) * 3.15).toFixed(3)),
+                ]
+            const browserYaw = isStampStyle ? -0.28 : submitYaw - 0.24
+            const sourceWorldId = currentLoadedWorldId()
+            const activeMeta = get().worldRegistry.find(w => w.id === sourceWorldId)
+            window.dispatchEvent(new CustomEvent('oasis:form-submitted-preview', {
+              detail: {
+                formId: object.formId || id,
+                submitId: id,
+                submittedAt: payload.submittedAt,
+                sourceWorldId,
+                title: activeMeta?.name || 'Google Form',
+                embedUrl: null,
+                isSample,
+                rows: receiptRows,
+                position: browserPos,
+                rotationY: browserYaw,
+                delayMs: isStampStyle ? 2000 : 1000,
+              },
+            }))
+          }
+          // Visa crossing places the portal straight down the road beyond the lifted boom barrier (after officer slam!).
+          const visaPortalPos: [number, number, number] | undefined = isStampStyle
+            ? [0.4, 0, effectPosition[2] - 6.0]
+            : undefined
+          openLocalPortalToOasis(isStampStyle ? 2200 : 1600, visaPortalPos)
         } else {
           openLocalPortalToPortalZero(5000)
         }
@@ -4180,7 +4440,10 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     set({ terrainHeights: createFlatTerrainHeights() })
   },
   setGroundPreset: (groundPresetId) => {
-    runLocalWorldCommand('ground.setPreset', { groundPresetId })
+    if (!canWriteCurrentWorld() || get().groundPresetId === groundPresetId) return
+    withUndo('Paint ground', 'ground', () => {
+      runLocalWorldCommand('ground.setPreset', { groundPresetId })
+    })
     scheduleSave()
   },
   applyRemoteGroundChange: (groundPresetId: string) => {
@@ -4419,6 +4682,99 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     runLocalWorldCommand('sky.set', { skyBackgroundId: id })
     scheduleSave()
   },
+  // The step between places. 0 is a cut. A deck with no places never writes it (slideDeckForSave).
+  setSlideTransitionSeconds: (seconds) => {
+    const next = readSlideTransitionSeconds(seconds)
+    if (get().slideTransitionSeconds === next) return
+    set({ slideTransitionSeconds: next })
+    scheduleSave()
+  },
+  setSlideStandScale: (scale) => {
+    const next = readStandScale(scale)
+    if (get().slideStandScale === next) return
+    set({ slideStandScale: next })
+    scheduleSave()
+  },
+  setSlideEffect: (effect) => {
+    const next = readSlideEffect(effect)
+    const transition = readDeckLook({ slideEffect: next }).transition
+    if (get().slideEffect === next && get().slideTransition === transition) return
+    set({ slideEffect: next, slideTransition: transition })
+    scheduleSave()
+  },
+  setSlidePreset: (preset) => {
+    const next = readDeckLook({ slidePreset: preset }).preset
+    if (!canWriteCurrentWorld() || get().slidePreset === next) return
+    set({ slidePreset: next })
+    scheduleSave()
+  },
+  setSlideAlignment: (alignment) => {
+    const next = readDeckLook({ slideAlignment: alignment }).alignment
+    if (!canWriteCurrentWorld()) return
+    const state = get()
+    if (next === state.slideAlignment) return
+    if (next === 'places') {
+      if (!state.slideAuthored) {
+        set({ slideAlignment: 'places' })
+        scheduleSave()
+        return
+      }
+      const restored = restoreAuthored(state.placedCatalogAssets, state.transforms, state.slideAuthored)
+      set({
+        slideAlignment: 'places',
+        placedCatalogAssets: restored.placements,
+        slidePlaces: restored.places,
+        transforms: restored.transforms,
+        slideAuthored: null,
+      })
+      scheduleSave()
+      return
+    }
+    // Leaving Places keeps the authored copy. A later line-up is laid out from that copy, not from the one on screen.
+    const authored = state.slideAlignment === 'places' || !state.slideAuthored
+      ? captureAuthored(state.slidePlaces, state.placedCatalogAssets, state.transforms)
+      : state.slideAuthored
+    const laid = applyAlignment(state.placedCatalogAssets, authored.places, next)
+    const transforms = { ...state.transforms }
+    for (const slide of slideDeckSlides(laid.placements)) {
+      const prior = transforms[slide.id]
+      transforms[slide.id] = { ...(prior && typeof prior === 'object' ? prior : {}), position: [slide.position[0], slide.position[1], slide.position[2]] }
+    }
+    set({
+      slideAlignment: next,
+      placedCatalogAssets: laid.placements,
+      slidePlaces: readSlidePlaces(laid.places),
+      transforms,
+      slideAuthored: authored,
+    })
+    scheduleSave()
+  },
+  setSlideTransition: (transition) => {
+    const next = readDeckLook({ slideTransition: transition }).transition
+    const effect = legacyEffect(next)
+    if (get().slideTransition === next && get().slideEffect === effect) return
+    set({ slideTransition: next, slideEffect: effect })
+    scheduleSave()
+  },
+  setSlideSky: (sky) => {
+    const next = readDeckLook({ slideSky: sky }).sky
+    if (!canWriteCurrentWorld() || get().slideSky === next) return
+    set({ slideSky: next })
+    scheduleSave()
+  },
+  replaceSlideDeck: (placements, places, ids) => {
+    if (!canWriteCurrentWorld()) return
+    const state = get()
+    // ids is the renumber map (old -> new). Two identical slides cannot be matched by their fields.
+    const map = ids ?? slideIdMapOf(placements)
+    const transforms = remapSlideTransforms(state.transforms, slideDeckSlides(state.placedCatalogAssets), slideDeckSlides(placements), map)
+    // A line-up keeps its authored copy. A slide added there gets a place in that copy, or choosing Places would drop the deck out of place mode.
+    const remapped = state.slideAuthored ? remapAuthored(state.slideAuthored, map) ?? { places: [], rows: {}, overrides: {} } : null
+    const adopted = remapped ? adoptAuthoredSlides(remapped, placements, places) : null
+    const slideAuthored = adopted && adopted.places.length > 0 ? adopted : null
+    set({ placedCatalogAssets: placements.slice(), slidePlaces: readSlidePlaces(places), transforms, slideAuthored })
+    scheduleSave()
+  },
   applyRemoteSkyChange: (skyBackgroundId: string) => {
     set({ worldSkyBackground: skyBackgroundId })
   },
@@ -4426,6 +4782,64 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   setWorldAmbience: (id) => {
     runLocalWorldCommand('ambience.set', { ambience: id })
     scheduleSave()
+  },
+  // Where visitors land in this world (owner's wish, 22 Dec: each world can set its own spawn position + facing).
+  // Travels as its own ordered `spawn.set` command in rooms (like `sky.set`), and via the normal save in local worlds.
+  // One request at a time: repeat taps while waiting do nothing; in rooms there is no legacy fallback and no full save.
+  setWorldSpawn: (spawn, options) => {
+    if (!canWriteCurrentWorld()) return false
+    const state = get()
+    if (state.isViewMode) return false
+    const meta = state.worldRegistry.find(world => world.id === state.activeWorldId)
+    if (meta && meta.canEditSettings === false) return false
+    const normalized = spawn === null ? null : readWorldSpawn(spawn)
+    if (spawn !== null && !normalized) return false
+    if (pendingSpawnCommand) return true
+    const notice = normalized ? 'Visitors now arrive where you stand.' : 'Arrival spot reset to default.'
+    const prevSpawn = state.worldSpawn
+    if (sameWorldSpawn(prevSpawn, normalized)) {
+      if (options?.notify) tellWorld(notice, 'info')
+      return true
+    }
+    const worldId = currentLoadedWorldId()
+    const inRoom = Boolean(state._worldCommandAuthority && state._worldCommandAuthority.worldId === worldId)
+    suppressSpawnTeleportForWorld(worldId)
+    capturingSpawnCommand = { worldId, commandId: null }
+    let capturedCommandId: string | null = null
+    try {
+      runLocalWorldCommand('spawn.set', { spawn: normalized })
+      capturedCommandId = capturingSpawnCommand.commandId
+    } finally {
+      capturingSpawnCommand = null
+    }
+    if (capturedCommandId) {
+      // In a room, confirm only after `command.accepted` for this exact command id; never fall back to full save.
+      pendingSpawnCommand = {
+        id: capturedCommandId,
+        worldId,
+        prevSpawn,
+        nextSpawn: normalized,
+        notice: options?.notify ? notice : null,
+      }
+      set({ worldSpawnPending: true })
+    } else if (inRoom) {
+      // Room authority is active for this world, but no room command went out (connection gone): keep old spot.
+      suppressSpawnTeleportForWorld(worldId)
+      set({ worldSpawn: prevSpawn, worldSpawnPending: false })
+      if (options?.notify) tellWorld('Could not set arrival spot here. Try again.', 'warn')
+      return false
+    } else {
+      scheduleSave()
+      if (normalized) get().spawnPlacementVfx(normalized.position)
+      if (options?.notify) tellWorld(notice, 'info')
+    }
+    return true
+  },
+  applyRemoteSpawnChange: (spawn) => {
+    const normalized = spawn === null ? null : readWorldSpawn(spawn)
+    if (spawn !== null && !normalized) return
+    suppressSpawnTeleportForWorld(currentLoadedWorldId())
+    set({ worldSpawn: normalized })
   },
   // ─═̷─═̷─💡 LIGHT CRUD — placeable light sources, per-world ─═̷─═̷─💡
   addWorldLight: (type) => {
@@ -4576,7 +4990,8 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           worldLights: seedDefaultLights(),
           worldSkyBackground: '',
           worldAmbience: '',
-          worldSpawn: null, worldZoneStarts: undefined,
+          worldSpawn: null, worldSpawnPending: false, worldZoneStarts: undefined,
+          ...slideDeckFields(null),
           placedAgentWindows: [],
           placedAgentAvatars: [],
           liveAgentAvatarAudio: {},
@@ -4634,6 +5049,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         worldAmbience: world.ambience || '',
         worldZoneStarts: readZoneStarts(world.zoneStarts),
         worldSpawn: readWorldSpawn(world.spawn),
+        ...slideDeckFields(world),
         customGroundPresets: mergedCustom,
         placedAgentWindows: normalizedAgentWorldState.windows,
         placedAgentAvatars: normalizedAgentWorldState.avatars,
@@ -4646,34 +5062,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         useCollabSession.getState().finishRestoreLocal()
         setActiveWorldId(loadingWorldId)
       }
-      if ((sanitizedAgentAvatars.changed || normalizedAgentWorldState.changed) && !get().isViewMode && canWriteCurrentWorld()) {
-        console.warn('[World] Repaired invalid agent avatar URLs while loading the active world.')
-        void saveWorld({
-          terrain: world.terrain || null,
-          terrainHeights: normalizeTerrainHeights(world.terrainHeights),
-          groundPresetId: world.groundPresetId || 'none',
-          groundTiles: world.groundTiles || {},
-          craftedScenes: world.craftedScenes || [],
-          conjuredAssetIds: world.conjuredAssetIds || [],
-          catalogPlacements: world.catalogPlacements || [],
-          portalGates,
-          spatialWebObjects,
-          paintStrokes: world.paintStrokes || [],
-          text3dObjects: world.text3dObjects || [],
-          transforms: normalizedAgentWorldState.transforms,
-          behaviors: world.behaviors || {},
-          lights,
-          skyBackgroundId: world.skyBackgroundId || 'night007',
-          // Every field a save sends, from the world's own data: a repair never drops its ambience or its spawn.
-          ambience: world.ambience || undefined,
-          zoneStarts: readZoneStarts(world.zoneStarts),
-          spawn: readWorldSpawn(world.spawn) ?? undefined,
-          ...(Array.isArray(world.customGroundPresets) && world.customGroundPresets.length > 0 ? { customGroundPresets: world.customGroundPresets } : {}),
-          agentWindows: normalizedAgentWorldState.windows,
-          agentAvatars: normalizedAgentWorldState.avatars,
-        }, loadingWorldId, world.savedAt ? { clientLoadedAt: world.savedAt } : {})
-          .then(resultOfLine(contentLine))
-      }
+      // Opening a world never writes to it: any avatar normalization already lives in store state and rides along on the next real save.
       console.log('[World] Loaded:', world.savedAt, '| objects:', loadedObjCount, '| preset:', world.groundPresetId || 'none', '| tiles:', Object.keys(world.groundTiles || {}).length, '| catalog:', world.catalogPlacements?.length || 0, '| lights:', lights.length, '| sky:', world.skyBackgroundId || 'night007', '| agents:', (world.agentWindows || []).length, '| avatars:', sanitizedAgentAvatars.entries.length)
     }).catch(error => {
       if (get().isViewMode || get().activeWorldId !== loadingWorldId) { releaseRestoreIfAborted(); return }
@@ -4794,6 +5183,10 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           _worldCommandAuthority: null,
           _lastRoomSnapshotRevision: 0,
           _roomCommandSaveGuards: clearUnreconciledRejectionInGuards(get()._roomCommandSaveGuards, meta.id),
+          isViewMode: false,
+          isViewModeEditable: false,
+          viewingWorldId: null,
+          viewingWorldMeta: null,
           activeWorldId: meta.id,
           worldRegistry: registry,
           terrainParams: null,
@@ -4817,7 +5210,8 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           worldLights: defaultLights,
           worldSkyBackground: meta.start?.skyBackgroundId || '',
           worldAmbience: '',
-          worldSpawn: null, worldZoneStarts: undefined,
+          worldSpawn: null, worldSpawnPending: false, worldZoneStarts: undefined,
+          ...slideDeckFields(null),
           selectedObjectId: null,
           paintMode: false,
           paintBrushPresetId: null,
@@ -5489,7 +5883,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
 
     // Set view mode flag IMMEDIATELY — prevents initWorlds/loadWorldState from overwriting,
     // and clears undo/redo/open batch in the same update so home (or previous visit) history cannot leak into the preview.
-    set({ _isReceivingRemoteUpdate: false, isViewMode: true, isViewModeEditable: false, viewingWorldId: worldId, viewingWorldMeta: { name: 'Loading...', icon: '⏳' }, worldSpawn: null, worldZoneStarts: undefined, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0, undoStack: [], redoStack: [], _undoBatch: null })
+    set({ _isReceivingRemoteUpdate: false, isViewMode: true, isViewModeEditable: false, viewingWorldId: worldId, viewingWorldMeta: { name: 'Loading...', icon: '⏳' }, worldSpawn: null, worldZoneStarts: undefined, ...slideDeckFields(null), _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0, undoStack: [], redoStack: [], _undoBatch: null })
 
     const requestId = ++viewModeRequestSeq
     loadPublicWorld(worldId).then(result => {
@@ -5501,7 +5895,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         // them into it); his own world is loaded instead, as switchWorld does when the world he clicked does not load.
         // From his own world too: entering cleared its loaded time and started a new load line, so what is on screen
         // has no time of its own to save with (a save would go without the version guard); loaded again, it has.
-        set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldReady: false, undoStack: [], redoStack: [], _undoBatch: null })
+        set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldReady: false, ...slideDeckFields(null), undoStack: [], redoStack: [], _undoBatch: null })
         get().loadWorldState()
         // The deep link failed and the visitor stays in the world initWorlds chose: the address bar (held while the preview
         // was pending, see keepDeepLink) settles on that world, so a refresh or a shared link never lands on the dead one.
@@ -5557,6 +5951,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         // A previewed world's own spawn (the Forms front door lands him facing its altar); applied by PlayerAvatar.
         worldZoneStarts: readZoneStarts(state.zoneStarts),
         worldSpawn: readWorldSpawn(state.spawn),
+        ...slideDeckFields(state),
         customGroundPresets: withGroundPresetsOf(state),
         placedAgentWindows: normalizedAgentWorldState.windows,
         placedAgentAvatars: normalizedAgentWorldState.avatars,
@@ -5603,13 +5998,29 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     const { undoStack } = get()
     if (undoStack.length === 0) return
     const command = undoStack[undoStack.length - 1]
-    byHand(() => set(state => ({
-      _isUndoRedoing: true,
-      undoStack: state.undoStack.slice(0, -1),
-      redoStack: [...state.redoStack, command].slice(-MAX_UNDO_STACK),
-      // ░▒▓ Restore world state from before snapshot ▓▒░
-      ...command.before,
-    })))
+    const groundPresetChanged = command.before.groundPresetId !== command.after.groundPresetId
+    const transformIds = new Set([...Object.keys(command.before.transforms), ...Object.keys(command.after.transforms)])
+    const changedTransformIds = [...transformIds].filter(
+      id => JSON.stringify(command.before.transforms[id] ?? null) !== JSON.stringify(command.after.transforms[id] ?? null),
+    )
+    byHand(() => set(state => {
+      const nextTransforms = changedTransformIds.length > 0 ? { ...state.transforms } : state.transforms
+      for (const id of changedTransformIds) {
+        if (command.before.transforms[id] === undefined) delete nextTransforms[id]
+        else nextTransforms[id] = command.before.transforms[id]
+      }
+      return {
+        _isUndoRedoing: true,
+        undoStack: state.undoStack.slice(0, -1),
+        redoStack: [...state.redoStack, command].slice(-MAX_UNDO_STACK),
+        // ░▒▓ Restore world state from before snapshot ▓▒░
+        ...command.before,
+        transforms: nextTransforms,
+        worldLights: mergeUndoWorldLights(state.worldLights, command.after.worldLights, command.before.worldLights),
+        // Keep any peer's remote ground change intact when undoing an unrelated action.
+        ...(groundPresetChanged ? {} : { groundPresetId: state.groundPresetId }),
+      }
+    }))
     set({ _isUndoRedoing: false })
     broadcastSnapshotMutationDelta(command.after, command.before)
     // Persist the restored state (cancelled if we switch worlds or enter/leave a preview before it fires)
@@ -5621,13 +6032,28 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     const { redoStack } = get()
     if (redoStack.length === 0) return
     const command = redoStack[redoStack.length - 1]
-    byHand(() => set(state => ({
-      _isUndoRedoing: true,
-      redoStack: state.redoStack.slice(0, -1),
-      undoStack: [...state.undoStack, command].slice(-MAX_UNDO_STACK),
-      // ░▒▓ Re-apply world state from after snapshot ▓▒░
-      ...command.after,
-    })))
+    const groundPresetChanged = command.before.groundPresetId !== command.after.groundPresetId
+    const transformIds = new Set([...Object.keys(command.before.transforms), ...Object.keys(command.after.transforms)])
+    const changedTransformIds = [...transformIds].filter(
+      id => JSON.stringify(command.before.transforms[id] ?? null) !== JSON.stringify(command.after.transforms[id] ?? null),
+    )
+    byHand(() => set(state => {
+      const nextTransforms = changedTransformIds.length > 0 ? { ...state.transforms } : state.transforms
+      for (const id of changedTransformIds) {
+        if (command.after.transforms[id] === undefined) delete nextTransforms[id]
+        else nextTransforms[id] = command.after.transforms[id]
+      }
+      return {
+        _isUndoRedoing: true,
+        redoStack: state.redoStack.slice(0, -1),
+        undoStack: [...state.undoStack, command].slice(-MAX_UNDO_STACK),
+        // ░▒▓ Re-apply world state from after snapshot ▓▒░
+        ...command.after,
+        transforms: nextTransforms,
+        worldLights: mergeUndoWorldLights(state.worldLights, command.before.worldLights, command.after.worldLights),
+        ...(groundPresetChanged ? {} : { groundPresetId: state.groundPresetId }),
+      }
+    }))
     set({ _isUndoRedoing: false })
     broadcastSnapshotMutationDelta(command.before, command.after)
     scheduleSave()
@@ -5697,7 +6123,7 @@ export const COLLAB_GUEST_BLOCKED_ACTIONS = [
   'removeLocalPortalGate', 'removePaintStroke', 'removePortalGate', 'removeSpatialWebObject', 'removeText3dObject',
   'removeWorldLight', 'resetTerrainHeights', 'sculptTerrainAt', 'setAgentAvatarTransform',
   'setGroundPreset', 'setObjectBehavior', 'setObjectTransform', 'setTerrainParams', 'setWorldAmbience',
-  'setWorldLightTransform', 'setWorldSkyBackground', 'updateAgentWindow', 'updateCatalogPlacement', 'updateCraftedScene',
+  'setWorldLightTransform', 'setWorldSkyBackground', 'setWorldSpawn', 'updateAgentWindow', 'updateCatalogPlacement', 'updateCraftedScene',
   'updatePaintStroke', 'updatePortalGate', 'updateSpatialWebObject', 'updateText3dObject', 'updateWorldLight',
   'setSpatialWebObjectValue', 'setAgentAvatarAudio', 'setAudioPlaybackBehavior', 'placeImageAt', 'placeVideoAt',
 ] as const satisfies ReadonlyArray<keyof OasisState>
@@ -5711,6 +6137,7 @@ if (isCollabGuest()) {
   blocked.placePortalGateAt = () => ''
   blocked.importWorldFromJson = () => Promise.resolve(null)
   blocked.interactSpatialWebObject = () => Promise.resolve()
+  blocked.setWorldSpawn = () => false
   useOasisStore.setState(blocked as Partial<OasisState>)
 }
 

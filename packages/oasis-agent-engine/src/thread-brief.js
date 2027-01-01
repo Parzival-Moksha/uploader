@@ -14,6 +14,13 @@ import { fromWords, readOriginLine } from './origin.js';
 export const BRIEF_TOKENS = 40_000;
 /** The part of a context known to be small that it may take (24 Dec 2026, 32k: 45.5 of 60 answers right with 0.3, 35.5 with 0.2). */
 const SHARE = 0.3;
+/**
+ * On top of it, for the owner's words of his last day only, where the context has room (the owner, 31 Dec: "basically the
+ * days worth of messages from me so you feel the day"; a move that evening broke his longest message in the middle and
+ * left his morning to the summary). His fullest day so far came to 19k. Only what he said is paid for.
+ */
+export const DAY_TOKENS = 24_000;
+const DAY_MS = 24 * 3600_000;
 /** Of a thread that does not fit, the newest rows that go whole. */
 const RECENT = 0.3;
 /** What is read beyond it at least, in characters, for the summary. */
@@ -56,6 +63,12 @@ export function contextWithNote(base, note, model = null) {
 export function briefTokens(contextTokens = null) {
   const n = Number(contextTokens);
   return n > 0 ? Math.min(BRIEF_TOKENS, Math.max(1000, Math.floor(n * SHARE))) : BRIEF_TOKENS;
+}
+
+/** What his last day may take on top of briefTokens: nothing where three tenths of the context are already spent. */
+export function dayTokens(contextTokens = null) {
+  const n = Number(contextTokens);
+  return n > 0 ? Math.max(0, Math.min(DAY_TOKENS, Math.floor(n * SHARE) - BRIEF_TOKENS)) : DAY_TOKENS;
 }
 
 const NOTE = /^\[(?:Oasis (?:eyes|voice|you|village|schedule|account|process|memory|move|restart|inbox)|Image: source):/;
@@ -139,6 +152,19 @@ export function withDroppedJobs(entries) {
   return hit.size ? list.map((e) => (hit.has(e) ? { ...e, text: `${DROPPED_FRONT}${e.text}` } : e)) : list;
 }
 
+/** A step of a shell command that only sets something up: a value, a folder, a remark. */
+const SETS_UP = /^(?:\$[\w:]+\s*=\s*(?:'[^']*'|"[^"]*"|\(script\)|[\w.$:\\/-]*)|(?:cd|set-location|push-location)\b.*|#.*|)$/i;
+/**
+ * The line of a shell call that is titled by its first step, where that one only sets a value ("Shell: $wd='C:/...'", 55
+ * times in one hand-over): the first step that does something. null: none does. The command comes cleaned of secrets.
+ */
+function shellLine(summary, command) {
+  if (!/^Shell: (?:\$[\w:]+\s*=|@['"]|cd\b|set-location\b|#)/i.test(summary) || typeof command !== 'string' || !command) return summary;
+  const steps = command.replace(/@(['"])[^\S\n]*\r?\n[\s\S]*?(?:\n\1@|$)/g, '(script)').split(/\r?\n|;|&&/).map((x) => x.trim());
+  const does = steps.find((x) => !SETS_UP.test(x));
+  return does ? `Shell: ${oneLine(does, 100)}` : null;
+}
+
 /** Events, oldest first -> [{ who, text, ts, id?, owner?, folded? }] for talk (folded: it came in during a turn; ended: a turn finished with this row), { dropped: [uuids] } with it where he dropped a job, and [{ tool, ts, wrote? }] for tool calls. failed and seen are shared between the pieces of one thread. clean takes secrets out, before anything is cut. */
 export function threadEntries(events, { failed = new Set(), seen = new Set(), dropped = new Set(), replays = false, clean = same } = {}) {
   for (const e of events || []) {
@@ -170,7 +196,9 @@ export function threadEntries(events, { failed = new Set(), seen = new Set(), dr
     } else if (e.kind === 'tool.start') {
       const written = WRITES.test(e.name || '') ? FILE_KEYS.map((k) => e.input?.[k]).find((v) => typeof v === 'string' && v) : null;
       const file = written ? clean(written) : null;
-      out.push({ tool: oneLine(file ? `${e.name} ${file}` : clean(e.summary || e.name || 'a tool'), 200) + (failed.has(e.toolUseId) ? ' (failed)' : ''), ts, ...(file ? { wrote: oneLine(file, 200) } : {}) });
+      const line = file ? `${e.name} ${file}` : shellLine(clean(e.summary || e.name || 'a tool'), typeof e.input?.command === 'string' ? clean(e.input.command.slice(0, 8192)).slice(0, 4096) : null);
+      if (line === null) continue;
+      out.push({ tool: oneLine(line, 200) + (failed.has(e.toolUseId) ? ' (failed)' : ''), ts, ...(file ? { wrote: oneLine(file, 200) } : {}) });
     }
   }
   return out;
@@ -403,9 +431,10 @@ function unspoken(e, clean) {
  * older: what is not in it whole, for the summary; whole: nothing is missing; recentFrom: kept from here on is the newest part.
  * A thread that fits goes whole. Else the newest rows go whole, and what is left of the budget goes, each from the newest
  * back, to its last summary of itself (a compaction), to what the owner said, to its answers to him, to messages that pass his words on, and to all others, cut to what
- * lets many of them in. clean takes secrets out of a text that was put together anew, before it is cut.
+ * lets many of them in. His last day (the 24 hours up to his newest message) comes first and whole; `day` tokens are for it
+ * alone, on top of the budget (dayTokens). A message of his that does not fit does not keep the older ones out. clean takes secrets out of a text that was put together anew, before it is cut.
  */
-export function chooseThread(entries, budget = BRIEF_TOKENS, clean = same) {
+export function chooseThread(entries, budget = BRIEF_TOKENS, clean = same, day = 0) {
   const list = entries || [];
   let total = 0;
   for (let i = list.length - 1; i >= 0 && total <= budget * 1.05; i--) total += sizeOf(list[i]);
@@ -416,48 +445,82 @@ export function chooseThread(entries, budget = BRIEF_TOKENS, clean = same) {
   let used = 0;
   while (at > 0 && used + sizeOf(list[at - 1]) <= recentMax) { at -= 1; used += sizeOf(list[at]); }
   const recent = list.slice(at);
-  // One long message is what does not fit there: both its ends stay.
+  // One long message is what does not fit there: both its ends stay. One of his has its own place below.
   const next = list[at - 1];
   const inPart = new Map();
-  if (next && !next.tool && recentMax - used >= recentMax / 4) { const e = bothEnds(next, recentMax - used); inPart.set(next, e); used += sizeOf(e); }
+  if (next && !next.tool && !next.owner && recentMax - used >= recentMax / 4) { const e = bothEnds(next, recentMax - used); inPart.set(next, e); used += sizeOf(e); }
 
   const old = list.slice(0, at).filter((e) => !e.tool);
   const answers = answersToOwner(list);
   const ends = turnEnds(list);
-  /** Newest first, each at most `cap` tokens, until `limit` of the whole budget is used. */
-  const take = (rows, cap, limit, front) => {
-    let n = 0;
+  /** Newest first, each at most `cap` tokens, until `limit` of the whole budget is used. over: one that does not fit goes in half that size, or is passed over. */
+  const alone = new Set(); // past one that did not fit: a "yes, two" may stand without its question, which the summary gets with it
+  const take = (rows, cap, limit, { front, over = false } = {}) => {
+    let passed = false;
     for (let i = rows.length - 1; i >= 0; i--) {
       if (inPart.has(rows[i])) continue;
       const plain = rows[i].who === 'you' ? unspoken(rows[i], clean) : rows[i];
-      const e = sizeOf(plain) > cap ? bothEnds(plain, cap, front) : plain;
+      let e = sizeOf(plain) > cap ? bothEnds(plain, cap, front) : plain;
+      if (over && used + sizeOf(e) > limit) e = bothEnds(plain, cap / 2, front);
       const size = sizeOf(e);
-      if (used + size > limit) break;
+      if (used + size > limit) { if (over) { passed = true; continue; } break; }
       inPart.set(rows[i], e);
+      if (passed) alone.add(rows[i]);
       used += size;
-      n += 1;
     }
-    return n;
   };
-  // Its newest compaction summary tells of everything before it; the ones before that are in it.
+  // Its newest compaction summary tells of everything before it; the ones before that are in it. The more was said after
+  // it, the less of it still holds: with a whole budget of talk behind it, it gets less than half the room.
   const sums = old.filter((e) => e.who === OWN_SUMMARY);
-  take(list.slice(at).some((e) => e.who === OWN_SUMMARY) ? [] : sums.slice(-1), budget * 0.15, budget);
+  const lastSum = list.slice(at).some((e) => e.who === OWN_SUMMARY) ? null : sums.at(-1);
+  if (lastSum) {
+    let since = 0;
+    for (let i = list.length - 1; list[i] !== lastSum && since < budget; i--) if (!list[i].tool) since += sizeOf(list[i]);
+    take([lastSum], budget * (since < budget ? 0.15 : 0.06), budget);
+  }
   const his = old.filter((e) => e.owner);
   const mine = old.filter((e) => answers.has(e));
   const rest = old.filter((e) => !e.owner && !answers.has(e) && e.who !== OWN_SUMMARY && (e.who !== 'you' || ends.has(e)));
   const left = budget - used;
   const start = used;
-  take(his, budget * 0.1, start + left * 0.5);
-  take(mine, budget * 0.0125, start + left * 0.65, 0.7);
-  take(old.filter(passesOn), budget * 0.01, start + left * 0.85, 0.7);
+  // His last day, from the newest back: out of its own room first, then up to seven tenths of what is left.
+  const lastWord = list.reduce((t, e) => (e.owner ? Math.max(t, e.ts || 0) : t), 0);
+  let own = day;
+  const room4day = () => own + Math.max(0, start + left * 0.7 - used);
+  const put = (row, e) => { const size = sizeOf(e); const o = Math.min(own, size); inPart.set(row, e); own -= o; used += size - o; };
+  const longest = budget * 0.1;
+  const lastDay = his.filter((r) => (r.ts || 0) > lastWord - DAY_MS).reverse();
+  for (let i = 0; i < lastDay.length; i++) {
+    const e = lastDay[i];
+    const spare = 150 * Math.min(10, lastDay.length - 1 - i); // one long message leaves a few lines for the ones before it
+    let fit = sizeOf(e) > budget * 0.4 ? bothEnds(e, budget * 0.4) : e; // only a really huge one: 16k tokens of 40k
+    // Only a long message is cut to leave room for the ones before it; a normal one stays whole here, or waits for the pass over the rest of the budget.
+    if (sizeOf(fit) > longest && sizeOf(fit) > Math.max(room4day() - spare, 150)) {
+      if (room4day() < 300) continue;
+      fit = bothEnds(e, room4day() / 2);
+    }
+    if (sizeOf(fit) <= room4day()) put(e, fit);
+    else if (sizeOf(fit) <= longest) break; // do not skip a normal message to pull a smaller older one past it
+  }
+  // The ones before it: a long one takes from the shared budget what it always did, and the rest of it from the room of his own.
+  for (const e of his.filter((r) => !inPart.has(r)).reverse()) {
+    const more = sizeOf(e) - longest;
+    if (more <= 0 || more > own || used + longest > start + left * 0.5) continue;
+    inPart.set(e, e);
+    own -= more;
+    used += longest;
+  }
+  take(his, longest, start + left * 0.5, { over: true });
+  take(mine, budget * 0.0125, Math.max(start + left * 0.65, used + left * 0.1), { front: 0.7 });
+  take(old.filter(passesOn), budget * 0.01, Math.max(start + left * 0.85, used + left * 0.1), { front: 0.7 });
   // The others: as long as lets the newest hundred of them in, never shorter than a line or two.
   const room = budget - used;
   const cap = Math.max(60, Math.min(600, Math.floor(room / Math.max(1, Math.min(rest.length, 100)))));
-  take(rest, cap, budget, 0.75);
-  take(his, budget * 0.1, budget);
-  take(mine, budget * 0.0125, budget, 0.7);
+  take(rest, cap, budget, { front: 0.75 });
+  take(his, longest, budget, { over: true });
+  take(mine, budget * 0.0125, budget, { front: 0.7 });
   const kept = [...old.filter((e) => inPart.has(e)).map((e) => inPart.get(e)), ...recent];
-  return { kept, older: list.slice(0, at).filter((e) => !inPart.has(e) || inPart.get(e).cut), whole: false, recentFrom: kept.length - recent.length };
+  return { kept, older: list.slice(0, at).filter((e) => !inPart.has(e) || inPart.get(e).cut || alone.has(e)), whole: false, recentFrom: kept.length - recent.length };
 }
 
 /** Brackets that would close the engine's note early, or open one of its stamps, become parentheses; every pair of the text itself stays. */
@@ -493,6 +556,18 @@ export function renderThread(entries) {
     out.push(e.tool ? `- ${safeBrackets(e.tool)}` : `${e.who}: ${safeBrackets(e.text).split(BREAK).join('\n ')}`);
   }
   return out.join('\n');
+}
+
+/** The time from which on every word of the owner's stands whole in what was kept (null: not even his newest). */
+export function hisWholeFrom(entries, kept) {
+  const whole = new Set(kept);
+  let from = null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (!entries[i].owner) continue;
+    if (!whole.has(entries[i])) break;
+    if (entries[i].ts) from = entries[i].ts;
+  }
+  return from;
 }
 
 export const talkOf = (entries) => (entries || []).filter((e) => !e.tool);

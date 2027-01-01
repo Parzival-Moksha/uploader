@@ -94,7 +94,7 @@ function SiliconToday({ snapshot }: { snapshot: WorkSnapshot }) {
   const now = useSecond()
   const shipped = useShippedToday()
   const agents = (snapshot.summary?.agentHours.agents || []).map(a => ({ key: a.key, name: a.name, seconds: a.totalSeconds, xp: a.xp, ...(a.mission ? { mission: a.mission } : {}) }))
-  return <WorkRowList rows={siliconRows(agents, live.working, now, shipped)} tone="silicon" empty="No agent has worked yet today." />
+  return <WorkRowList rows={siliconRows(agents, live.working, now, shipped, live.sleeps)} tone="silicon" empty="No agent has worked yet today." />
 }
 
 type MindcraftTarget = { carbonFile?: string | null; siliconFile?: string | null }

@@ -9,19 +9,23 @@
 // content, X-button + Escape to close. ─═̷─
 // ═══════════════════════════════════════════════════════════════════════════════
 
-import { useCallback, useContext, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 
+import { KitCloseButton, KitPickTile, useKitStyle } from '@/components/ui-kit'
 import { useSpellWindow } from './use-spell-window'
 import { useUILayer } from '@/lib/input-manager'
+import { SKY_PANEL, usePhoneFullPanel } from '@/lib/phone-panel-lock'
 import { useOasisStore } from '@/store/oasisStore'
 import { useAudioManager } from '@/lib/audio-manager'
 import { SKY_BACKGROUNDS } from '@/components/scene-lib/constants'
 import { SKY_GROUPS, skyThumbPath } from '@/lib/sky-backgrounds'
-import { SettingsContext } from '../scene-lib'
+import { PHONE_TOP_RIGHT_CLEAR_VAR } from '@/lib/map/phone-top-clear'
 
 const PANEL_MIN_WIDTH = 280
 const PANEL_MIN_HEIGHT = 320
+const UPRIGHT_PHONE_FALLBACK_TOP_CLEAR = 112
+const UPRIGHT_PHONE_BOTTOM_CLEAR = 148
 const DEFAULT_PANEL_WIDTH = 360
 const DEFAULT_PANEL_HEIGHT = 540
 const PANEL_MARGIN = 12
@@ -31,19 +35,74 @@ const PANEL_SIZE_KEY = 'oasis-sky-panel-size'
 interface PanelPosition { x: number; y: number }
 interface PanelSize { width: number; height: number }
 
+export interface SkyPanelBounds {
+  uprightPhone: boolean
+  topMin: number
+  bottomReserve: number
+  minHeight: number
+  maxHeight: number
+}
+
+/** Pure viewport bounds for SkyPanel: desktop/landscape unchanged; upright narrow phones stay between Map and stick/ESC/Dash. */
+export function computeSkyPanelBounds(
+  viewportW: number,
+  viewportH: number,
+  topClearPx = 0,
+  dockHeightPx = 0,
+): SkyPanelBounds {
+  const uprightPhone = viewportW <= 700 && viewportH > viewportW
+  if (!uprightPhone) {
+    return {
+      uprightPhone: false,
+      topMin: PANEL_MARGIN,
+      bottomReserve: PANEL_MARGIN,
+      minHeight: PANEL_MIN_HEIGHT,
+      maxHeight: Math.max(PANEL_MIN_HEIGHT, viewportH - 2 * PANEL_MARGIN),
+    }
+  }
+  const topMin = Math.max(PANEL_MARGIN, Math.ceil(topClearPx > 0 ? topClearPx : UPRIGHT_PHONE_FALLBACK_TOP_CLEAR))
+  const bottomReserve = UPRIGHT_PHONE_BOTTOM_CLEAR + Math.max(0, Math.ceil(dockHeightPx))
+  const availH = Math.max(0, viewportH - topMin - bottomReserve)
+  return {
+    uprightPhone: true,
+    topMin,
+    bottomReserve,
+    minHeight: Math.min(240, availH),
+    maxHeight: availH,
+  }
+}
+
+function readViewportSafeVars(): { topClearPx: number; dockHeightPx: number } {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return { topClearPx: 0, dockHeightPx: 0 }
+  const cs = getComputedStyle(document.documentElement)
+  const topClearPx = parseFloat(cs.getPropertyValue(PHONE_TOP_RIGHT_CLEAR_VAR)) || 0
+  const dockHeightPx = parseFloat(cs.getPropertyValue('--oasis-dock-h')) || 0
+  return { topClearPx, dockHeightPx }
+}
+
+function currentBounds(): SkyPanelBounds {
+  const { topClearPx, dockHeightPx } = readViewportSafeVars()
+  return computeSkyPanelBounds(window.innerWidth, window.innerHeight, topClearPx, dockHeightPx)
+}
+
 function clampPanelPosition(position: PanelPosition, size: PanelSize): PanelPosition {
   if (typeof window === 'undefined') return position
+  const bounds = currentBounds()
+  const maxY = bounds.uprightPhone
+    ? Math.max(bounds.topMin, window.innerHeight - bounds.bottomReserve - size.height)
+    : Math.max(bounds.topMin, window.innerHeight - 96)
   return {
     x: Math.max(PANEL_MARGIN, Math.min(window.innerWidth - size.width - PANEL_MARGIN, position.x)),
-    y: Math.max(PANEL_MARGIN, Math.min(window.innerHeight - 96, position.y)),
+    y: Math.max(bounds.topMin, Math.min(maxY, position.y)),
   }
 }
 
 function clampPanelSize(size: PanelSize): PanelSize {
   if (typeof window === 'undefined') return size
+  const bounds = currentBounds()
   return {
     width: Math.max(PANEL_MIN_WIDTH, Math.min(window.innerWidth - 2 * PANEL_MARGIN, size.width)),
-    height: Math.max(PANEL_MIN_HEIGHT, Math.min(window.innerHeight - 2 * PANEL_MARGIN, size.height)),
+    height: Math.max(bounds.minHeight, Math.min(bounds.maxHeight, size.height)),
   }
 }
 
@@ -55,10 +114,12 @@ function getInitialPanelPosition(size: PanelSize): PanelPosition {
       return clampPanelPosition(stored, size)
     }
   } catch {}
-  // Center on first open.
+  const bounds = currentBounds()
+  const safeTop = bounds.topMin
+  const safeHeight = Math.max(size.height, window.innerHeight - bounds.topMin - bounds.bottomReserve)
   return clampPanelPosition({
     x: Math.round((window.innerWidth - size.width) / 2),
-    y: Math.round((window.innerHeight - size.height) / 2),
+    y: Math.round(safeTop + (safeHeight - size.height) / 2),
   }, size)
 }
 
@@ -83,7 +144,7 @@ export function SkyPanel({ isOpen, onClose }: SkyPanelProps) {
   const setWorldSkyBackground = useOasisStore(s => s.setWorldSkyBackground)
   const bringPanelToFront = useOasisStore(s => s.bringPanelToFront)
   const panelZIndex = useSpellWindow('sky-panel', 'panel', isOpen, onClose)
-  const { settings } = useContext(SettingsContext)
+  const kit = useKitStyle()
 
   const [panelSize, setPanelSize] = useState<PanelSize>(getInitialPanelSize)
   const [panelPosition, setPanelPosition] = useState<PanelPosition>(() => getInitialPanelPosition(getInitialPanelSize()))
@@ -92,6 +153,7 @@ export function SkyPanel({ isOpen, onClose }: SkyPanelProps) {
   const resizeRef = useRef<{ pointerId: number; startX: number; startY: number; startWidth: number; startHeight: number } | null>(null)
 
   useUILayer('sky-panel', isOpen)
+  usePhoneFullPanel(isOpen, SKY_PANEL)
 
   const persistPanelPosition = useCallback((position: PanelPosition) => {
     try { localStorage.setItem(PANEL_POSITION_KEY, JSON.stringify(position)) } catch {}
@@ -194,9 +256,17 @@ export function SkyPanel({ isOpen, onClose }: SkyPanelProps) {
     event.stopPropagation()
   }, [panelSize, persistPanelSize])
 
-  // ── Window resize: keep panel on-screen
+  // ── Open & window resize: keep panel on-screen (and inside upright-phone safe band)
   useEffect(() => {
     if (!isOpen) return
+    const clampNow = () => {
+      setPanelSize(current => {
+        const clampedSize = clampPanelSize(current)
+        setPanelPosition(currentPos => clampPanelPosition(currentPos, clampedSize))
+        return clampedSize
+      })
+    }
+    clampNow()
     const onResize = () => {
       setPanelSize(current => {
         const clampedSize = clampPanelSize(current)
@@ -215,21 +285,21 @@ export function SkyPanel({ isOpen, onClose }: SkyPanelProps) {
 
   if (!isOpen || typeof document === 'undefined') return null
 
+  const activeSkyName = SKY_BACKGROUNDS.find(s => s.id === worldSkyBackground)?.name || 'Procedural Stars'
+
   return createPortal(
     <div
       data-ui-panel
       data-menu-portal="sky-panel"
-      className="fixed overflow-hidden rounded-lg border border-indigo-400/30 shadow-2xl"
+      data-kit-style={kit}
+      className="kit-panel flex flex-col overflow-hidden"
       style={{
+        position: 'fixed',
         left: panelPosition.x,
         top: panelPosition.y,
         width: panelSize.width,
         height: panelSize.height,
         zIndex: panelZIndex,
-        background: `rgba(8, 8, 18, ${Math.max(0.72, settings.uiOpacity ?? 0.85)})`,
-        color: '#dde4ff',
-        backdropFilter: 'blur(16px)',
-        boxShadow: '0 18px 60px rgba(0,0,0,0.45), 0 0 28px rgba(99,102,241,0.16)',
       }}
       onMouseDown={() => bringPanelToFront('sky-panel')}
       onPointerDown={event => event.stopPropagation()}
@@ -237,76 +307,45 @@ export function SkyPanel({ isOpen, onClose }: SkyPanelProps) {
     >
       {/* ─═̷─ Title bar / drag handle ─═̷─ */}
       <div
-        className="flex cursor-move select-none items-center justify-between border-b border-indigo-400/20 px-3 py-2"
+        className="kit-panel-head cursor-move select-none"
         onPointerDown={beginPanelDrag}
         onPointerMove={dragPanel}
         onPointerUp={endPanelDrag}
         onPointerCancel={endPanelDrag}
       >
-        <div className="min-w-0">
-          <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-indigo-200">
-            Sky Background
-          </div>
-          <div className="text-[9px] font-mono text-indigo-300/55">
-            {SKY_BACKGROUNDS.find(s => s.id === worldSkyBackground)?.name || 'Procedural Stars'}
-          </div>
-        </div>
-        <button
-          onClick={close}
-          onPointerDown={event => event.stopPropagation()}
-          className="flex h-7 w-7 items-center justify-center rounded-md border border-white/10 text-lg leading-none text-indigo-100/70 hover:border-red-400/40 hover:text-red-200"
-          aria-label="Close sky panel"
+        <div className="kit-panel-title">Sky</div>
+        <span
+          data-sky-current=""
+          className="mr-2 max-w-[160px] truncate text-[12.5px] font-semibold leading-tight max-[700px]:order-3 max-[700px]:-mt-1 max-[700px]:max-w-full max-[700px]:basis-full"
+          style={{ color: 'var(--kit-fg)' }}
+          title={activeSkyName}
         >
-          &times;
-        </button>
+          {activeSkyName}
+        </span>
+        <KitCloseButton onClick={close} title="Close sky panel" />
       </div>
 
       {/* ─═̷─ Scrollable content ─═̷─ */}
-      <div
-        className="overflow-y-auto p-3"
-        style={{ height: `calc(100% - 40px - 16px)` }}
-      >
+      <div className="kit-panel-body min-h-0 flex-1 overflow-y-auto space-y-3 p-3 max-[700px]:p-2">
         {SKY_GROUPS.map(group => (
-          <section key={group.title} className="mb-3 last:mb-0" data-sky-group={group.title}>
-            <div className="mb-1.5 text-[9px] font-bold uppercase tracking-[0.16em] text-indigo-300/60">{group.title}</div>
+          <section key={group.title} data-sky-group={group.title}>
+            <div className="kit-label mb-1.5">{group.title}</div>
             <div className="grid grid-cols-2 gap-2">
               {group.ids.map(id => {
                 const sky = SKY_BACKGROUNDS.find(entry => entry.id === id)
                 if (!sky) return null
                 const isActive = worldSkyBackground === sky.id
                 return (
-                  <button
+                  <KitPickTile
                     key={sky.id}
-                    type="button"
                     data-sky-id={sky.id}
-                    aria-pressed={isActive}
+                    picture={skyThumbPath(sky.id)}
+                    label={sky.name}
+                    selected={isActive}
+                    accent="#818cf8"
                     onClick={() => setWorldSkyBackground(sky.id)}
-                    className={`group overflow-hidden rounded-lg border text-left transition-all duration-200 ${
-                      isActive
-                        ? 'border-indigo-400/80 bg-indigo-500/15 ring-1 ring-indigo-400/60'
-                        : 'border-gray-700/40 bg-black/40 hover:border-indigo-400/50'
-                    }`}
-                  >
-                    <div className="relative w-full bg-black/60" style={{ aspectRatio: '2 / 1' }}>
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={skyThumbPath(sky.id)}
-                        alt=""
-                        width={400}
-                        height={200}
-                        loading="lazy"
-                        decoding="async"
-                        draggable={false}
-                        className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                      />
-                      {isActive && (
-                        <span className="absolute right-1 top-1 rounded bg-indigo-500/90 px-1 text-[8px] font-bold uppercase tracking-wider text-white">On</span>
-                      )}
-                    </div>
-                    <div className={`px-1.5 py-1 text-[10px] font-medium leading-tight ${isActive ? 'text-indigo-200' : 'text-gray-300'}`} style={{ minHeight: 26 }}>
-                      {sky.name}
-                    </div>
-                  </button>
+                    className="w-full"
+                  />
                 )
               })}
             </div>
@@ -316,7 +355,7 @@ export function SkyPanel({ isOpen, onClose }: SkyPanelProps) {
 
       {/* ─═̷─ Resize handle (bottom-right) ─═̷─ */}
       <div
-        className="absolute bottom-0 right-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end text-indigo-300/40 hover:text-indigo-200"
+        className="absolute bottom-0 right-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end opacity-50 hover:opacity-90"
         onPointerDown={beginPanelResize}
         onPointerMove={resizePanel}
         onPointerUp={endPanelResize}

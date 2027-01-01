@@ -20,7 +20,7 @@ type AnyRecord = Record<string, any>
 export type ApplyResult = 'changed' | 'relay' | 'too big' | 'bad'
 
 /** Kinds the pages show as they happen but that leave nothing in the world. */
-const RELAY_ONLY: ReadonlySet<string> = new Set(['placement_vfx', 'march_order_vfx', 'stroke_started', 'stroke_pointed'])
+const RELAY_ONLY: ReadonlySet<string> = new Set(['placement_vfx', 'march_order_vfx', 'stroke_started', 'stroke_pointed', 'object_grab'])
 const LISTS = ['catalogPlacements', 'craftedScenes', 'lights', 'paintStrokes', 'text3dObjects'] as const
 const BAD_IDS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
 /** A little room for the commas and keys a running figure does not count. */

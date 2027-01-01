@@ -2,12 +2,25 @@
 // innermost/drop/<date>.json (the issue), innermost/episodes/dose_<date>/ (sources.json, pages/, avatars/, media/),
 // innermost/drop/media/<date>/ (the leads' pictures). OASIS_PILL_ROOT moves the innermost folder. Server only.
 
+import { existsSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { oasisSetting } from '../oasis-settings'
 import { buildPillDeck, cleanAssetPath, isPillDate, type PillDeck } from './deck'
 
 export function pillRoot(env: { [key: string]: string | undefined } = process.env): string {
-  return path.resolve(env.OASIS_PILL_ROOT || 'C:/cb_video/claude/innermost')
+  const fromEnv = env.OASIS_PILL_ROOT?.trim()
+  if (fromEnv) return path.resolve(fromEnv)
+  if (env === process.env) {
+    const fromSetting = oasisSetting('pillRoot')
+    if (fromSetting) return path.resolve(fromSetting)
+    const shows = oasisSetting('showsDir')
+    if (shows) {
+      const sibling = path.resolve(shows, '..', 'innermost')
+      if (existsSync(sibling)) return sibling
+    }
+  }
+  return path.resolve(process.cwd(), 'data', 'pill-deck')
 }
 
 async function readJson(file: string): Promise<unknown | null> {

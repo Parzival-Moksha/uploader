@@ -7,6 +7,7 @@ import { CameraPlacements, cameraWrapperRevision, RoomWalls } from './room-camer
 import { WalkSurfaces } from './model-surfaces'
 import { walkModel, walkRevision } from './walk-model'
 import { SolidIndex, craftedSolids, type Solid } from './solids'
+import { hasPaintedGroundTiles } from './terrain-brush'
 
 /** How far up from a model's base its footprint reaches, metres. */
 export const LOWER_PART = 1.8
@@ -95,6 +96,9 @@ interface PlacementLike { id: string; solid?: boolean; catalogId?: string; image
 type TransformLike = { position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number }
 export interface WorldSolidsInput {
   groundPresetId?: string | null
+  groundTiles?: Readonly<Record<string, string>>
+  terrainRelief?: boolean
+  renderedGroundPresets?: ReadonlySet<string>
   world: string
   scene: THREE.Object3D
   craftedScenes: readonly Parameters<typeof craftedSolids>[0][number][]
@@ -137,6 +141,7 @@ interface WorldIndex extends RebuildState {
   walls: RoomWalls
   viewTransforms: WorldSolidsInput['transforms']
   viewKey: string
+  terrainKey: string
   placements: CameraPlacements
   index: SolidIndex
 }
@@ -167,6 +172,10 @@ export function worldSolidIndex(input: WorldSolidsInput, now = Date.now(), cache
   const own = [...craftedScenes.map(s => transforms[s.id]), ...[...models].map(id => transforms[id])].filter((t): t is TransformLike => !!t)
   const exact = walkModelsOn()
   const groundless = input.groundPresetId === 'none'
+  const renderedGroundPresets = groundless ? input.renderedGroundPresets : undefined
+  const groundTiles = groundless && hasPaintedGroundTiles(input.groundTiles, renderedGroundPresets) ? input.groundTiles : undefined
+  const terrainRelief = groundless && Boolean(input.terrainRelief)
+  const terrainKey = `${groundTiles ? version(groundTiles as object) : ''}|${renderedGroundPresets ? version(renderedGroundPresets) : ''}|${terrainRelief}`
   const structure = `${world}|${input.scene.uuid}|${cameraWrapperRevision(input.scene)}|${groundless}|${exact ? walkRevision() : 'box'}|${version(craftedScenes as object, placedCatalogAssets as object, worldConjuredAssetIds as object)}`
   const transformKey = own.length ? version(...own) : ''
   const expired = state?.index.loading && now - state.since >= PENDING_GIVE_UP_MS
@@ -182,7 +191,13 @@ export function worldSolidIndex(input: WorldSolidsInput, now = Date.now(), cache
       state.viewKey = transformKey
       state.viewTransforms = transforms
     }
-    if (state.placements.refresh(now)) return state.index
+    if (state.placements.refresh(now)) {
+      if (state.terrainKey !== terrainKey) {
+        state.terrainKey = terrainKey
+        state.index = state.index.withTerrain(groundTiles, terrainRelief, renderedGroundPresets)
+      }
+      return state.index
+    }
   }
   const craftedOwn = craftedScenes.map(s => transforms[s.id]).filter((t): t is TransformLike => !!t)
   const craftedKey = `${world}|${version(craftedScenes as object, ...craftedOwn)}`
@@ -273,8 +288,8 @@ export function worldSolidIndex(input: WorldSolidsInput, now = Date.now(), cache
   // Hiding the last authored pad does not turn a void into the starter grid.
   const hasAuthoredFloors = pending || Boolean(surfaces) || modelBoxes.some(s => !s.blockingOnly)
     || crafted.some(room => room.solids.some(s => !s.blockingOnly))
-  const index = new SolidIndex(solids, surfaces, groundless, pending && now - since < PENDING_GIVE_UP_MS, hasAuthoredFloors, walls)
+  const index = new SolidIndex(solids, surfaces, groundless, pending && now - since < PENDING_GIVE_UP_MS, hasAuthoredFloors, walls, groundTiles, terrainRelief, renderedGroundPresets)
   cache.current = { structure, transforms: transformKey, at: now, pending, tries, since, craftedKey, crafted, walls, index,
-    authoredWalls, rendered, hidden, placements, viewTransforms: transforms, viewKey: transformKey }
+    authoredWalls, rendered, hidden, placements, viewTransforms: transforms, viewKey: transformKey, terrainKey }
   return index
 }

@@ -109,5 +109,19 @@ export function putNewerOnTop(stored: Content, screen: Content, sent: Content): 
     skyBackgroundId: setting('skyBackgroundId'),
     ambience: setting('ambience'),
     spawn: setting('spawn'),
+    // Only when a deck actually has them. A gallery save keeps the keys it has today.
+    ...(stored.slidePlaces || screen.slidePlaces || sent.slidePlaces ? { slidePlaces: setting('slidePlaces') } : {}),
+    ...(stored.slideTransitionSeconds != null || screen.slideTransitionSeconds != null || sent.slideTransitionSeconds != null
+      ? { slideTransitionSeconds: setting('slideTransitionSeconds') }
+      : {}),
+    ...(stored.slideEffect || screen.slideEffect || sent.slideEffect ? { slideEffect: setting('slideEffect') } : {}),
+    ...(stored.slidePreset || screen.slidePreset || sent.slidePreset ? { slidePreset: setting('slidePreset') } : {}),
+    ...(stored.slideAlignment || screen.slideAlignment || sent.slideAlignment ? { slideAlignment: setting('slideAlignment') } : {}),
+    ...(stored.slideStandScale != null || screen.slideStandScale != null || sent.slideStandScale != null
+      ? { slideStandScale: setting('slideStandScale') }
+      : {}),
+    ...(stored.slideTransition || screen.slideTransition || sent.slideTransition ? { slideTransition: setting('slideTransition') } : {}),
+    ...(stored.slideSky || screen.slideSky || sent.slideSky ? { slideSky: setting('slideSky') } : {}),
+    ...(stored.slideAuthored || screen.slideAuthored || sent.slideAuthored ? { slideAuthored: setting('slideAuthored') } : {}),
   }
 }

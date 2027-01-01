@@ -12,6 +12,7 @@ import * as THREE from 'three'
 import { FLOP_PARTICLE_SHARE } from '@/lib/flop-saver'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { useFlopCaps } from '@/lib/use-flop-caps'
+import { VR_BOLT_SMOKE } from './vr-firebolt-look'
 
 type Vec3 = [number, number, number]
 
@@ -23,7 +24,15 @@ const END_SIZE_M = 1.05
 const PEAK_ALPHA = 0.5
 
 /** What the layer allows right now (set by <BoltSmoke>; off until it mounts). */
-const config = { on: false, spacing: SPACING_M, life: LIFE_S }
+const config = {
+  on: false,
+  spacing: SPACING_M,
+  life: LIFE_S,
+  startSize: START_SIZE_M,
+  endSize: END_SIZE_M,
+  peakAlpha: PEAK_ALPHA,
+  fadeInRate: 8,
+}
 /** How far each bolt has gone since its last puff. */
 const carry = new Map<string, number>()
 
@@ -33,6 +42,7 @@ interface Pool {
   vel: Float32Array
   age: Float32Array
   life: Float32Array
+  opacity: Float32Array
   seed: Float32Array
 }
 const pool: Pool = {
@@ -41,10 +51,11 @@ const pool: Pool = {
   vel: new Float32Array(MAX_PUFFS * 3),
   age: new Float32Array(MAX_PUFFS),
   life: new Float32Array(MAX_PUFFS),
+  opacity: new Float32Array(MAX_PUFFS),
   seed: new Float32Array(MAX_PUFFS),
 }
 
-function addPuff(x: number, y: number, z: number): void {
+function addPuff(x: number, y: number, z: number, opacity: number): void {
   // Full: the oldest goes (slot 0 is not always the oldest after swaps, but close enough for smoke).
   const i = pool.count < MAX_PUFFS ? pool.count++ : Math.floor(Math.random() * MAX_PUFFS)
   pool.pos[i * 3] = x + (Math.random() - 0.5) * 0.08
@@ -55,12 +66,13 @@ function addPuff(x: number, y: number, z: number): void {
   pool.vel[i * 3 + 1] = 0.35 + Math.random() * 0.3
   pool.vel[i * 3 + 2] = (Math.random() - 0.5) * 0.25
   pool.age[i] = 0
+  pool.opacity[i] = opacity
   pool.life[i] = config.life * (0.8 + Math.random() * 0.4)
   pool.seed[i] = Math.random() * 100
 }
 
 /** A firebolt moved from `from` to `to` this frame: puffs along the way, one every `spacing` metres. */
-export function emitBoltSmoke(boltId: string, from: Vec3, to: Vec3): void {
+export function emitBoltSmoke(boltId: string, from: Vec3, to: Vec3, opacity = 1): void {
   if (!config.on) return
   const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2]
   const length = Math.hypot(dx, dy, dz)
@@ -68,7 +80,7 @@ export function emitBoltSmoke(boltId: string, from: Vec3, to: Vec3): void {
   let along = config.spacing - (carry.get(boltId) ?? config.spacing)
   for (; along <= length; along += config.spacing) {
     const t = along / length
-    addPuff(from[0] + dx * t, from[1] + dy * t, from[2] + dz * t)
+    addPuff(from[0] + dx * t, from[1] + dy * t, from[2] + dz * t, opacity)
   }
   carry.set(boltId, length - (along - config.spacing))
   if (carry.size > 64) carry.delete(carry.keys().next().value as string)
@@ -111,7 +123,7 @@ void main() {
 }`
 
 /** Mounted once in the bolt layer. */
-export function BoltSmoke({ enabled }: { enabled: boolean }) {
+export function BoltSmoke({ enabled, vr = false }: { enabled: boolean; vr?: boolean }) {
   const { particles } = useFlopCaps()
   const size = useThree(state => state.size)
   const dpr = useThree(state => state.viewport.dpr)
@@ -140,13 +152,18 @@ export function BoltSmoke({ enabled }: { enabled: boolean }) {
 
   useEffect(() => {
     const phone = isProbablyMobileDevice()
-    const thin = (phone ? 1.6 : 1) * (particles ? 1 : 1 / FLOP_PARTICLE_SHARE)
+    const thin = (phone ? 1.6 : 1) * (particles ? 1 : 1 / FLOP_PARTICLE_SHARE) * (vr ? VR_BOLT_SMOKE.spacingMul : 1)
     config.on = enabled
     config.spacing = SPACING_M * thin
-    config.life = LIFE_S * (phone || !particles ? 0.7 : 1)
+    config.life = LIFE_S * (vr ? VR_BOLT_SMOKE.lifeMul : (phone || !particles ? 0.7 : 1))
+    config.startSize = vr ? VR_BOLT_SMOKE.startSize : START_SIZE_M
+    config.endSize = vr ? VR_BOLT_SMOKE.endSize : END_SIZE_M
+    config.peakAlpha = vr ? VR_BOLT_SMOKE.peakAlpha : PEAK_ALPHA
+    config.fadeInRate = vr ? VR_BOLT_SMOKE.fadeInRate : 8
+    ;(points.material as THREE.ShaderMaterial).uniforms.uColor.value.set(vr ? VR_BOLT_SMOKE.color : '#3a3633')
     if (!enabled) { pool.count = 0; carry.clear() }
     return () => { config.on = false }
-  }, [enabled, particles])
+  }, [enabled, particles, vr, points])
 
   useEffect(() => {
     ;(points.material as THREE.ShaderMaterial).uniforms.uHalfHeight.value = (size.height * dpr) / 2
@@ -170,6 +187,7 @@ export function BoltSmoke({ enabled }: { enabled: boolean }) {
         if (i !== last) {
           for (let k = 0; k < 3; k++) { pool.pos[i * 3 + k] = pool.pos[last * 3 + k]; pool.vel[i * 3 + k] = pool.vel[last * 3 + k] }
           pool.age[i] = pool.age[last]; pool.life[i] = pool.life[last]; pool.seed[i] = pool.seed[last]
+          pool.opacity[i] = pool.opacity[last]
         }
         continue
       }
@@ -180,9 +198,9 @@ export function BoltSmoke({ enabled }: { enabled: boolean }) {
       pool.pos[i * 3 + 2] += pool.vel[i * 3 + 2] * delta
       const t = pool.age[i] / pool.life[i]
       p[i * 3] = pool.pos[i * 3]; p[i * 3 + 1] = pool.pos[i * 3 + 1]; p[i * 3 + 2] = pool.pos[i * 3 + 2]
-      s[i] = START_SIZE_M + (END_SIZE_M - START_SIZE_M) * Math.sqrt(t)
-      // In quickly (it starts inside the flame), then thins away.
-      a[i] = PEAK_ALPHA * Math.min(1, t * 8) * Math.pow(1 - t, 1.6)
+      s[i] = config.startSize + (config.endSize - config.startSize) * Math.sqrt(t)
+      // In quickly (it starts inside the flame on desktop, gentler behind the flame in VR), then thins away.
+      a[i] = config.peakAlpha * pool.opacity[i] * Math.min(1, t * config.fadeInRate) * Math.pow(1 - t, 1.6)
       sd[i] = pool.seed[i]
       i++
     }

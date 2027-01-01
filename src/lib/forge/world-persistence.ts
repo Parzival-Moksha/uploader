@@ -21,6 +21,7 @@ import type { SpatialWebObject } from '../spatial-web'
 import type { PaintStroke } from './paint-stroke'
 import type { Text3DObject } from './text-3d-object'
 import type { WorldSpawn, ZoneStart } from '../world-spawn'
+import type { SlidePlace } from '../slide-place'
 import { isCollabWorldFenced } from '../collab/collab-session'
 import { cancelDelayedWorldSave, consumeDelayedWorldSave, hasDelayedWorldSave } from './delayed-world-save'
 import { holdsDeepLinkUrl } from '../deep-link-url'
@@ -75,6 +76,27 @@ export interface WorldState {
   paintStrokes?: PaintStroke[]
   /** 3D text objects — extruded shiny words placed in 3-space */
   text3dObjects?: Text3DObject[]
+  /**
+   * One place per slide (Architect, 30 Dec). Absent, empty, or short of the deck: the world stays the gallery.
+   * Written only when every slide has a place (slideDeckForSave). Not sent through a collab snapshot.
+   */
+  slidePlaces?: SlidePlace[]
+  /** How long the step between places takes, 0 (a cut) to 4. Absent with places: about 1.2 s. */
+  slideTransitionSeconds?: number
+  /** Fly through, crossfade, or cut. Absent with places: fly. Swoop and rise are stored on slideTransition. */
+  slideEffect?: 'fly' | 'fade' | 'cut'
+  /** One of the five live worlds. Written only with places. */
+  slidePreset?: 'halliday-vault' | 'oasis-courtyard' | 'gallery-hall' | 'cyber-stage' | 'vanilla-procedural'
+  /** places keeps each slide's own place. The other line-ups recompute it. */
+  slideAlignment?: 'places' | 'alley-45' | 'straight-gallery' | 'amphitheater-arc' | 'orbital-ring' | 'carousel'
+  /** How far every stand sits from its board. 1 is today's distance. About 0.7 to 2. Absent: 1. */
+  slideStandScale?: number
+  /** fly-through, crossfade, cut, orbit-swoop, or rise-reveal. */
+  slideTransition?: 'fly-through' | 'crossfade' | 'cut' | 'orbit-swoop' | 'rise-reveal'
+  /** auto uses the preset sky. A mood covers the whole deck. */
+  slideSky?: 'auto' | 'starlight' | 'dawn' | 'oasis-day' | 'twilight' | 'obsidian'
+  /** The places and board edits from before a line-up. Absent while the deck is on Places, and on a gallery save. */
+  slideAuthored?: { places: SlidePlace[]; rows: Record<string, { position: [number, number, number]; rotation?: [number, number, number] }>; overrides: Record<string, { position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number }> }
   savedAt: string
 }
 

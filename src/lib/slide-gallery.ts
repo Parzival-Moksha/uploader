@@ -262,6 +262,7 @@ export function slidesToGalleryWorld(slides: SlideImage[], style: SlideStyle, de
 
     catalogPlacements.push({
       id: `${deckId}-slide-${n}`,
+      slideKey: `${deckId}-slide-${n}`,
       catalogId: 'generated-image',
       name: slide.title || `Slide ${index + 1}`,
       glbPath: '',

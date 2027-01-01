@@ -5,7 +5,16 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+const requireHere = createRequire(import.meta.url)
+// Resolve the exact troika-three-text package directory used by @react-three/drei so our central
+// configureTextBuilder() call shares the single ESM CONFIG instance under pnpm strict node_modules.
+const troikaThreeTextDir = path.dirname(
+  createRequire(requireHere.resolve('@react-three/drei/package.json')).resolve('troika-three-text/package.json'),
+)
 
 const villageWebpackCache = process.env.OASIS_VILLAGE_WEBPACK_CACHE
 const disableHmr = process.env.DISABLE_HMR === '1'
@@ -49,6 +58,11 @@ const nextConfig = {
   },
 
   webpack: (config, { dev }) => {
+    config.resolve = config.resolve || {}
+    config.resolve.alias = {
+      ...(config.resolve.alias || {}),
+      'troika-three-text': troikaThreeTextDir,
+    }
     config.module.rules.push({ test: /\.ts$/, include: roomServerSrc, resolve: { extensionAlias: { '.js': ['.ts', '.js'] } } })
     if (dev && disableHmr) {
       config.watchOptions = { ignored: /.*/ }

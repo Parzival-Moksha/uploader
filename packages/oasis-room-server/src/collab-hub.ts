@@ -110,6 +110,7 @@ import { OnlineWorldCopy } from './collab-world-apply.js'
 import { ONLINE_LIMITS } from './collab-online-types.js'
 import { StoreError, worldMeta, type WorldRow } from './collab-worlds-db.js'
 import { COLLAB_SWITCHES_DEFAULT, sanitizeCollabAgents, sanitizeCollabMutation, sanitizeCollabStats, sanitizeCollabSwitches, sanitizeCollabVoiceRequest, sanitizeCollabWorld, sanitizePersona, type CollabAgent, type CollabPersona, type CollabSwitches, type CollabVoiceOffWhy, type CollabVoiceRefusedWhy } from './collab-sanitize.js'
+import { GrabLeaseTable, lightUpdateTouchesPosition, sanitizeGrabPayload, type ReleasedGrab } from './grab-leases.js'
 
 /** A guest with more than this still unsent gets the next world later (see sendSnapshot). */
 const SNAPSHOT_BACKLOG_BYTES = 256 * 1024
@@ -297,6 +298,8 @@ interface Room {
   voiceAwakeUntil: number
   /** An Online World's room; null for a shared local world. */
   online: OnlineRoom | null
+  /** Server-authoritative object grab leases keyed by member.sid. */
+  grabLeases: GrabLeaseTable
 }
 
 interface OnlineRoom {
@@ -804,6 +807,7 @@ export class CollabHub {
       rotatedAt: 0,
       voiceRoom: `collab-${token16()}`,
       voiceAwakeUntil: 0,
+      grabLeases: new GrabLeaseTable(),
       online: {
         worldId,
         voiceSpeak: world?.speak,
@@ -983,6 +987,52 @@ export class CollabHub {
     member.socket.send(JSON.stringify({ t: 'world', world: this.metaFor(room, member, world), canEdit: this.mayEdit(member, world), canSpeak: this.maySpeak(room, member, world), canTalk: this.mayTalk(room, member, world), dm: this.dmFor(member, world) }))
   }
 
+  private broadcastGrabReleases(room: Room, released: readonly ReleasedGrab[]): void {
+    for (const rel of released) {
+      this.broadcastInRoom(room, {
+        t: 'mut',
+        from: 'server',
+        m: { kind: 'object_grab', payload: { id: rel.id, holder: rel.holder, active: false } },
+      })
+    }
+  }
+
+  /** Applies server-authoritative grab/transform/remove lease rules. Returns the canonical mutation to relay, or null if refused. */
+  private applyGrabLeaseRule(
+    room: Room,
+    member: Member,
+    m: NonNullable<ReturnType<typeof sanitizeCollabMutation>>,
+  ): NonNullable<ReturnType<typeof sanitizeCollabMutation>> | null {
+    const now = this.now()
+    if (m.kind === 'object_grab') {
+      const grab = sanitizeGrabPayload(m.payload)
+      if (!grab) return null
+      const res = grab.active
+        ? room.grabLeases.claimOrMove(grab.id, member.sid, now)
+        : room.grabLeases.release(grab.id, member.sid, now)
+      if (res.released.length) this.broadcastGrabReleases(room, res.released)
+      if (!res.ok) return null
+      return { kind: 'object_grab', payload: { ...grab, holder: member.sid } }
+    }
+    if (m.kind === 'object_transformed') {
+      const targetId = typeof m.payload.id === 'string' ? m.payload.id : ''
+      if (targetId) {
+        const check = room.grabLeases.canMutate(targetId, member.sid, now)
+        if (check.released.length) this.broadcastGrabReleases(room, check.released)
+        if (!check.ok) return null
+      }
+    }
+    if (m.kind === 'light_updated') {
+      const targetId = typeof m.payload.id === 'string' ? m.payload.id : ''
+      if (targetId && lightUpdateTouchesPosition(m.payload.updates)) {
+        const check = room.grabLeases.canMutate(targetId, member.sid, now)
+        if (check.released.length) this.broadcastGrabReleases(room, check.released)
+        if (!check.ok) return null
+      }
+    }
+    return m
+  }
+
   private onlineMut(room: Room, member: Member, m: ReturnType<typeof sanitizeCollabMutation>): void {
     const o = room.online
     if (!o || !m || member.peer) return
@@ -990,18 +1040,20 @@ export class CollabHub {
     // Read from the store at each edit: "anyone can edit" turning off applies to the next one.
     const world = this.online?.store.world(o.worldId) ?? null
     if (!this.mayEdit(member, world)) { this.refuseMut(member, 'read-only'); return }
+    const leasedMut = this.applyGrabLeaseRule(room, member, m)
+    if (!leasedMut) return
     // Enforce the single canonical placement shape on the resulting placement (both stored & transmitted):
     // either a shipped catalog glbPath, a same-world published onlineAssetId (no glbPath), or an inert placeholder.
     const isPublished = (assetId: unknown) => Boolean(this.online?.assets.isPublished(o.worldId, assetId))
-    let canonicalMut = m
-    if (m.kind === 'object_added') {
-      canonicalizeOnlinePlacement(m.payload, isPublished)
-    } else if (m.kind === 'object_updated') {
-      const id = typeof m.payload.id === 'string' ? m.payload.id : null
+    let canonicalMut = leasedMut
+    if (leasedMut.kind === 'object_added') {
+      canonicalizeOnlinePlacement(leasedMut.payload, isPublished)
+    } else if (leasedMut.kind === 'object_updated') {
+      const id = typeof leasedMut.payload.id === 'string' ? leasedMut.payload.id : null
       const before = id ? o.copy.placementById(id) : undefined
       if (!before) return
-      const rawUpdates = m.payload.updates && typeof m.payload.updates === 'object' && !Array.isArray(m.payload.updates)
-        ? m.payload.updates as Record<string, unknown>
+      const rawUpdates = leasedMut.payload.updates && typeof leasedMut.payload.updates === 'object' && !Array.isArray(leasedMut.payload.updates)
+        ? leasedMut.payload.updates as Record<string, unknown>
         : null
       if (!rawUpdates || ('id' in rawUpdates && rawUpdates.id !== id)) return
       const merged: Record<string, unknown> = { ...before, ...rawUpdates }
@@ -1022,6 +1074,13 @@ export class CollabHub {
     if (result === 'bad') return
     if (result === 'too big') { this.refuseMut(member, 'too big'); return }
     this.broadcastInRoom(room, { t: 'mut', from: member.sid, m: canonicalMut }, member)
+    if (canonicalMut.kind === 'object_removed' || canonicalMut.kind === 'light_removed') {
+      const removedId = typeof canonicalMut.payload.id === 'string' ? canonicalMut.payload.id : ''
+      if (removedId) {
+        const rel = room.grabLeases.onObjectRemoved(removedId, this.now())
+        if (rel.length) this.broadcastGrabReleases(room, rel)
+      }
+    }
     if (result === 'changed') this.scheduleSave(room)
   }
 
@@ -1152,6 +1211,7 @@ export class CollabHub {
       rotatedAt: 0,
       voiceRoom: `collab-${token16()}`,
       voiceAwakeUntil: 0,
+      grabLeases: new GrabLeaseTable(),
       online: null,
     }
     this.rooms.set(room.key, room)
@@ -1377,6 +1437,8 @@ export class CollabHub {
     room.members.delete(member.sid)
     this.seats.delete(member.seatKey)
     room.online?.combat.forget(member.sid)
+    const releasedGrabs = room.grabLeases.releaseHolder(member.sid, this.now())
+    if (releasedGrabs.length) this.broadcastGrabReleases(room, releasedGrabs)
     if (member.switchesTimer) { clearTimeout(member.switchesTimer); member.switchesTimer = null }
     member.agentsPending = null
     if (member.agentsTimer) { clearTimeout(member.agentsTimer); member.agentsTimer = null }
@@ -1481,7 +1543,16 @@ export class CollabHub {
         if (!member.host) return
         const m = sanitizeCollabMutation(msg.m)
         if (!m) return
-        this.broadcastInRoom(room, { t: 'mut', from: member.sid, m }, member)
+        const canonical = this.applyGrabLeaseRule(room, member, m)
+        if (!canonical) return
+        this.broadcastInRoom(room, { t: 'mut', from: member.sid, m: canonical }, member)
+        if (canonical.kind === 'object_removed' || canonical.kind === 'light_removed') {
+          const removedId = typeof canonical.payload.id === 'string' ? canonical.payload.id : ''
+          if (removedId) {
+            const rel = room.grabLeases.onObjectRemoved(removedId, this.now())
+            if (rel.length) this.broadcastGrabReleases(room, rel)
+          }
+        }
         return
       }
       case 'snap':
@@ -1510,7 +1581,7 @@ export class CollabHub {
         return
       }
       case 'hit':
-        this.struck(room, room.online?.combat.hit(member.sid, msg, this.placesIn(room)))
+        this.struck(room, room.online?.combat.hit(member.sid, msg, this.placesIn(room), room.members.keys()))
         return
       case 'shot':
         this.struck(room, room.online?.combat.shot(member.sid, msg, this.placesIn(room)))
@@ -2207,6 +2278,7 @@ export class CollabHub {
       member.voiceOn = false
     }
     room.members.clear()
+    room.grabLeases.clear()
     for (const [key, back] of this.resumes) if (back.room === room) this.resumes.delete(key)
     this.avatars.dropRoom(room)
     this.images.dropRoom(room)
@@ -2264,6 +2336,10 @@ export class CollabHub {
       if (gone.size) for (const room of this.rooms.values()) if ([...room.members.keys()].some(sid => gone.has(sid))) room.playersDirty = true
     }
     for (const room of this.rooms.values()) {
+      if (room.grabLeases.size > 0) {
+        const expired = room.grabLeases.sweepExpired(now)
+        if (expired.length) this.broadcastGrabReleases(room, expired)
+      }
       if (room.snapshot || room.online) {
         for (const member of room.members.values()) if (member.wantsSnapshot) this.sendSnapshot(room, member)
       }

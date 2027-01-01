@@ -325,7 +325,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
         title="Drag to make the box taller or shorter (double-click: automatic)"
         className="group -mb-1 flex h-3 cursor-ns-resize touch-none items-center justify-center"
       >
-        <span className="h-1 w-12 rounded-full bg-white/20 transition group-hover:bg-white/55" />
+        <span data-drag-handle="" className="h-1 w-12 rounded-full bg-white/20 transition group-hover:bg-white/55" />
       </div>
       <PictureChips pictures={pictures.list} onRemove={pictures.remove} large={large} />
       {attachment && <div className="flex items-center gap-2 text-sm opacity-90" title={attachment}>

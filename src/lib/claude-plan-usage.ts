@@ -7,12 +7,17 @@
 // Server-side only; the route is local only.
 
 import { spawn } from 'child_process'
+import { createHash } from 'crypto'
 import { promises as fs } from 'fs'
 import os from 'os'
 import path from 'path'
 
 import { resolveClaudeCli } from './claude-bin'
 import { buildClaudeCliEnv } from './claude-cli-env'
+
+/** Quiet-hour `claude -p /usage` takes ~7.5 s, but under heavy agent/build load a normal answer can take 20 s+; keep 45 s on the server so late answers still land. */
+export const PLAN_USAGE_TIMEOUT_MS = 45_000
+export const PLAN_CACHE_FILENAME = 'claude-plan-limits.local.json'
 
 export interface PlanWindow {
   /** As the CLI says it: "week (all models)", "week (Fable)", "session". */
@@ -25,6 +30,8 @@ export interface PlanWindow {
   timeZone: string | null
   /** When it resets (ms), or null when the text can't be read. */
   resetsAt: number | null
+  /** When this reading was actually taken (ms), preserved across reloads and failed refreshes. */
+  sampledAt?: number
 }
 
 export interface PlanAccount {
@@ -43,10 +50,111 @@ export interface PlanUsage {
   /** The CLI runs on the subscription (not an API key). */
   subscription: boolean | null
   checkedAt: number
+  /** True when served from disk cache before a live CLI refresh has completed. */
+  cached?: boolean
   error?: string
   /** His other Claude accounts with a login of their own (the engine's accounts file), each asked the same way
    *  (the owner, 2 Dec: "I'm only seeing the plan limits for my Gmail Claude Code"). */
   others?: PlanUsage[]
+}
+
+/** Disk cache shape in data/claude-plan-limits.local.json: percentages and reset times only — never names, addresses or folders. */
+export interface SavedPlanWindow {
+  key: string
+  label: string
+  percent: number
+  resetsAt: number | null
+  resetsText: string | null
+  timeZone: string | null
+}
+
+export interface SavedPlanEntry {
+  savedAt: number
+  windows: SavedPlanWindow[]
+}
+
+export interface SavedPlanCacheFile {
+  version: 1
+  entries: Record<string, SavedPlanEntry>
+}
+
+export function defaultPlanCachePath(cwd = process.cwd()): string {
+  return path.join(cwd, 'data', PLAN_CACHE_FILENAME)
+}
+
+/** One-way opaque slot id keyed strictly by login email so unidentified readings are never saved under a folder-only slot. */
+export function planCacheSlotKey(account: PlanAccount | null): string | null {
+  const email = account?.email?.trim().toLowerCase()
+  if (!email) return null
+  return createHash('sha256').update(`oasis-plan-v1:email:${email}`).digest('hex').slice(0, 16)
+}
+
+function accountEmailKey(account: PlanAccount | null | undefined): string | null {
+  const email = account?.email?.trim().toLowerCase()
+  return email || null
+}
+
+function pruneExpiredWindows(windows: readonly PlanWindow[], now: number): PlanWindow[] {
+  return windows.filter(w => w.resetsAt === null || w.resetsAt > now)
+}
+
+export function sanitizeWindowsForDisk(windows: readonly PlanWindow[], now = Date.now()): SavedPlanWindow[] {
+  const out: SavedPlanWindow[] = []
+  for (const w of windows) {
+    if (!Number.isFinite(w.percent)) continue
+    const resetsAt = typeof w.resetsAt === 'number' && Number.isFinite(w.resetsAt) ? w.resetsAt : null
+    if (resetsAt !== null && resetsAt <= now) continue
+    out.push({
+      key: String(w.key || ''),
+      label: String(w.label || ''),
+      percent: Math.max(0, Math.min(100, Number(w.percent))),
+      resetsAt,
+      resetsText: typeof w.resetsText === 'string' && w.resetsText.trim() ? w.resetsText.trim() : null,
+      timeZone: typeof w.timeZone === 'string' && w.timeZone.trim() ? w.timeZone.trim() : null,
+    })
+  }
+  return out
+}
+
+export async function readSavedPlanCache(cacheFile = defaultPlanCachePath()): Promise<SavedPlanCacheFile> {
+  try {
+    const raw = JSON.parse(await fs.readFile(cacheFile, 'utf8')) as Partial<SavedPlanCacheFile>
+    if (raw?.version !== 1 || !raw.entries || typeof raw.entries !== 'object') return { version: 1, entries: {} }
+    const entries: Record<string, SavedPlanEntry> = {}
+    for (const [slot, val] of Object.entries(raw.entries)) {
+      if (!val || typeof val !== 'object' || typeof val.savedAt !== 'number' || !Array.isArray(val.windows)) continue
+      entries[slot] = { savedAt: val.savedAt, windows: sanitizeWindowsForDisk(val.windows, 0) }
+    }
+    return { version: 1, entries }
+  } catch {
+    return { version: 1, entries: {} }
+  }
+}
+
+export async function writeSavedPlanCache(entries: Record<string, SavedPlanEntry>, cacheFile = defaultPlanCachePath()): Promise<void> {
+  const clean: Record<string, SavedPlanEntry> = {}
+  const now = Date.now()
+  for (const [slot, val] of Object.entries(entries)) {
+    const windows = sanitizeWindowsForDisk(val.windows, now)
+    if (!windows.length || !Number.isFinite(val.savedAt)) continue
+    clean[slot] = { savedAt: val.savedAt, windows }
+  }
+  const payload: SavedPlanCacheFile = { version: 1, entries: clean }
+  try {
+    await fs.mkdir(path.dirname(cacheFile), { recursive: true })
+    const tmp = `${cacheFile}.${process.pid}.${Date.now()}.tmp`
+    await fs.writeFile(tmp, JSON.stringify(payload, null, 2), 'utf8')
+    await fs.rename(tmp, cacheFile)
+  } catch {
+    // Disk cache is best-effort; never fail /api/claude-plan if data/ is read-only.
+  }
+}
+
+function hydrateSavedWindows(entry: SavedPlanEntry | undefined, now: number): { windows: PlanWindow[]; savedAt: number } | null {
+  if (!entry || !Number.isFinite(entry.savedAt)) return null
+  const windows = sanitizeWindowsForDisk(entry.windows, now).map(w => ({ ...w, sampledAt: entry.savedAt }))
+  if (!windows.length) return null
+  return { windows, savedAt: entry.savedAt }
 }
 
 // The separator is a middle dot, which a wrong code page turns into "Â·": one to three non-word characters.
@@ -145,7 +253,7 @@ async function otherAccountDirs(): Promise<string[]> {
   }
 }
 
-function runUsageCommand(timeoutMs = 45_000, configDir?: string): Promise<string> {
+function runUsageCommand(timeoutMs = PLAN_USAGE_TIMEOUT_MS, configDir?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const cli = resolveClaudeCli()
     const child = spawn(cli.command, [...cli.prefixArgs, '-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--max-turns', '1'], {
@@ -156,7 +264,7 @@ function runUsageCommand(timeoutMs = 45_000, configDir?: string): Promise<string
     })
     let out = ''
     let err = ''
-    const timer = setTimeout(() => { child.kill(); reject(new Error('Claude Code took too long to answer /usage')) }, timeoutMs)
+    const timer = setTimeout(() => { child.kill(); reject(new Error('Claude could not be reached')) }, timeoutMs)
     child.stdout.on('data', (chunk: Buffer) => { out += chunk.toString('utf8') })
     child.stderr.on('data', (chunk: Buffer) => { err = (err + chunk.toString('utf8')).slice(-1000) })
     child.on('error', error => { clearTimeout(timer); reject(error) })
@@ -164,10 +272,10 @@ function runUsageCommand(timeoutMs = 45_000, configDir?: string): Promise<string
       clearTimeout(timer)
       try {
         const data = JSON.parse(out.trim().split('\n').pop() || '{}') as { result?: string; is_error?: boolean }
-        if (data.is_error || typeof data.result !== 'string') return reject(new Error(String(data.result || err.trim().split('\n').pop() || 'no answer')))
+        if (data.is_error || typeof data.result !== 'string') return reject(new Error(String(data.result || err.trim().split('\n').pop() || 'Claude could not be reached')))
         resolve(data.result)
       } catch {
-        reject(new Error(err.trim().split('\n').pop() || 'Claude Code gave no usable answer'))
+        reject(new Error(err.trim().split('\n').pop() || 'Claude could not be reached'))
       }
     })
     child.stdin.end('/usage')
@@ -175,29 +283,210 @@ function runUsageCommand(timeoutMs = 45_000, configDir?: string): Promise<string
 }
 
 let cached: PlanUsage | null = null
-let pending: Promise<PlanUsage> | null = null
+let pending: { key: string; promise: Promise<PlanUsage> } | null = null
 const CACHE_MS = 60_000
 
-/** The plan limits (cached a minute; `fresh` asks again). Never throws: errors come back as { ok: false, error }. */
-export function getPlanUsage(fresh = false): Promise<PlanUsage> {
-  if (!fresh && cached && Date.now() - cached.checkedAt < CACHE_MS) return Promise.resolve(cached)
-  if (pending) return pending
-  pending = (async () => {
-    // The default login and each other account with a login of its own, asked side by side.
-    const ask = async (configDir?: string): Promise<PlanUsage> => {
-      const account = await readPlanAccount(configDir ? { ...process.env, CLAUDE_CONFIG_DIR: configDir } : process.env)
-      try {
-        const text = await runUsageCommand(45_000, configDir)
-        const { windows, subscription } = parsePlanUsage(text)
-        return { ok: true, account, windows, subscription, checkedAt: Date.now(), ...(windows.length ? {} : { error: 'Claude Code /usage listed no limits' }) }
-      } catch (error) {
-        return { ok: false, account, windows: [], subscription: null, checkedAt: Date.now(), error: error instanceof Error ? error.message : String(error) }
+interface LoginSet {
+  dirs: string[]
+  mainAccount: PlanAccount | null
+  otherAccounts: Array<PlanAccount | null>
+  key: string
+}
+
+function loginSetKey(main: PlanAccount | null, others: readonly (PlanAccount | null)[]): string {
+  return [main, ...others]
+    .map(a => `${a?.configDir?.trim().toLowerCase() || ''}=${accountEmailKey(a) || ''}`)
+    .join('|')
+}
+
+async function readCurrentLoginSet(): Promise<LoginSet> {
+  const dirs = await otherAccountDirs()
+  const [mainAccount, ...otherAccounts] = await Promise.all([
+    readPlanAccount(process.env),
+    ...dirs.map(dir => readPlanAccount({ ...process.env, CLAUDE_CONFIG_DIR: dir })),
+  ])
+  return { dirs, mainAccount, otherAccounts, key: loginSetKey(mainAccount, otherAccounts) }
+}
+
+function findMemoryEntryForAccount(
+  mem: PlanUsage | null,
+  account: PlanAccount | null,
+  now: number,
+): { windows: PlanWindow[]; checkedAt: number; subscription: boolean | null } | null {
+  const email = accountEmailKey(account)
+  if (!mem || !email) return null
+  const candidates = [mem, ...(mem.others ?? [])]
+  for (const entry of candidates) {
+    if (accountEmailKey(entry.account) !== email) continue
+    const windows = pruneExpiredWindows(entry.windows, now)
+    if (windows.length > 0) {
+      return { windows, checkedAt: entry.checkedAt, subscription: entry.subscription }
+    }
+  }
+  return null
+}
+
+function isWarmMemoryCacheValid(
+  mem: PlanUsage | null,
+  currentMain: PlanAccount | null,
+  currentOthers: readonly (PlanAccount | null)[],
+  now: number,
+): boolean {
+  if (!mem || now - mem.checkedAt >= CACHE_MS) return false
+  const cachedOthers = mem.others ?? []
+  if (cachedOthers.length !== currentOthers.length) return false
+  const pairs: Array<[PlanUsage, PlanAccount | null]> = [
+    [mem, currentMain],
+    ...cachedOthers.map((entry, i): [PlanUsage, PlanAccount | null] => [entry, currentOthers[i]]),
+  ]
+  for (const [entry, current] of pairs) {
+    const currentEmail = accountEmailKey(current)
+    const cachedEmail = accountEmailKey(entry.account)
+    if (!currentEmail || cachedEmail !== currentEmail) return false
+    const currentDir = current?.configDir?.trim().toLowerCase() || ''
+    const cachedDir = entry.account?.configDir?.trim().toLowerCase() || ''
+    if (currentDir !== cachedDir) return false
+    if (entry.windows.some(w => w.resetsAt !== null && w.resetsAt <= now)) return false
+  }
+  return true
+}
+
+/**
+ * Instant read of the last known plan percentages and reset times without spawning `claude`.
+ * Always verifies the current login identity and window expiry before serving from either
+ * the in-memory cache or data/claude-plan-limits.local.json.
+ */
+export async function getCachedPlanUsage(options?: {
+  cacheFile?: string
+  now?: number
+  readAccount?: (configDir?: string) => Promise<PlanAccount | null>
+  accountDirs?: () => Promise<string[]>
+}): Promise<PlanUsage> {
+  const now = options?.now ?? Date.now()
+  const disk = await readSavedPlanCache(options?.cacheFile ?? defaultPlanCachePath())
+  const readAcc = options?.readAccount ?? ((dir?: string) => readPlanAccount(dir ? { ...process.env, CLAUDE_CONFIG_DIR: dir } : process.env))
+  const dirs = options?.accountDirs ? await options.accountDirs() : await otherAccountDirs()
+
+  const build = async (configDir?: string): Promise<PlanUsage> => {
+    const account = await readAcc(configDir)
+    const memHit = !options?.cacheFile ? findMemoryEntryForAccount(cached, account, now) : null
+    if (memHit) {
+      return {
+        ok: true,
+        account,
+        windows: memHit.windows,
+        subscription: memHit.subscription,
+        checkedAt: memHit.checkedAt,
+        cached: true,
       }
     }
-    const dirs = await otherAccountDirs()
-    const [main, ...others] = await Promise.all([ask(), ...dirs.map(dir => ask(dir))])
-    cached = { ...main, ...(others.length ? { others } : {}) }
-    return cached
-  })().finally(() => { pending = null })
-  return pending
+    const slot = planCacheSlotKey(account)
+    const saved = slot ? hydrateSavedWindows(disk.entries[slot], now) : null
+    return {
+      ok: Boolean(saved),
+      account,
+      windows: saved?.windows ?? [],
+      subscription: saved ? true : null,
+      checkedAt: saved?.savedAt ?? 0,
+      cached: true,
+    }
+  }
+
+  const [main, ...others] = await Promise.all([build(undefined), ...dirs.map(dir => build(dir))])
+  return { ...main, ...(others.length ? { others } : {}) }
+}
+
+/** The plan limits (cached a minute for the same login with unexpired windows; `fresh` asks again). Never throws: errors come back as { ok: false, error }. */
+export async function getPlanUsage(fresh = false): Promise<PlanUsage> {
+  const initial = await readCurrentLoginSet()
+  if (!fresh && isWarmMemoryCacheValid(cached, initial.mainAccount, initial.otherAccounts, Date.now())) {
+    return cached!
+  }
+  if (pending && pending.key === initial.key) return pending.promise
+
+  const runFor = async (loginSet: LoginSet, allowRetry: boolean): Promise<PlanUsage> => {
+    const cacheFile = defaultPlanCachePath()
+    const disk = await readSavedPlanCache(cacheFile)
+    const nextDiskEntries: Record<string, SavedPlanEntry> = { ...disk.entries }
+    let diskDirty = false
+
+    // The default login and each other account with a login of its own, asked side by side.
+    const ask = async (configDir: string | undefined, account: PlanAccount | null): Promise<PlanUsage> => {
+      const slot = planCacheSlotKey(account)
+      try {
+        const text = await runUsageCommand(PLAN_USAGE_TIMEOUT_MS, configDir)
+        const now = Date.now()
+        const { windows, subscription } = parsePlanUsage(text, new Date(now))
+        if (windows.length > 0) {
+          if (slot) {
+            const clean = sanitizeWindowsForDisk(windows, now)
+            if (clean.length > 0) {
+              nextDiskEntries[slot] = { savedAt: now, windows: clean }
+              diskDirty = true
+            }
+          }
+          return {
+            ok: true,
+            account,
+            windows: windows.map(w => ({ ...w, sampledAt: now })),
+            subscription,
+            checkedAt: now,
+          }
+        }
+        const saved = subscription === false || !slot ? null : hydrateSavedWindows(disk.entries[slot], now)
+        return {
+          ok: subscription === false,
+          account,
+          windows: saved?.windows ?? [],
+          subscription,
+          checkedAt: now,
+          error: 'Claude Code /usage listed no limits',
+        }
+      } catch (error) {
+        const now = Date.now()
+        const saved = slot ? hydrateSavedWindows(disk.entries[slot], now) : null
+        return {
+          ok: false,
+          account,
+          windows: saved?.windows ?? [],
+          subscription: saved ? true : null,
+          checkedAt: now,
+          error: error instanceof Error ? error.message : 'Claude could not be reached',
+        }
+      }
+    }
+
+    const [main, ...others] = await Promise.all([
+      ask(undefined, loginSet.mainAccount),
+      ...loginSet.dirs.map((dir, i) => ask(dir, loginSet.otherAccounts[i])),
+    ])
+
+    // Re-read login identity once the CLI answers return: if the login switched mid-flight, discard and ask once more.
+    const after = await readCurrentLoginSet()
+    if (after.key !== loginSet.key) {
+      if (allowRetry) {
+        if (isWarmMemoryCacheValid(cached, after.mainAccount, after.otherAccounts, Date.now())) {
+          return cached!
+        }
+        if (pending && pending.key === after.key) return pending.promise
+        return runFor(after, false)
+      }
+      return { ...main, ...(others.length ? { others } : {}) }
+    }
+
+    if (diskDirty) await writeSavedPlanCache(nextDiskEntries, cacheFile)
+    const result: PlanUsage = { ...main, ...(others.length ? { others } : {}) }
+    cached = result
+    return result
+  }
+
+  const entry: { key: string; promise: Promise<PlanUsage> } = {
+    key: initial.key,
+    promise: Promise.resolve({} as PlanUsage),
+  }
+  entry.promise = runFor(initial, true).finally(() => {
+    if (pending === entry) pending = null
+  })
+  pending = entry
+  return entry.promise
 }

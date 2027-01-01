@@ -28,6 +28,16 @@ const EMOTE_TRAY_STYLES = `
   color: #eef1f5;
   box-shadow: 0 12px 32px rgba(0,0,0,0.68);
 }
+[data-emote-tray][data-kit-style="glass"] {
+  border: 1px solid rgba(210,236,255,0.34);
+  border-radius: 12px;
+  background: linear-gradient(160deg, rgba(255,255,255,0.14) 0%, rgba(10,18,32,0.72) 100%), rgba(10,18,32,0.76);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: #f8fcff;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.85);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.4), 0 14px 34px rgba(0,0,0,0.52);
+}
 [data-emote-tray][data-kit-style="forged"] {
   border: 3px solid transparent;
   border-radius: 4px;
@@ -36,38 +46,84 @@ const EMOTE_TRAY_STYLES = `
   color: #fff6e0;
 }
 [data-emote-tray][data-kit-style="parchment"] {
-  border: 2px solid #6e4a22;
-  border-radius: 6px;
-  background: #f5e6c4;
-  color: #2d1b07;
-  box-shadow: 0 12px 28px rgba(42,24,6,0.55);
+  border-left: 1px solid rgba(107,68,35,0.42);
+  border-right: 1px solid rgba(107,68,35,0.42);
+  border-top: 4px solid #5c3818;
+  border-bottom: 4px solid #5c3818;
+  border-radius: 4px;
+  background: linear-gradient(180deg, rgba(250,238,210,0.96), rgba(235,214,174,0.98));
+  color: #241508;
+  box-shadow: inset 0 1px 0 rgba(255,250,234,0.85), 0 12px 28px rgba(42,24,6,0.55);
 }
-[data-emote-tray][data-kit-style="rune"] {
-  border: 1.5px solid #b89358;
-  border-radius: 6px;
-  background: #1b130b;
-  color: #f0d199;
-  box-shadow: inset 0 0 0 1px rgba(214,178,116,0.2), 0 12px 30px rgba(0,0,0,0.75);
+[data-emote-tray][data-kit-style="terminal"] {
+  border: 1px solid #22c55e;
+  border-radius: 0;
+  background: #050b07;
+  color: #b8f8c8;
+  font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace;
+  box-shadow: inset 0 0 0 1px rgba(34,197,94,0.22), 0 12px 30px rgba(0,0,0,0.8);
 }
 [data-emote-tray] .emote-item {
-  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
-  background: color-mix(in srgb, currentColor 6%, transparent);
-  color: inherit;
+  border: 1px solid rgba(255,255,255,0.22);
+  background: rgba(255,255,255,0.06);
+  color: #fff6e0;
 }
 [data-emote-tray] .emote-item:hover {
-  border-color: color-mix(in srgb, currentColor 50%, transparent);
-  background: color-mix(in srgb, currentColor 14%, transparent);
+  border-color: rgba(255,255,255,0.48);
+  background: rgba(255,255,255,0.14);
+}
+[data-emote-tray][data-kit-style="glass"] .emote-item {
+  border: 1px solid rgba(210,236,255,0.26);
+  background: rgba(14,24,42,0.52);
+  color: #f8fcff;
+}
+[data-emote-tray][data-kit-style="glass"] .emote-item:hover {
+  border-color: rgba(143,211,255,0.72);
+  background: rgba(42,126,204,0.34);
+}
+[data-emote-tray][data-kit-style="parchment"] .emote-item {
+  border: 1px solid rgba(107,68,35,0.48);
+  background: rgba(255,250,236,0.62);
+  color: #241508;
+}
+[data-emote-tray][data-kit-style="parchment"] .emote-item:hover {
+  border-color: #4c2b0d;
+  background: rgba(255,250,236,0.92);
+  color: #1a0d04;
+}
+[data-emote-tray][data-kit-style="terminal"] .emote-item {
+  border: 1px solid rgba(34,197,94,0.48);
+  border-radius: 0;
+  background: #07140c;
+  color: #b8f8c8;
+}
+[data-emote-tray][data-kit-style="terminal"] .emote-item:hover {
+  border-color: #86efac;
+  background: #0e2617;
+  color: #dcfce7;
 }
 [data-emote-tray] .emote-item[aria-pressed="true"] {
   border-color: #f5c96a;
   background: rgba(245,201,106,0.22);
   box-shadow: 0 0 10px rgba(245,201,106,0.3);
 }
+[data-emote-tray][data-kit-style="glass"] .emote-item[aria-pressed="true"] {
+  border-color: #8fd3ff;
+  background: rgba(56,162,240,0.42);
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(143,211,255,0.38);
+}
 [data-emote-tray][data-kit-style="parchment"] .emote-item[aria-pressed="true"] {
   border-color: #4a2d0c;
   background: linear-gradient(180deg, #7a4c1d 0%, #5c3611 100%);
   color: #fbecc8;
   box-shadow: none;
+}
+[data-emote-tray][data-kit-style="terminal"] .emote-item[aria-pressed="true"] {
+  border-color: #86efac;
+  background: #22c55e;
+  color: #041108;
+  box-shadow: 0 0 10px rgba(34,197,94,0.4);
 }
 [data-emote-control="desktop"] .mab:hover {
   filter: brightness(1.16) drop-shadow(0 0 6px rgba(245,201,106,0.45));
@@ -228,7 +284,7 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
                   data-emote-item={preset.id}
                   aria-pressed={isActive}
                   onClick={() => pick(preset)}
-                  className="emote-item rounded-md px-2 py-1.5 text-left text-[11px] font-bold transition-colors"
+                  className="emote-item rounded-md px-2 py-1.5 text-left text-[11px] font-bold"
                 >
                   {preset.label}
                 </button>
@@ -251,7 +307,7 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
                   data-emote-item={preset.id}
                   aria-pressed={isActive}
                   onClick={() => pick(preset)}
-                  className="emote-item rounded-md px-2 py-1.5 text-left text-[11px] font-bold transition-colors"
+                  className="emote-item rounded-md px-2 py-1.5 text-left text-[11px] font-bold"
                 >
                   {preset.label}
                 </button>
@@ -276,7 +332,7 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
         useAudioManager.getState().play('buttonClick')
         setOpen(prev => !prev)
       }}
-      className="mab pointer-events-auto h-11 min-w-[88px] gap-1.5 touch-none px-3"
+      className="mab pointer-events-auto h-11 min-w-[100px] gap-1.5 touch-none px-3"
       data-mab={open || activeId ? 'gold' : 'violet'}
     >
       <SparkleIcon className="h-3.5 w-3.5" />

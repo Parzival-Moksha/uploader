@@ -2,7 +2,7 @@ import type { CarbonMission } from './carbon-missions'
 import type { Mission } from './village-missions'
 import { isNamedIn } from './mission-dispatch'
 import { fieldsFirst, headOf } from './mission-status'
-import { doneText, missionDoneAt } from './mission-done'
+import { doneText, missionDoneAt, type DoneAt, type DoneAtSource } from './mission-done'
 import { formatAssignedAgents, type SiliconMissionAccounting } from './silicon-accounting'
 import { activeLane, type WorkActive } from './work-vow'
 
@@ -21,6 +21,7 @@ export function missionRowRunState(active: WorkActive | null | undefined, file: 
 export interface MissionListItem {
   file: string; title: string; priority: number | null; minutes: number | null; asked: string
   urgency: number | null; impact: number | null; ease: number | null; who?: string; owners?: string; accounting?: SiliconMissionAccounting; muted?: boolean; activity?: 'in hand' | 'waiting' | 'time unknown'; status?: MissionStatusWord
+  pictureUrl?: string | null; doneAt?: DoneAt | null; doneText?: string; doneSource?: DoneAtSource | null
 }
 export const MISSION_ROW_COLUMNS = 'minmax(0, 1fr) 44px 36px 40px 56px 54px'
 export const SILICON_ROW_COLUMNS_WIDE = 'minmax(0, 1fr) 44px 36px 52px 64px 56px 52px'
@@ -46,8 +47,16 @@ export function missionLastWorkedLabel(lastAt: number | null | undefined, now: n
   return missionAsked(new Date(lastAt).toISOString().slice(0, 10))
 }
 export function carbonListItem(m: CarbonMission & { holder?: string }): MissionListItem {
-  const when = m.state === 'answered' ? doneText(missionDoneAt(m.markdown || '')) : ''
-  return { ...m, muted: m.state !== 'open' || m.holder === 'silicon', ...(when ? { status: { word: 'Done' as const, when } } : {}) }
+  const resolvedDoneAt = m.state === 'answered' ? (m.doneAt !== undefined ? m.doneAt : missionDoneAt(m.markdown || '')) : null
+  const when = m.state === 'answered' ? doneText(resolvedDoneAt) : ''
+  return {
+    ...m,
+    muted: m.state !== 'open' || m.holder === 'silicon',
+    ...(m.picturePreviewUrl !== undefined ? { pictureUrl: m.picturePreviewUrl } : {}),
+    ...(resolvedDoneAt ? { doneAt: resolvedDoneAt, doneText: when } : {}),
+    ...(m.doneSource ? { doneSource: m.doneSource } : {}),
+    ...(when ? { status: { word: 'Done' as const, when } } : {}),
+  }
 }
 /** A score response changes the score and stored revision, retaining the row's current holder and runtime fields. */
 export function withSavedCarbonScore<T extends CarbonMission>(current: T, saved: CarbonMission): T {
@@ -69,6 +78,9 @@ export function siliconListItem(m: Mission, names: string[] = []): MissionListIt
     ...m,
     owners: formatAssignedAgents(m.who, names),
     ...(m.accounting ? { accounting: m.accounting } : {}),
+    ...(m.pictureUrl !== undefined ? { pictureUrl: m.pictureUrl } : {}),
+    ...(m.doneAt !== undefined ? { doneAt: m.doneAt, doneText: doneText(m.doneAt) } : {}),
+    ...(m.doneSource ? { doneSource: m.doneSource } : {}),
     minutes: head.minutes?.trim() && Number.isFinite(minutes) && minutes > 0 ? minutes : null,
     asked: head.asked || head.created || /^\d{4}-\d{2}-\d{2}/.exec(m.file)?.[0] || '',
   }

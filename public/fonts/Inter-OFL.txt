@@ -1,6 +1,8 @@
-Inter: public/fonts/inter-latin-700.woff is a Latin subset of Inter (weight 700).
+Inter:
+- public/fonts/inter-latin-700.woff is a Latin subset of Inter (weight 700, Bold).
+- public/fonts/inter-regular-400.woff is Inter Regular (weight 400, covering Latin, Latin Extended including Hungarian ő ű, Greek, Cyrillic, and punctuation).
 
-Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+Copyright 2016-2020 The Inter Project Authors (https://github.com/rsms/inter)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

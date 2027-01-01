@@ -22,6 +22,8 @@ import { useOasisStore } from '../../store/oasisStore'
 import { GroundPlane } from '../forge/GroundPlane'
 import { TerrainMesh } from '../forge/TerrainMesh'
 import { WorldObjectsRenderer } from '../forge/WorldObjects'
+import { SlidePlaceStage } from '../forge/SlidePlaceStage'
+import { usePlaceMode } from '@/lib/slide-show'
 import { GROUND_PRESETS } from '../../lib/forge/ground-textures'
 import { parseGroundPresetId } from '@/lib/forge/painted-ground'
 import { useThumbnailGenerator } from '../../hooks/useThumbnailGenerator'
@@ -111,6 +113,7 @@ export function ForgeRealm() {
   const selectObject = useOasisStore(s => s.selectObject)
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
   const worldLights = useOasisStore(s => s.worldLights)
+  const placesOn = usePlaceMode()
   const avatar3dUrl = useOasisStore(s => s.avatar3dUrl)
   const customGroundPresets = useOasisStore(s => s.customGroundPresets)
   // A full paint stores its scale as 'preset@scale' (lib/forge/painted-ground.ts).
@@ -142,20 +145,25 @@ export function ForgeRealm() {
     <group onClick={handlePointerMissed}>
       {/* ░▒▓ LIGHTING — IBL comes from SkyBackground's <Environment> in Scene.tsx ▓▒░ */}
       {/* EnvironmentIntensitySync controls envMapIntensity per-material from worldLights */}
-      <EnvironmentIntensitySync lights={worldLights} />
+      <EnvironmentIntensitySync lights={placesOn ? [] : worldLights} />
 
-      {/* GROUND — GroundPlane handles base ground + painted tiles + paint mode */}
-      <GroundPlane preset={groundPreset} groundTiles={groundTiles} paintMode={paintMode} customGroundPresets={customGroundPresets} groundScale={groundId.scale} />
+      {/* A deck whose every slide has a place draws that place instead of the gallery. The gallery stays in the store. */}
+      {placesOn ? <SlidePlaceStage /> : (
+        <>
+          {/* GROUND — GroundPlane handles base ground + painted tiles + paint mode */}
+          <GroundPlane preset={groundPreset} groundTiles={groundTiles} paintMode={paintMode} customGroundPresets={customGroundPresets} groundScale={groundId.scale} />
 
-      {/* TERRAIN — Simplex noise heightmap terrain */}
-      {terrainParams && <TerrainMesh params={terrainParams} />}
+          {/* TERRAIN — Simplex noise heightmap terrain */}
+          {terrainParams && <TerrainMesh params={terrainParams} />}
 
-      {/* ░▒▓ WORLD OBJECTS — shared renderer for all placed assets ▓▒░ */}
-      {/* Own boundaries: a model or a font still loading never holds up the ground (24 Nov: the realm waited ~30 s for a font). */}
-      {/* A fresh boundary per world (Debugger, 1 Dec): updated across a world switch whose new content suspended, it stayed
-          on its fallback until a re-render from above (the Studio empty on a cold arrival, the old world's scenes still
-          held, hidden). Keyed, each world's objects mount into a boundary of their own; the kick above wakes it anyway. */}
-      <Suspense key={activeWorldId || 'none'} fallback={null}><WorldObjectsRenderer kick={objectsKick} /></Suspense>
+          {/* ░▒▓ WORLD OBJECTS — shared renderer for all placed assets ▓▒░ */}
+          {/* Own boundaries: a model or a font still loading never holds up the ground (24 Nov: the realm waited ~30 s for a font). */}
+          {/* A fresh boundary per world (Debugger, 1 Dec): updated across a world switch whose new content suspended, it stayed
+              on its fallback until a re-render from above (the Studio empty on a cold arrival, the old world's scenes still
+              held, hidden). Keyed, each world's objects mount into a boundary of their own; the kick above wakes it anyway. */}
+          <Suspense key={activeWorldId || 'none'} fallback={null}><WorldObjectsRenderer kick={objectsKick} /></Suspense>
+        </>
+      )}
 
       <Suspense fallback={null}><PortalGateLayer /></Suspense>
       {/* World menu trips: a portal a step ahead, the walk in, the travel view, the roll out (WorldTravelDirector). */}

@@ -97,7 +97,7 @@ export function KeepIt() {
 
   const lineStyle: React.CSSProperties = {
     textAlign: 'center', fontSize: compact ? 13 : 15, lineHeight: compact ? 1.1 : 1.3, userSelect: 'none', boxSizing: 'border-box',
-    padding: kit === 'rune' || kit === 'glass' ? 7 : 0,
+    padding: kit === 'terminal' || kit === 'glass' ? 7 : 0,
   }
   return (
     <>

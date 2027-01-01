@@ -5,6 +5,8 @@ import { create } from 'zustand'
 export interface MobileInputSnapshot {
   moveX: number
   moveZ: number
+  /** True from the instant a finger touches the thumbstick until release. */
+  stickActive: boolean
   sprint: boolean
   /** The Jump button is down. */
   jump: boolean
@@ -17,6 +19,7 @@ interface MobileControlsState extends MobileInputSnapshot {
   lookSurface: HTMLCanvasElement | null
   setLookSurface: (element: HTMLCanvasElement | null) => void
   setMove: (moveX: number, moveZ: number) => void
+  setStickActive: (active: boolean) => void
   setSprint: (sprint: boolean) => void
   setJump: (jump: boolean) => void
   clearJumpQueue: () => void
@@ -64,6 +67,7 @@ export function isProbablyMobileDevice(): boolean {
 export const useMobileControls = create<MobileControlsState>((set) => ({
   moveX: 0,
   moveZ: 0,
+  stickActive: false,
   sprint: false,
   jump: false,
   jumpQueued: false,
@@ -71,11 +75,12 @@ export const useMobileControls = create<MobileControlsState>((set) => ({
   setLookSurface: lookSurface => set({ lookSurface }),
   lookActive: false,
   setMove: (moveX, moveZ) => set({ moveX: clampAxis(moveX), moveZ: clampAxis(moveZ) }),
+  setStickActive: (stickActive) => set({ stickActive }),
   setSprint: (sprint) => set({ sprint }),
   setJump: (jump) => set(state => ({ jump, jumpQueued: jump ? true : state.jumpQueued })),
   clearJumpQueue: () => set({ jumpQueued: false }),
   setLookActive: (lookActive) => set({ lookActive }),
-  reset: () => set({ moveX: 0, moveZ: 0, sprint: false, jump: false, jumpQueued: false, lookActive: false }),
+  reset: () => set({ moveX: 0, moveZ: 0, stickActive: false, sprint: false, jump: false, jumpQueued: false, lookActive: false }),
 }))
 
 export function getMobileInputSnapshot(): MobileInputSnapshot {
@@ -83,6 +88,7 @@ export function getMobileInputSnapshot(): MobileInputSnapshot {
   return {
     moveX: state.moveX,
     moveZ: state.moveZ,
+    stickActive: state.stickActive,
     sprint: state.sprint,
     jump: state.jump,
     lookActive: state.lookActive,

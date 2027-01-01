@@ -19,3 +19,33 @@ export function anchorMessage(task, running) {
   const body = task.length > ANCHOR_MAX_CHARS ? `${task.slice(0, ANCHOR_MAX_CHARS)}\n[... cut here: the rest of the message was too long to repeat]` : task;
   return `[Oasis: your context was just compacted, so the older part of this turn is now a summary. Nothing is new here, and parts of it may be done already: check the summary before you repeat an action. Below is the message that started this turn, word for word, with who you are. Keep working on it; do not answer this note.]\n\n${body}`;
 }
+
+/**
+ * Does the run go on after this compaction, so that its task must be put back (Conrad, 31 Dec: on Glimmer the task came
+ * back as a steer after compactions at the END of a run too; Pi then held it and handed it in with the next, unrelated
+ * message, which got "ACK-7" as its answer). Only two compactions are inside a run that continues: one in the middle of a
+ * tool loop (the last answer asked for tools: stopReason 'toolUse'), and one Pi makes to retry a turn that overflowed
+ * (willRetry). One after the final answer, one before a new prompt (that prompt comes after it, whole) and one asked for
+ * by the engine (manual) need nothing.
+ */
+export function anchorWanted({ running = false, reason = null, willRetry = false, lastStop = null } = {}) {
+  if (!running || reason === 'manual') return false;
+  return willRetry === true || lastStop === 'toolUse';
+}
+
+const COMPACT_INT = /^\d{1,7}$/;
+/**
+ * Pi's own compaction settings for one session, from the engine (pi-context.js piCompactionPlan): { reserveTokens,
+ * keepRecentTokens } for its settings.json, or null (Pi's defaults: 16,384 and 20,000). Both numbers or none; the trigger
+ * (window - reserve) must leave at least 8,192 tokens, and what is kept must be smaller than the trigger.
+ */
+export function piCompactionSettings(env = {}, contextWindow = null) {
+  const r = String(env.OASIS_PI_COMPACT_RESERVE ?? '').trim();
+  const k = String(env.OASIS_PI_COMPACT_KEEP ?? '').trim();
+  if (!COMPACT_INT.test(r) || !COMPACT_INT.test(k)) return null;
+  const reserveTokens = Number(r);
+  const keepRecentTokens = Number(k);
+  if (reserveTokens < 1024 || keepRecentTokens < 1024) return null;
+  if (Number.isFinite(contextWindow) && contextWindow > 0 && (contextWindow - reserveTokens < 8192 || keepRecentTokens >= contextWindow - reserveTokens)) return null;
+  return { reserveTokens, keepRecentTokens };
+}

@@ -115,7 +115,7 @@ export const FINGER_CONTROLS: ReadonlyArray<{ what: string; how: string }> = [
   { what: 'Walk', how: 'Hold the round stick at the bottom left and push it where you want to go.' },
   { what: 'Look around', how: 'Drag anywhere on the world.' },
   { what: 'Closer or further', how: 'Pinch with two fingers.' },
-  { what: 'Run', how: 'Hold Dash while you walk.' },
+  { what: 'Run', how: 'Hold Run while you walk.' },
   { what: 'Jump, dance, wave', how: 'The Jump and Emote buttons at the bottom right.' },
   { what: 'Build', how: 'Spells on the left, then Build. Pick a thing and tap Place.' },
   { what: 'Go to another world', how: 'Walk into a glowing door, or tap World on the left.' },
@@ -339,10 +339,21 @@ function GlossaryTab() {
   )
 }
 
-/** Help on a phone: the tabs and the two button rows take less room (the forged plates are made for a desktop), so the keys are in view. */
+/** Help panel theme readability & single-row tabs across all four themes (Forged stays untouched). */
 const HELP_PHONE_CSS = `
+[data-help-panel] .kit-tabs { flex-wrap: nowrap; gap: 4px; }
+[data-help-panel] .kit-tab { flex: 0 1 auto; padding: 7px 9px; font-size: 10.5px; letter-spacing: 0.06em; }
+[data-help-panel] [data-kit-style="parchment"] :is(.text-white\\/75, .text-white\\/85, .text-gray-100, .text-gray-200, .text-gray-300) { color: #241508 !important; }
+[data-help-panel] [data-kit-style="parchment"] :is(.text-white\\/55, .text-gray-400, .text-gray-500) { color: #4a2e10 !important; }
+[data-help-panel] [data-kit-style="parchment"] .text-purple-300 { color: #5b21b6 !important; }
+[data-help-panel] [data-kit-style="parchment"] .text-emerald-300 { color: #065f46 !important; }
+[data-help-panel] [data-kit-style="parchment"] .text-rose-300 { color: #9f1239 !important; }
+[data-help-panel] [data-kit-style="parchment"] kbd { background: rgba(255,250,236,0.78) !important; color: #241508 !important; border-color: rgba(107,68,35,0.58) !important; }
+[data-help-panel] [data-kit-style="parchment"] :is([data-help-replay-quests], [data-help-open-skills]) { border-color: rgba(107,68,35,0.42) !important; background: rgba(255,250,236,0.48) !important; }
+[data-help-panel] [data-kit-style="terminal"] :is([data-help-replay-quests], [data-help-open-skills]) { border-color: rgba(34,197,94,0.45) !important; background: #07140c !important; border-radius: 0 !important; }
+[data-help-panel] [data-kit-style="terminal"] kbd { background: #030805 !important; color: #86efac !important; border-color: #22c55e !important; border-radius: 0 !important; }
 @media (max-width: 700px), (max-height: 480px) and (pointer: coarse) {
-  [data-help-panel] .kit-tabs { gap: 3px; }
+  [data-help-panel] .kit-tabs { gap: 3px; flex-wrap: wrap; }
   [data-help-panel] .kit-tab { padding: 8px 6px !important; font-size: 10px; letter-spacing: 0.05em; }
   [data-help-panel] [data-help-replay-quests] { flex-wrap: wrap; }
   [data-help-panel] [data-help-replay-quests] > span { flex: 1 1 100%; }
@@ -354,6 +365,7 @@ const HELP_PHONE_CSS = `
   [data-help-panel] [data-help-controls] > div:first-child { flex-wrap: wrap; }
   [data-help-panel] [data-help-controls] > div:first-child > span { flex: 1 1 100%; }
   [data-help-panel] .kit-btn { padding: 8px 14px 7px; }
+  [data-help-panel] .kit-btn[data-kit-style="forged"] { padding: 10px 22px 9px; }
 }
 `
 

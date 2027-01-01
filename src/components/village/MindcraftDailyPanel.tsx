@@ -303,7 +303,7 @@ function WhereTimeWent({ snapshot, liveSeconds }: { snapshot: WorkSnapshot; live
   const day = snapshot.summary
   if (!day) return null
   const agents = day.agentHours.agents.map(a => ({ key: a.key, name: a.name, seconds: a.totalSeconds, xp: a.xp }))
-  const siliconList = siliconRows(agents, live.working, now)
+  const siliconList = siliconRows(agents, live.working, now, undefined, live.sleeps)
   const carbonTotal = Math.max(day.seconds, liveSeconds)
   const siliconTotal = Math.max(day.agentHours.totalSeconds, live.agents)
   return (

@@ -11,8 +11,11 @@ data/questions/
 data/agent-engine.threads/
 data/agent-engine.pi-sessions/
 prisma/data/
-# what you conjure stays yours; only the four benchmark worlds' and the plaza's models are part of the package
+# Keep personal creations private. Track only the models supplied with the welcome worlds.
 public/conjured/*
+!public/conjured/demo-suns-keyhole.glb
+!public/conjured/demo-kintsugi-moon-2.glb
+!public/conjured/demo-upfall.glb
 !public/conjured/anorak-solstice-observatory.glb
 !public/conjured/debugger-amethyst-choir-2.glb
 !public/conjured/demo-sea-above.glb

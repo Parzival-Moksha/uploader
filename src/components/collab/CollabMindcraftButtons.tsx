@@ -62,7 +62,7 @@ export function CollabMindcraftButtons() {
           <div className="text-[15px] font-bold tabular-nums">{stats ? `${clock(carbonTotal)} · ${stats.users.length} people` : 'people'}</div>
         </button>
       </div>
-      <div className="pointer-events-none fixed bottom-3 right-3 z-[calc(var(--z-hud)_+_10)] flex flex-col items-end max-[700px]:bottom-auto max-[700px]:top-[64px]" data-collab-mindcraft="silicon">
+      <div className="pointer-events-none fixed bottom-3 right-3 z-[calc(var(--z-hud)_+_10)] flex flex-col items-end max-[700px]:bottom-auto max-[700px]:top-[calc(var(--oasis-mobile-top-right-clear,60px)_+_4px)]" data-collab-mindcraft="silicon">
         {open === 'silicon' && (
           <div className={DRAWER} data-collab-mindcraft-drawer="silicon">
             <div className="text-[11px] font-black uppercase tracking-[0.18em] text-purple-200/80">Silicon: every agent</div>

@@ -19,6 +19,9 @@ import { join } from 'path'
 import sharp from 'sharp'
 
 import { SLIDE_USED_MAX_AGE_MS, usedMaxAgeMs } from './slide-retention'
+import { isDeckId, slidesRoot } from './slide-paths'
+import { sweepWorldAudiencePlans } from './slide-audience-plan'
+import type { AppliedSlideStudio } from './powerpoint-studio-contract'
 
 export const SLIDE_UPLOAD_MAX_BYTES = 1_900_000
 export const SLIDE_WEB_MAX = 40
@@ -29,23 +32,12 @@ export const SLIDE_OPEN_DECKS_PER_OWNER = 4
 export const SLIDE_MAX_DECKS = 400
 export const SLIDE_UNUSED_MAX_AGE_MS = 3 * 3_600_000
 
-export { SLIDE_USED_MAX_AGE_MS, usedMaxAgeMs }
+export { SLIDE_USED_MAX_AGE_MS, usedMaxAgeMs, isDeckId, slidesRoot }
 
-const DECK_ID = /^[a-f0-9]{16}$/
 const SLIDE_FILE = /^\d{3}\.jpg$/
-
-export function isDeckId(value: unknown): value is string {
-  return typeof value === 'string' && DECK_ID.test(value)
-}
 
 export function isSlideFile(value: unknown): value is string {
   return typeof value === 'string' && SLIDE_FILE.test(value)
-}
-
-export function slidesRoot(): string {
-  if (process.env.OASIS_SLIDES_DIR) return process.env.OASIS_SLIDES_DIR
-  if (process.env.OASIS_DATA_DIR) return join(process.env.OASIS_DATA_DIR, 'slides')
-  return join(process.cwd(), 'data', 'slides')
 }
 
 /** Total disk the slide decks may use; refuse new pictures past it. */
@@ -71,7 +63,7 @@ function ownerHash(owner: string): string {
   return createHash('sha256').update(`slides:${owner}`).digest('hex').slice(0, 32)
 }
 
-export type DeckResult = { worldUrl: string; qrUrl?: string; worldName: string; slideCount: number }
+export type DeckResult = { worldId?: string; worldUrl: string; qrUrl?: string; worldName: string; slideCount: number; appliedStudio?: AppliedSlideStudio }
 type DeckMeta = { owner: string; created: number; used: boolean; usedAt?: number; result?: DeckResult }
 
 async function readMeta(deckId: string): Promise<DeckMeta | null> {
@@ -116,23 +108,43 @@ function usedExpired(meta: DeckMeta, now: number): boolean {
   return max > 0 && now - (meta.usedAt ?? meta.created) > max
 }
 
-/** Removes decks that never became a world (and any older than the limit that were abandoned half-way), and built ones past the keep limit if one is set. */
+/** Removes decks that never became a world (and any older than the limit that were abandoned half-way), built ones past the keep limit if one is set, and expired presenter audience plans under slides/plans/. */
 export async function sweepSlides(now = Date.now()): Promise<number> {
   let removed = 0
   let names: string[] = []
-  try { names = await readdir(slidesRoot()) } catch { return 0 }
+  const root = slidesRoot()
+  try { names = await readdir(root) } catch { return 0 }
+  const activeWorldIds = new Set<string>()
+  const activeDeckIds = new Set<string>()
+  const expiredWorldIds = new Set<string>()
+  const expiredDeckIds = new Set<string>()
   for (const name of names) {
     if (!isDeckId(name)) continue
     const meta = await readMeta(name)
-    const created = meta?.created ?? (await stat(join(slidesRoot(), name)).then(s => s.mtimeMs).catch(() => now))
-    if (meta?.used && !usedExpired(meta, now)) continue
+    const created = meta?.created ?? (await stat(join(root, name)).then(s => s.mtimeMs).catch(() => now))
+    if (meta?.used && !usedExpired(meta, now)) {
+      activeDeckIds.add(name)
+      if (meta.result?.worldId) activeWorldIds.add(meta.result.worldId)
+      continue
+    }
     if (meta?.used || now - created > SLIDE_UNUSED_MAX_AGE_MS) {
-      await rm(join(slidesRoot(), name), { recursive: true, force: true }).catch(() => {})
+      await rm(join(root, name), { recursive: true, force: true }).catch(() => {})
       removed += 1
+      expiredDeckIds.add(name)
+      if (meta?.result?.worldId) expiredWorldIds.add(meta.result.worldId)
+    } else {
+      activeDeckIds.add(name)
     }
   }
+  const removedPlans = await sweepWorldAudiencePlans({
+    now,
+    activeWorldIds,
+    activeDeckIds,
+    expiredWorldIds,
+    expiredDeckIds,
+  })
   if (removed) usageCache = null
-  return removed
+  return removed + removedPlans
 }
 
 let lastSweep = 0

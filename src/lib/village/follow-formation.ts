@@ -1,4 +1,4 @@
-import { floorAt, HEAD, RADIUS, standingClear, STEP, type SolidQuery } from '../forge/solids'
+import { floorAt, groundCarriesAt, HEAD, RADIUS, standingClear, STEP, supportFloorAt, type SolidQuery } from '../forge/solids'
 import { chaseSpeed, FOLLOW, followerGoes, makesRoom, segmentGap, settleFollower, startAside, stepAside, trackOwner, turnToward, VISIT, type FollowState, type FollowTarget, type VisitSpot } from './village-follow'
 
 const PITCH = 1.6
@@ -61,7 +61,8 @@ export function chooseVisitPlace<T extends { found: boolean }>(search: (ownerGap
 /** A raised deck with terrain far below it is an edge too. Never treat a lower floor as a step. */
 function supported(solids: SolidQuery, x: number, z: number, y: number, terrain: (x: number, z: number) => number) {
   const floor = floorAt(solids, x, z, y)
-  const ground = solids.groundless ? -Infinity : terrain(x, z)
+  const terrainY = terrain(x, z)
+  const ground = groundCarriesAt(solids, x, z, terrainY) ? terrainY : -Infinity
   const h = Math.max(floor ?? -Infinity, ground)
   return Math.abs(y - h) <= STEP + 0.15 && standingClear(solids, x, z, h)
 }
@@ -159,8 +160,10 @@ export class FollowFormation {
       // Face back down the deck at once on a U-turn so the lead agent can yield.
       const keepAxis = solids && this.singleFile && !changed && Math.abs(Math.sin(facing - this.yaw)) > 0.5
         && !supported(solids, owner.x - BACK * Math.sin(facing), owner.z - BACK * Math.cos(facing), y, terrain)
+      const behindX = owner.x - BACK * Math.sin(facing)
+      const behindZ = owner.z - BACK * Math.cos(facing)
       const behindMissing = !!solids?.groundless
-        && floorAt(solids, owner.x - BACK * Math.sin(facing), owner.z - BACK * Math.cos(facing), y + 1) === null
+        && supportFloorAt(solids, behindX, behindZ, y + 1, terrain(behindX, behindZ)) === null
       const turned = Math.cos(facing - this.yaw) < (this.singleFile ? -0.85 : -0.3)
       if (changed || turned || (behindMissing && !keepAxis)) this.yaw = facing
       else if (!keepAxis) this.yaw = turnToward(this.yaw, facing, 1.15 * Math.min(dt, 0.1))
@@ -170,7 +173,8 @@ export class FollowFormation {
       if (solids) {
         for (const back of [0, BACK]) {
           const x = owner.x - back * fx, z = owner.z - back * fz
-          const h = floorAt(solids, x, z, y + back * 0.4) ?? (solids.groundless ? y : terrain(x, z))
+          const terrainY = terrain(x, z)
+          const h = floorAt(solids, x, z, y + back * 0.4) ?? (groundCarriesAt(solids, x, z, terrainY) ? terrainY : y)
           for (const sign of [-1, 1]) {
             while (columns > 1) {
               const offset = sign * ((columns > 2 ? INNER + PITCH : INNER) + RADIUS)

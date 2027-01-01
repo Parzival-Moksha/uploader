@@ -3,6 +3,8 @@ import 'server-only'
 import { prisma } from '@/lib/db'
 import { DEFAULT_XP_AWARDS, PROFILE_CHANGE_STEPS, levelFromXp, type XpAction } from '@/lib/xp'
 import { profileFollowsMindcraft, profileXp } from '@/lib/profile-xp'
+import { awardQuestXp } from '@/lib/work-vow-server'
+import { canClaimWelcomeStepOnLocal, ensureWelcomeMissionsIfFresh, markWelcomeMissionDone, welcomeStepTitle } from '@/lib/first-quests/welcome-missions-server'
 import { isHostedProfileDefaults, starterAvatar3dUrl, starterDisplayName } from '@/lib/profile-defaults'
 
 export interface ServerXpResult {
@@ -114,8 +116,25 @@ export async function awardXpActionToUser(userId: string, action: XpAction | str
 export async function awardFirstStepXp(userId: string, step: string): Promise<ServerXpResult & { claimed: boolean }> {
   const awarded = `FIRST_STEP:${step}`
   const xpGained = (PROFILE_CHANGE_STEPS as readonly string[]).includes(step) ? DEFAULT_XP_AWARDS.PROFILE_CHANGE : DEFAULT_XP_AWARDS.QUEST_STEP_COMPLETE
-  // The local Oasis: XP is Mindcraft's, nothing is booked (as awardXpToUser).
-  if (profileFollowsMindcraft()) return { ...(await awardXpToUser(userId, xpGained, awarded)), claimed: false }
+  // The local Oasis: book each newcomer step once ever into Mindcraft's one ledger (same 25 XP as online)
+  // and mark the matching default welcome mission done in Mindcraft if seeded for this fresh install.
+  // Existing players (the owner included) never receive welcome missions or extra welcome XP.
+  if (profileFollowsMindcraft()) {
+    await ensureWelcomeMissionsIfFresh().catch(() => {})
+    const eligible = await canClaimWelcomeStepOnLocal(step)
+    if (!eligible) {
+      const { xp: total } = await profileXp(0)
+      const level = levelFromXp(total)
+      return { success: true, awarded, xp: 0, xpGained: 0, totalXp: total, level, oldLevel: level, leveledUp: false, levelUp: false, claimed: false }
+    }
+    const { awarded: claimed, total } = await awardQuestXp({ id: `first-step:${step}`, title: welcomeStepTitle(step), xp: xpGained })
+    await markWelcomeMissionDone(step).catch(() => {})
+    const paid = claimed ? xpGained : 0
+    const level = levelFromXp(total)
+    const oldLevel = claimed ? levelFromXp(Math.max(0, total - paid)) : level
+    const up = claimed && level > oldLevel
+    return { success: true, awarded, xp: paid, xpGained: paid, totalXp: total, level, oldLevel, leveledUp: up, levelUp: up, claimed }
+  }
   try {
     const { profile, oldLevel, newLevel } = await prisma.$transaction(async tx => {
       await tx.playerAchievement.create({ data: { userId, achievementId: `first-step:${step}`, source: 'first-quests' } })

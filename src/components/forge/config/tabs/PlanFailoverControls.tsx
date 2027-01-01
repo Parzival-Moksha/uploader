@@ -23,8 +23,8 @@ function badgeClass(kit: ReturnType<typeof useKitStyle>): string {
   if (kit === 'parchment') {
     return 'inline-flex shrink-0 items-center rounded border border-[#8b2500]/45 bg-[#8b2500]/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#7a1e00]'
   }
-  if (kit === 'rune') {
-    return 'inline-flex shrink-0 items-center rounded border border-[#d6b274]/55 bg-[#4a3418]/75 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#f7dca2]'
+  if (kit === 'terminal') {
+    return 'inline-flex shrink-0 items-center rounded-none border border-[#fbbf24]/70 bg-[#1a1405] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#fde68a]'
   }
   if (kit === 'forged') {
     return 'inline-flex shrink-0 items-center rounded border border-[#c9a256]/55 bg-[#332714]/85 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#f3d48c]'

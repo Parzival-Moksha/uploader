@@ -16,10 +16,10 @@ const once = <T,>(make: (style: MenuStyleId) => T) => {
 
 // ── the beam ────────────────────────────────────────────────────────────────────────────────────────
 
-/** Forged: molten gold with sparks. Rune: blue light in slow steps. Parchment: gold ink with a woad thread. Glass: clear light that splits. */
+/** Forged: molten gold with sparks. Terminal: phosphor green beam with amber thread. Parchment: gold ink with a woad thread. Glass: clear light that splits. */
 const BEAMS: Record<MenuStyleId, { core: Tint; edge: Tint; threads: [Tint, Tint]; pattern: number }> = {
   forged: { core: [4.2, 2.5, 0.9], edge: [2.6, 0.6, 0.06], threads: [[3.6, 1.5, 0.25], [3.6, 1.5, 0.25]], pattern: 0 },
-  rune: { core: [1.8, 3.4, 4.6], edge: [0.08, 0.7, 2.6], threads: [[0.4, 2.2, 4.2], [0.4, 2.2, 4.2]], pattern: 1 },
+  terminal: { core: [0.9, 4.4, 1.7], edge: [0.06, 1.9, 0.48], threads: [[0.35, 3.6, 1.2], [3.6, 2.4, 0.25]], pattern: 1 },
   parchment: { core: [3.4, 2.5, 1.2], edge: [1.5, 0.75, 0.16], threads: [[2.6, 1.6, 0.4], [0.12, 0.5, 1.9]], pattern: 2 },
   glass: { core: [3.2, 3.6, 4], edge: [0.5, 1.7, 2.9], threads: [[3, 0.8, 2.2], [0.5, 2.8, 2.2]], pattern: 3 },
 }
@@ -164,10 +164,10 @@ const MEDALS: Record<MenuStyleId, { build: (forge: Forge) => void; arrow: Tint }
       for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2 + Math.PI / 8; forge.add(new THREE.OctahedronGeometry(0.05, 1), i % 2 ? SAPPHIRE : GOLD, { polished: true, move: at(Math.cos(a) * 0.89, Math.sin(a) * 0.89, 0.13) }) }
     },
   },
-  rune: {
+  terminal: {
     arrow: RUNE_BLUE,
     build(forge) {
-      forge.add(disc(8, Math.PI / 8), STONE, { move: face }).add(plate(8, Math.PI / 8), [0.05, 0.05, 0.055], { move: face, polished: true })
+      forge.add(disc(8, Math.PI / 8), STONE, { move: face }).add(plate(8, Math.PI / 8), [0.02, 0.05, 0.03], { move: face, polished: true })
       const h = hoop(0.82, 0.035, 0.11, 8, 4)
       forge.add(h.shape, BRONZE, { polished: true, move: at(0, 0, 0.11, [0, 0, Math.PI / 8]) })
       for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; forge.add(new THREE.BoxGeometry(0.035, 0.16, 0.03), RUNE_BLUE, { polished: true, move: at(Math.cos(a) * 0.86, Math.sin(a) * 0.86, 0.12, [0, 0, a + (i % 2 ? 0.7 : -0.7)]) }) }
@@ -249,10 +249,10 @@ export const medals = once<{ Q: Medal; E: Medal }>(style => {
 
 // ── written things ──────────────────────────────────────────────────────────────────────────────────
 
-const FONTS: Record<MenuStyleId, string> = { forged: 'Cinzel, Georgia, serif', rune: 'Cinzel, Georgia, serif', parchment: 'Cinzel, Georgia, serif', glass: '"Space Grotesk", system-ui, sans-serif' }
+const FONTS: Record<MenuStyleId, string> = { forged: 'Cinzel, Georgia, serif', terminal: '"JetBrains Mono", Consolas, monospace', parchment: 'Cinzel, Georgia, serif', glass: '"Space Grotesk", system-ui, sans-serif' }
 const WORDS: Record<MenuStyleId, { letter: string; glow: string; text: string; back: [string, string]; line: string; inner: string; key: string; keyText: string; round: number }> = {
   forged: { letter: '#ffe3a0', glow: 'rgba(255,150,40,0.8)', text: '#f3dca6', back: ['#2b2a2e', '#0e0d10'], line: '#c08a35', inner: 'rgba(255,220,150,0.22)', key: '#46361a', keyText: '#ffe7b0', round: 10 },
-  rune: { letter: '#bfefff', glow: 'rgba(60,170,255,0.95)', text: '#dbe6ea', back: ['#4a4743', '#242220'], line: '#a8763d', inner: 'rgba(120,210,255,0.35)', key: '#12222c', keyText: '#a9e8ff', round: 4 },
+  terminal: { letter: '#4ade80', glow: 'rgba(74,222,128,0.9)', text: '#b8f8c8', back: ['#07140c', '#030805'], line: '#22c55e', inner: 'rgba(34,197,94,0.32)', key: '#1a1405', keyText: '#fde68a', round: 0 },
   parchment: { letter: '#3b2108', glow: 'rgba(255,244,214,0.9)', text: '#3a230b', back: ['#ecd9ae', '#d3b57b'], line: '#6e4418', inner: 'rgba(120,70,20,0.4)', key: '#6e4418', keyText: '#fbe9c2', round: 10 },
   glass: { letter: '#f2fbff', glow: 'rgba(120,215,255,0.95)', text: '#eef8ff', back: ['rgba(26,40,58,0.78)', 'rgba(12,20,32,0.82)'], line: 'rgba(200,235,255,0.75)', inner: 'rgba(255,255,255,0.14)', key: 'rgba(150,215,255,0.3)', keyText: '#ffffff', round: 26 },
 }

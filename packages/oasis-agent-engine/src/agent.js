@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanEnv, spawnClaude, onLines } from './claude.js';
+import { cleanKeptContextWindows } from './context-window.js';
 import { Normalizer, STATUS, clipDeep, summarizeTool } from './normalize.js';
 import { meAllowRules, memoryAllowRules, memoryDirFor, projectKey } from './memory.js';
 /** me.mjs, as the who-you-are note names it (index.js ME_SCRIPT): forward slashes. */
@@ -43,7 +44,7 @@ import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, isVoiceKey, villageNoteFor, 
 import { outcomeForRoster, restoreOutcome, restoreParked, statusForOutcome } from './outcome.js';
 import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
 import { normalizeSchedule } from './schedule.js';
-import { CLI, limitFrom } from './accounts.js';
+import { CLI, limitFrom, modelFamily, MODEL_LIMIT } from './accounts.js';
 import { networkFailureFrom, waitWords } from './network.js';
 import { buildEndLine, buildRefusedLine, buildWorldCallProblem, cleanBuilding, cleanBuildProfile } from './build.js';
 import { ONLINE_MISSION_TOOLS, onlineMissionToolRefusal } from './online-mission.js';
@@ -59,7 +60,7 @@ export function autocompactValue(v) {
   return Number.isInteger(n) && n >= 100_000 && n <= 1_000_000 ? n : null;
 }
 
-export const LIMIT_RESUME_TEXT = 'Your last turn was cut off: the Claude account it ran on reached its usage limit. You now run on another account. Carry on from where you stopped.';
+export const LIMIT_RESUME_TEXT = 'Your last turn was cut off because the login could not run this model. Carry on from where you stopped.';
 /** After the internet came back (network.js). */
 export const NET_RESUME_TEXT = 'Your last turn was cut off: this PC lost its internet connection, and it is back now. Carry on from where you stopped.';
 
@@ -166,6 +167,7 @@ export class Agent {
     // Its Claude account (accounts.js): a pin from the roster (null: the village's choice), and the one its process runs on.
     this.accountPin = typeof spec.account === 'string' && spec.account ? spec.account : null;
     this.accountId = null;
+    this.creditFamily = modelFamily(spec.creditFamily);
     /** What a refusal in the running turn said ({kind, resetsAt, window}): failover once the turn has ended. */
     this.limitHit = null;
     /** The turn running now died on the network (network.js); the engine decides at its end. */
@@ -203,6 +205,7 @@ export class Agent {
     // Its own auto-compact window (the CLI's --autocompact; Anorak 3 Dec: a thread re-read at 800K on every turn is what
     // burns the week): 'auto' or 100k..1M tokens; none = the CLI's default (compact near the end of the window).
     this.autocompact = autocompactValue(spec.autocompact);
+    this.keptContextWindows = cleanKeptContextWindows(spec.keptContextWindows);
     // Warm compaction (warm-compact.js; Anorak 8 Dec): off unless switched on for this agent. turnEndedAt: when its last
     // turn ended; warmCompactFor: the pause a warm compaction was already asked for.
     this.warmCompact = spec.warmCompact === true;
@@ -323,19 +326,29 @@ export class Agent {
       allowedTools: this.allowedTools,
       allowedOnly: this.allowedOnly,
       autocompact: this.autocompact,
+      contextWindow: this.autocompact,
+      contextWindowPending: Boolean(this.restartPending && this.turnRunning),
+      pendingContextWindow: null,
       warmCompact: this.warmCompact,
       compactPending: Boolean(this.compactPending),
       locked: this.locked,
       allowRules: this.allowRules,
-      parked: this.parked ? { until: this.parked.until } : null,
+      parked: this.parked ? { until: this.parked.until, movingTo: this.switchingNow ? this.bookedMove?.runtime || this.switchingNow.to : null } : null,
       offline: this.offline && !this.offline.unsure ? { since: this.offline.since, reason: this.offline.reason } : null,
       bookedMove: this.bookedMove || null,
       planHome: homeView(this.planHome),
     };
   }
 
+  // A default/alias can resolve differently from its spelling. Keep a refused family through
+  // a process/account switch and roster restore until the CLI tells us what it runs again.
+  get accountModel() {
+    const chosen = modelFamily(this.building?.model || this.model);
+    return this.creditFamily || (chosen && !['default', 'best', 'opusplan'].includes(chosen) ? chosen : modelFamily(this.norm.model) || chosen || 'default');
+  }
+
   rosterEntry() {
-    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.freshSince ? { freshSince: this.freshSince } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.warmCompact ? { warmCompact: true } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.buildProfile ? { buildProfile: this.buildProfile } : {}), ...(this.building ? { building: this.building } : {}), ...(this.buildFor ? { buildFor: this.buildFor } : {}), ...(this.pastBuilds.length ? { pastBuilds: this.pastBuilds } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}), ...(this.parked ? { parked: this.parked } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.effectivePermissionMode || this.resolvedEffort ? { ranWith: { mode: this.effectivePermissionMode, effort: this.resolvedEffort } } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...lateForRoster(this), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.planHome ? { planHome: this.planHome } : {}), ...(this.stretches.length ? { stretches: this.stretches } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}), ...(this.droppedJobs.length ? { droppedJobs: this.droppedJobs } : {}) };
+    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.freshSince ? { freshSince: this.freshSince } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.keptContextWindows ? { keptContextWindows: this.keptContextWindows } : {}), ...(this.warmCompact ? { warmCompact: true } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.buildProfile ? { buildProfile: this.buildProfile } : {}), ...(this.building ? { building: this.building } : {}), ...(this.buildFor ? { buildFor: this.buildFor } : {}), ...(this.pastBuilds.length ? { pastBuilds: this.pastBuilds } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}), ...(this.parked ? { parked: this.parked } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.effectivePermissionMode || this.resolvedEffort ? { ranWith: { mode: this.effectivePermissionMode, effort: this.resolvedEffort } } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}), ...(this.creditFamily ? { creditFamily: this.creditFamily } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...lateForRoster(this), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.planHome ? { planHome: this.planHome } : {}), ...(this.stretches.length ? { stretches: this.stretches } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}), ...(this.droppedJobs.length ? { droppedJobs: this.droppedJobs } : {}) };
   }
 
   /** Nothing running, nothing queued, no decision open: a scheduled wake-up may go out now. */
@@ -589,7 +602,8 @@ export class Agent {
         if (!this.permissionMode && d.current_permission_mode) { this.effectivePermissionMode = d.current_permission_mode; this.modeRemembered = false; }
         await this.readEffort();
         this.emit('meta', { models: this.meta.models, subscription: this.meta.subscription, claudeCodeVersion: this.meta.version, permissionMode: d.current_permission_mode, resolvedEffort: this.resolvedEffort });
-        if (this.moveNote) await this.refreshContext(); // it just moved here: its own start is known before its first message, at no cost
+        // Zero-cost context read on start/resume so the panel shows the real maxTokens Claude Code is running with.
+        await this.refreshContext().catch(() => null);
       }
     });
   }
@@ -683,6 +697,7 @@ export class Agent {
       default: break;
     }
     if (msg.type === 'system' && msg.subtype === 'init') {
+      if (this.creditFamily && modelFamily(msg.model) && modelFamily(msg.model) !== this.creditFamily) this.creditFamily = null;
       if (!this.turnRunning) this.turnSince = Date.now();
       this.turnRunning = true;
       if (!this.turnOpenAt) { this.turnOpenAt = Date.now(); this.persist(); }
@@ -704,8 +719,18 @@ export class Agent {
     // the end of the turn. Only usage_limit_reached / model_requires_usage_credits count: never a 529 or the network.
     if (msg.type === 'rate_limit_event' && this.accountId) this.hub.recordRateLimit?.(this.accountId, msg.rate_limit_info);
     const limit = limitFrom(msg);
-    if (limit && this.turnRunning) {
+    if (limit?.kind === MODEL_LIMIT && msg.parent_tool_use_id) {
+      // The helper may spend a different model. Consume only a pending reset, never a
+      // confirmed main refusal. A synthetic helper error cannot identify a family.
+      const pending = this.limitHit?.rejectedOnly ? this.limitHit : null;
+      if (pending) this.limitHit = null;
+      if (limit.model && this.accountId) this.hub.onHelperLimit?.(this.accountId, {
+        ...limit, resetsAt: pending?.resetsAt ?? null, window: pending?.window ?? null,
+      });
+      if (msg.type === 'result') return; // the main turn is still running
+    } else if (limit && this.turnRunning) {
       const prev = this.limitHit;
+      if (limit.kind === MODEL_LIMIT) this.creditFamily = modelFamily(limit.model) || this.creditFamily || modelFamily(this.norm.model) || this.accountModel;
       if (limit.kind || prev) this.limitHit = { kind: limit.kind || prev?.kind || null, resetsAt: limit.resetsAt || prev?.resetsAt || null, window: limit.window || prev?.window || null };
       else this.limitHit = { kind: null, resetsAt: limit.resetsAt, window: limit.window, rejectedOnly: true };
     }
@@ -1133,9 +1158,10 @@ export class Agent {
     if (this.proc) {
       this.restartPending = true;
       if (this.turnRunning || this.pendingUser.size) applied = 'after this turn';
-      else { applied = 'now'; this.kill(); }
+      else { applied = 'now'; this.lastContext = null; this.kill(); }
     }
-    return { autocompact: this.autocompact, applied };
+    this.emit('contextWindow', { contextWindow: this.autocompact, applied });
+    return { autocompact: this.autocompact, contextWindow: this.autocompact, applied };
   }
 
   async refreshContext() {
@@ -1226,10 +1252,13 @@ export class Agent {
       return { uuid: opts.uuid, parked: true };
     }
     // Moving: the message is in the journal, and the harness it moves to sends it.
-    if (this.isGone()) return { uuid: opts.uuid, parked: true };
+    if (this.isGone()) {
+      if (this.switchingNow && this.hub.isCurrent?.(this) !== false) sayWaiting(this, text, opts, WAIT_WHY.move);
+      return { uuid: opts.uuid, parked: true };
+    }
     // Every account out (accounts.js): the message waits in the journal; the engine delivers it when one comes back.
-    if (this.hub.allAccountsOut?.()) {
-      this.park(this.hub.firstAccountReset?.() || null, false);
+    if (this.hub.allAccountsOut?.(this)) {
+      this.park(this.hub.firstAccountReset?.(this) || null, false);
       // In his thread at once, marked as waiting for fuel (waiting.js), not gone until it goes out.
       sayWaiting(this, text, opts, WAIT_WHY.fuel, this.parked?.until ?? null);
       // Its reset time is only a forecast: someone wants this agent now, so ask the accounts (it goes on if one is back).
@@ -1261,7 +1290,7 @@ export class Agent {
       const want = this.hub.chooseAccount(this);
       if (want && want.id !== this.accountId) {
         let busy = await this.helpers();
-        if (busy.length && this.hub.accountUsable?.(this.accountId)) {
+        if (busy.length && this.hub.accountUsable?.(this.accountId, this)) {
           if (this.helpersHeldFor !== want.id) {
             this.helpersHeldFor = want.id;
             this.hub.log(`[${this.name}] stays on ${this.hub.accountLabel?.(this.accountId) || this.accountId} while its helpers finish (${busy.join(', ')}); it moves to ${want.label} after them`);
@@ -1525,7 +1554,7 @@ export class Agent {
     if (off && this.chromeOffOn !== account.id) {
       this.chromeOffOn = account.id;
       const label = this.hub.accountLabel ? this.hub.accountLabel(account.id) : account.id;
-      const back = this.hub.accountBackAt ? this.hub.accountBackAt(CLI) : null;
+      const back = this.hub.accountBackAt ? this.hub.accountBackAt(CLI, this) : null;
       const when = back ? ` until about ${new Date(back).toTimeString().slice(0, 5)}` : '';
       this.chromeNote = `[Oasis account: Claude in Chrome is not available in this session for now. It runs on ${label}, a token account, and Chrome tools only exist on the full login, which is out of usage${when}. Leave the browser work for later or say what you need from it; Chrome comes back by itself when the full login has usage again.]`;
       this.emit('notice', { subtype: 'accounts', text: `Claude in Chrome is off while this agent runs on ${label}: Chrome tools only exist on the full login, which is out of usage${when}. It moves back by itself when that login has usage again.` });
@@ -1564,7 +1593,12 @@ export class Agent {
     this.parked = { until, resume: Boolean(resume || was?.resume) };
     if (resume) this.oweCarryOn(LIMIT_RESUME_TEXT);
     const when = until ? new Date(until).toTimeString().slice(0, 5) : 'later';
-    if (!was) this.emit('notice', { subtype: 'accounts', text: `Every Claude account is out of usage: this agent waits until ${when} at the latest, then goes on by itself. The engine checks every 10 minutes, and at once when you write here, in case an account comes back sooner.` });
+    const modelWait = this.hub.modelWait?.(this, until);
+    if (modelWait) {
+      if (!was) this.emit('notice', { subtype: 'accounts', text: modelWait });
+      return this.setStatus(STATUS.ERROR, modelWait);
+    }
+    if (!was) this.emit('notice', { subtype: 'accounts', text: `Every Claude account is out of usage. Messages are queued. Another runtime can take over before Claude refills ${until ? 'at ' : ''}${when}.` });
     this.setStatus(STATUS.ERROR, `every account is out of usage until ${when}`);
   }
 
@@ -1602,7 +1636,7 @@ export class Agent {
   /** An account is back: resume on it, carry on if a turn was cut off, deliver what waited. */
   async unpark() {
     const parked = this.parked;
-    if (!parked || this.isGone()) return { resumed: false, delivered: 0 };
+    if (!parked || this.isGone() || this.hub.allAccountsOut?.(this)) return { resumed: false, delivered: 0 };
     this.parked = null;
     if (parked.resume) this.oweCarryOn(LIMIT_RESUME_TEXT); // parked in the roster of an engine that wrote no note yet
     else if (!this.hub.journal?.queuedFor(this.id).length) { await this.restElsewhere('an account is back'); return { resumed: false, delivered: 0 }; }
@@ -1629,6 +1663,10 @@ export class Agent {
     }
     if (resume) this.oweCarryOn(resumeText);
     const left = journal.queuedFor(this.id).filter((e) => !this.inFlight.has(e.uuid) && !this.pendingUser.has(e.uuid)).slice(0, limit);
+    if (left.length && this.hub.allAccountsOut?.(this)) {
+      this.park(this.hub.firstAccountReset?.(this) || null, resume);
+      return { resumed: false, delivered: 0 };
+    }
     let resumed = false;
     let delivered = 0;
     let wrote = 0;
@@ -1802,9 +1840,10 @@ export class Agent {
     // Only Claude models in a Claude Code villager (models.js; the owner, 2 Dec 07:4x).
     const fit = modelFitsHarness('claude', model, this.meta?.models);
     if (!fit.ok) return { ok: false, error: fit.why };
-    if (!this.proc) { this.model = model; this.persist(); this.emit('model', { model, applied: 'on next start' }); return { ok: true, data: { model } }; }
+    if (!this.proc) { this.creditFamily = null; this.model = model; this.persist(); this.emit('model', { model, applied: 'on next start' }); return { ok: true, data: { model } }; }
     const r = await this.request('set_model', { model });
     if (r.ok) {
+      this.creditFamily = null;
       this.model = model;
       this.persist();
       // Another model can run the same effort setting at another level (or none): report what it runs with now.

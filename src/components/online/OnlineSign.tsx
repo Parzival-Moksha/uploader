@@ -22,8 +22,8 @@ export function whoIsHere(names: readonly string[], hidden: number): string {
  */
 const PHONE_TOP_PX = 124
 const PLACE = 'pointer-events-none fixed z-[calc(var(--z-hud)_+_4)] left-[10.25rem] top-4 flex max-w-[min(340px,calc(100vw-11.5rem))] select-none'
-  + ' max-[700px]:left-[116px] max-[700px]:right-2 max-[700px]:top-[124px] max-[700px]:max-w-none'
-  + ' [@media(max-height:480px)_and_(pointer:coarse)]:top-[124px]'
+  + ' max-[700px]:left-[116px] max-[700px]:right-2 max-[700px]:top-[calc(var(--oasis-mobile-top-right-clear,60px)_+_64px)] max-[700px]:max-w-none'
+  + ' [@media(max-height:480px)_and_(pointer:coarse)]:top-[calc(var(--oasis-mobile-top-right-clear,60px)_+_64px)]'
 
 export function phoneSignTopForWarning(warningBottom: number | null): number | undefined {
   if (warningBottom === null || !Number.isFinite(warningBottom)) return undefined

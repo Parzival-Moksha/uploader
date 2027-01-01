@@ -18,6 +18,7 @@ import { createRechargeTick } from '@/lib/mana-recharge-tick'
 import { manaDanceTakesM } from '@/lib/mana-dance-key'
 import { SpellDock } from './SpellDock'
 import { PhoneDock } from './PhoneDock'
+import { useKitStyle } from '@/components/ui-kit'
 import { DOCK_MEDIA } from '@/lib/spell-dock'
 import type { SpellId } from '@/lib/spellbook'
 import { matchesControl } from '@/lib/controls/keybindings'
@@ -179,6 +180,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
   lockedSpellIds?: readonly SpellId[]
   notInBuild?: Partial<Record<SpellId, string>>
 }) {
+  const kit = useKitStyle()
   const [vitals, setVitals] = useState<PlayerVitals>(DEFAULT_VITALS)
   const [castError, setCastError] = useState<string | null>(null)
   const [recharging, setRecharging] = useState(false)
@@ -502,7 +504,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
     // the total surface it takes. Making sure it doesn't overlap with buttons and other ui elements."). Two thin
     // bars with their numbers, no frame art, no XP or level (Character shows those), no credits (the paid spells
     // show them where they are spent). It never takes a tap. Where it sits: see VITALS_PLACEMENT. ─═̷─
-    <div data-vitals-hud="" className={VITALS_PLACEMENT} style={{ fontFamily: hudFont }}>
+    <div data-vitals-hud="" data-kit-style={kit} className={VITALS_PLACEMENT} style={{ fontFamily: hudFont }}>
       <style>{`
         @keyframes oasisManaRefill {
           from { transform: scaleX(0); }
@@ -512,8 +514,22 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
           0%, 100% { opacity: 0.7; }
           50% { opacity: 1; }
         }
+        [data-vitals-hud][data-kit-style="forged"] [data-vitals-card] { border: 1px solid rgba(201,162,86,0.6); border-radius: 5px; background: linear-gradient(180deg, rgba(34,27,19,0.92), rgba(14,12,10,0.94)); box-shadow: inset 0 1px 0 rgba(255,225,160,0.16), 0 6px 18px rgba(0,0,0,0.55); color: #f6f1e6; }
+        [data-vitals-hud][data-kit-style="forged"] [data-vitals-label] { color: #f1dca8; }
+        [data-vitals-hud][data-kit-style="forged"] [data-vitals-track] { background: rgba(0,0,0,0.55); box-shadow: inset 0 1px 2px #000, 0 0 0 1px rgba(201,162,86,0.35); }
+        [data-vitals-hud][data-kit-style="terminal"] [data-vitals-card] { border: 1px solid #22c55e; border-radius: 0; background: rgba(5,11,7,0.96); box-shadow: inset 0 0 0 1px rgba(34,197,94,0.22), 0 8px 20px rgba(0,0,0,0.72); color: #b8f8c8; font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; }
+        [data-vitals-hud][data-kit-style="terminal"] [data-vitals-label] { color: #fbbf24; }
+        [data-vitals-hud][data-kit-style="terminal"] [data-vitals-track] { background: #030805; box-shadow: inset 0 0 0 1px rgba(34,197,94,0.5); }
+        [data-vitals-hud][data-kit-style="parchment"] [data-vitals-card] { border: 1px solid #6e4a22; border-radius: 4px; background: linear-gradient(180deg, rgba(243,228,194,0.95) 0%, rgba(216,188,134,0.96) 100%); box-shadow: inset 0 1px 0 rgba(255,248,224,0.85), 0 6px 16px rgba(60,35,10,0.38); color: #34230f; }
+        [data-vitals-hud][data-kit-style="parchment"] [data-vitals-label],
+        [data-vitals-hud][data-kit-style="parchment"] [data-vitals-value] { color: #34230f; }
+        [data-vitals-hud][data-kit-style="parchment"] [data-mana-rate],
+        [data-vitals-hud][data-kit-style="parchment"] [data-mana-empty-hint] { color: #0369a1; }
+        [data-vitals-hud][data-kit-style="parchment"] [data-vitals-track] { background: rgba(63,39,12,0.22); box-shadow: inset 0 1px 2px rgba(60,35,10,0.45); }
+        [data-vitals-hud][data-kit-style="glass"] [data-vitals-card] { border: 1px solid rgba(143,211,255,0.42); border-radius: 10px; background: rgba(18,28,40,0.52); box-shadow: 0 10px 26px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.22); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); color: #f4fbff; }
+        [data-vitals-hud][data-kit-style="glass"] [data-vitals-track] { background: rgba(255,255,255,0.16); }
       `}</style>
-      <div className="flex flex-col gap-1 rounded-md bg-black/45 px-2.5 py-1.5 backdrop-blur-sm max-[700px]:gap-0.5 max-[700px]:px-1.5 max-[700px]:py-0.5 [@media(pointer:coarse)]:gap-0.5 [@media(pointer:coarse)]:px-1.5 [@media(pointer:coarse)]:py-0.5">
+      <div data-vitals-card="" className="flex flex-col gap-1 rounded-md bg-black/45 px-2.5 py-1.5 backdrop-blur-sm max-[700px]:gap-0.5 max-[700px]:px-1.5 max-[700px]:py-0.5 [@media(pointer:coarse)]:gap-0.5 [@media(pointer:coarse)]:px-1.5 [@media(pointer:coarse)]:py-0.5">
         <SlimBar tone="hp" value={vitals.hp} max={vitals.maxHp} />
         <SlimBar
           tone="mana"
@@ -524,7 +540,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
           hint={outOfMana ? { desktop: 'Out: hold M', mobile: 'Out: hold Mana' } : null}
         />
         {castError && castError !== 'Not enough mana' ? (
-          <div className="truncate text-[8px] font-bold leading-none text-rose-200">{castError}</div>
+          <div className={`truncate text-[8px] font-bold leading-none ${kit === 'parchment' ? 'text-red-800' : 'text-rose-200'}`}>{castError}</div>
         ) : null}
       </div>
     </div>
@@ -565,13 +581,13 @@ function SlimBar({
   return (
     <div className="min-w-0" data-vitals-bar={tone}>
       <div className="flex items-baseline justify-between gap-1 text-[12px] font-black leading-none text-white/80 max-[700px]:text-[9px] [@media(pointer:coarse)]:text-[9px]">
-        <span className="truncate">
+        <span data-vitals-label="" className="truncate">
           {tone === 'hp' ? 'HP' : 'Mana'}
           {note ? <span data-mana-rate="" className="ml-1 font-mono font-bold text-cyan-200/80">{note}</span> : null}
         </span>
-        <span className="font-mono text-white/90">{Math.round(value)}/{Math.round(max)}</span>
+        <span data-vitals-value="" className="font-mono text-white/90">{Math.round(value)}/{Math.round(max)}</span>
       </div>
-      <div className="relative mt-1 h-3 overflow-hidden rounded-full bg-white/15 max-[700px]:mt-0.5 max-[700px]:h-1.5 [@media(pointer:coarse)]:mt-0.5 [@media(pointer:coarse)]:h-1.5">
+      <div data-vitals-track="" className="relative mt-1 h-3 overflow-hidden rounded-full bg-white/15 max-[700px]:mt-0.5 max-[700px]:h-1.5 [@media(pointer:coarse)]:mt-0.5 [@media(pointer:coarse)]:h-1.5">
         <div className={`absolute inset-y-0 left-0 rounded-full ${fill} transition-[width] duration-150`} style={{ width: `${percent}%` }} />
         {refill && refill.pointPercent > 0 && percent < 100 ? (
           // The next point filling: the bar's edge moves, linear over its interval (started part way).

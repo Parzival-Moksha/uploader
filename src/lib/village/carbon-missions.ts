@@ -14,7 +14,7 @@
 //     # Title
 //     ## What it is … ## Options … ## Recommendation …
 
-import { doneKey, missionDoneAt } from './mission-done'
+import { doneKey, missionDoneAt, type DoneAt, type DoneAtSource } from './mission-done'
 import type { Mission } from './village-missions'
 import { holderOf, parseThread, withoutThread } from '../../../packages/oasis-agent-engine/src/mission-thread.js'
 
@@ -74,6 +74,11 @@ export interface CarbonMission {
   /** Everything under the title. */
   body: string
   markdown: string
+  /** Optional local cover preview URL (populated on gallery and paginated DONE requests). */
+  picturePreviewUrl?: string | null
+  /** Resolved completion date/time and provenance on paginated DONE requests. */
+  doneAt?: DoneAt | null
+  doneSource?: DoneAtSource | null
 }
 
 const num = (value: string | undefined): number | null => {

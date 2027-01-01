@@ -110,7 +110,30 @@ export function browserFrameSandbox(url: string, here?: { origin: string } | nul
   return `${BROWSER_FRAME_SANDBOX} allow-same-origin`
 }
 
+import { sanitizeFormModelUrl } from './spatial-web'
+
 type WithBehaviors = { behaviors?: unknown }
+type WithSpatialWeb = { spatialWebObjects?: unknown }
+
+/**
+ * Strip any spatial-web `modelUrl` that does not point to a shipped local library GLB under `/models/`.
+ * Runs wherever a world is read or saved so tampered external or traversal URLs can never load.
+ */
+export function sanitizeWorldSpatialModelUrls<T extends WithSpatialWeb>(state: T): T {
+  if (!state || !Array.isArray(state.spatialWebObjects)) return state
+  let changed = false
+  const next = state.spatialWebObjects.map((item: unknown) => {
+    if (!item || typeof item !== 'object') return item
+    const obj = item as Record<string, unknown>
+    if (!('modelUrl' in obj) || obj.modelUrl === undefined) return item
+    const safe = sanitizeFormModelUrl(obj.modelUrl)
+    if (safe && safe === obj.modelUrl) return item
+    changed = true
+    const { modelUrl: _dropped, ...rest } = obj
+    return safe ? { ...rest, modelUrl: safe } : rest
+  })
+  return changed ? { ...state, spatialWebObjects: next } : state
+}
 
 /**
  * A world as stored or loaded, without object actions that run on one press of F and reach past the world: an API
@@ -142,7 +165,7 @@ export function sanitizeWorldObjectActions<T extends WithBehaviors>(state: T, op
   return changed ? { ...state, behaviors } : state
 }
 
-/** Everything a stored or loaded world is cleaned of: unsafe window addresses and object actions that reach past it. */
-export function sanitizeWorldContent<T extends WithAgentWindows & WithBehaviors>(state: T, options: { hosted?: boolean } = {}): T {
-  return sanitizeWorldObjectActions(sanitizeWorldSurfaceUrls(state), options)
+/** Everything a stored or loaded world is cleaned of: unsafe window addresses, external spatial modelUrls, and object actions that reach past it. */
+export function sanitizeWorldContent<T extends WithAgentWindows & WithBehaviors & WithSpatialWeb>(state: T, options: { hosted?: boolean } = {}): T {
+  return sanitizeWorldSpatialModelUrls(sanitizeWorldObjectActions(sanitizeWorldSurfaceUrls(state), options))
 }

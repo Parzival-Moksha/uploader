@@ -52,7 +52,6 @@ export const defaultSettings: OasisSettings = {
   moveSpeed: 10,
   fov: 75,
   showGrid: false,
-  rp1Mode: false,
   // BOLT LAB — defaults pick the "classic" / drafted-first variant per spell.
   fireboltDesign: 'A',
   lightningBoltDesign: 'A',

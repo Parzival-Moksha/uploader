@@ -4,9 +4,11 @@
 // that agent next to the 2D session panel. Leaving focus (Esc, a canvas click, the close button)
 // restores the exact camera pose from before, so third-person / orbit / noclip resume seamlessly.
 
-import { controlCode, keyLabel, matchesControl, NEARBY_AGENT_CONTROLS } from '@/lib/controls/keybindings'
+import { controlCode, keyLabel, keyShort, matchesControl, NEARBY_AGENT_CONTROLS } from '@/lib/controls/keybindings'
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
+import { collabRoomInView } from '../../lib/collab/collab-session'
+import { noTargetUseHint, readCarried } from '../../lib/forge/carried-object'
 import { stationAimed } from '../../lib/studio/station-focus'
 import { useInputManager, type InputState } from '../../lib/input-manager'
 import { isDecisionInFlight, selectNextAgentForN, type EngineDecisionState } from '../../store/slices/agentEngineSlice'
@@ -944,10 +946,31 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
       openVillagePicker(true)
       return true
     case 'no-target':
-      // The world may still use the key. Check after its listeners have run so a world interaction gets no agent hint.
+      // The world may still use the key. Check after its listeners have run so a world interaction gets no extra hint.
       if (input.inputState !== 'noclip' && Date.now() - lastNoTargetHint > 8000) {
+        const isUse = matchesControl(event.code, 'use')
         window.setTimeout(() => {
           if (event.defaultPrevented || Date.now() - lastNoTargetHint <= 8000) return
+          if (isUse) {
+            const state = useOasisStore.getState()
+            let storage: Storage | null = null
+            try { storage = window.localStorage } catch { storage = null }
+            const hint = noTargetUseHint({
+              craftedScenes: state.craftedScenes,
+              transforms: state.transforms,
+              spatialWebObjects: state.spatialWebObjects,
+              position: getPlayerAvatarPose()?.position ?? null,
+              inCollabRoom: collabRoomInView(),
+              canWriteWorld: state.canWriteCurrentWorld(),
+              alreadyCarrying: readCarried(storage).occupied,
+              carryKeyLabel: keyShort(controlCode('carry')),
+            })
+            if (!hint) return
+            lastNoTargetHint = Date.now()
+            showNotice(hint, 'info', { hint: true })
+            return
+          }
+          if (useOasisStore.getState().agentEngine.order.length === 0) return
           lastNoTargetHint = Date.now()
           showNotice('No agent is near you. Walk up to one first.', 'info', { hint: true })
         }, 0)

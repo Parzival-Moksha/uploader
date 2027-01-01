@@ -3,7 +3,9 @@ import type { WorldSpawn, ZoneStart } from '../world-spawn'
 import { isAirborne, type Body } from './jump'
 import { guardStep } from './ground-guard'
 import { floorAt, moveWithSolids, standingClear, RADIUS, STEP, type SolidMove, type SolidQuery } from './solids'
-import { sampleTerrainHeightAt, TERRAIN_MIN_HEIGHT, TERRAIN_WORLD_SIZE } from './terrain-brush'
+import { slideFloorAt, slideStageGoverns } from '../slide-stand-floor'
+import { sampleTerrainHeightAt, terrainCarries } from './terrain-brush'
+export { terrainCarries }
 
 /** Enough time to finish a jump or use Sky Leap. A real lower floor always wins, however far down. */
 const FALL_DISTANCE = 5
@@ -85,18 +87,27 @@ interface Step extends ReturnContext {
   openFloor?: boolean
 }
 
-// In a world with no base, neither the flat default height map nor its buried
-// minimum is a landing pad. Keep painted tiles and exposed sculpted relief.
-export function terrainCarries(groundTiles: Record<string, string>, relief: boolean, x: number, z: number, y: number): boolean {
-  return Boolean(groundTiles[`${Math.floor(x)},${Math.floor(z)}`]) ||
-    (relief && y > TERRAIN_MIN_HEIGHT && Math.max(Math.abs(x), Math.abs(z)) <= TERRAIN_WORLD_SIZE / 2)
-}
+const terrainHere = (s: ReturnContext, x: number, z: number, y: number) =>
+  terrainCarries(s.course.groundTiles, s.relief, x, z, y, s.solids.renderedGroundPresets)
 
-const terrainHere = (s: ReturnContext, x: number, z: number, y: number) => terrainCarries(s.course.groundTiles, s.relief, x, z, y)
+/** A live stage floor under the feet, else an authored solid. Not the saved preset ground. */
+function stageFloorHere(s: Step): number | null {
+  const authored = floorAt(s.solids, s.x, s.z, s.body.y)
+  const slide = slideFloorAt(s.x, s.z)
+  let best: number | null = null
+  for (const height of [authored, slide]) {
+    if (height !== null && s.body.y >= height - STEP && (best === null || height > best)) best = height
+  }
+  return best
+}
 
 function surface(s: ReturnContext, x: number, z: number, y: number) {
   const floor = floorAt(s.solids, x, z, y)
   if (floor !== null) return floor
+  // The slide on screen: y = 0 on the stage, and on the live stand past that edge.
+  const slide = slideFloorAt(x, z)
+  if (slide !== null && y >= slide - STEP) return slide
+  if (slideStageGoverns()) return null
   const terrain = sampleTerrainHeightAt(s.course.terrainHeights, x, z)
   return terrainHere(s, x, z, terrain) ? terrain : null
 }
@@ -222,9 +233,25 @@ export class FallReturn {
       this.reset()
       this.world = s.world
     }
-    const { ground, body, x, z } = s
+    const { body, x, z } = s
+    let ground = s.ground
     this.shade = 0
-    if (!s.solids.groundless || s.waiting) {
+    // A model is still arriving: keep that hold. The slide floor does not cut it short.
+    if (s.waiting) {
+      this.pause()
+      return { ground }
+    }
+    // The stage floor is the support and the height: y = 0 on the 100 m square and
+    // on the live stand's margin. WalkArrival's terrain answer is not that floor.
+    // Past both, a saved preset is not support.
+    if (slideStageGoverns()) {
+      const here = stageFloorHere(s)
+      if (here !== null) {
+        if (body.vy === 0 && Math.abs(body.y - here) <= STEP) this.remember({ ...s, ground: here })
+        return { ground: here }
+      }
+      ground = s.terrainY
+    } else if (!s.solids.groundless) {
       this.pause()
       return { ground }
     }

@@ -13,7 +13,7 @@ import { spotInFront } from '../../lib/village/summon-defaults'
 import { AGENT_SPOT_MIN_GAP, findFreeStandingSpot, getVillageSolidsSnapshot, subscribeVillageSolidsSnapshot, type OccupiedSpot } from '../../lib/village/agent-solids'
 import { effectiveWorldSceneKey, useCollabSession } from '../../lib/collab/collab-session'
 import { bodySolids } from '../../lib/forge/body-solids'
-import type { SolidQuery } from '../../lib/forge/solids'
+import { hasCarryingBaseTerrain, type SolidQuery } from '../../lib/forge/solids'
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { showNotice } from '../forge/GlobalNotice'
@@ -132,7 +132,7 @@ export function resolveFreeSpotNearPlayer(
   if (!solids) {
     return { spot: null, noRoom: false, loading: true }
   }
-  if (solids.loading && solids.groundless && !solids.surfaces) {
+  if (solids.loading && solids.groundless && !solids.surfaces && !hasCarryingBaseTerrain(solids)) {
     return { spot: null, noRoom: false, loading: true }
   }
   const storeNow = useOasisStore.getState()
@@ -192,7 +192,15 @@ export function resolveFreeSpotNearPlayer(
     // Visible-terrain world with a slow pending model: search loaded ground/solids with loading:false on a local
     // view (never mutating the shared index) so flat ground and gentle slopes work immediately while missing
     // elevated decks still fail the drop tolerance and stay pending while solids.loading is true.
-    ? { at: (x, z) => solids.at(x, z), surfaces: solids.surfaces, groundless: false, loading: false }
+    ? {
+        at: (x, z) => solids.at(x, z),
+        surfaces: solids.surfaces,
+        groundless: false,
+        loading: false,
+        groundTiles: solids.groundTiles,
+        terrainRelief: solids.terrainRelief,
+        renderedGroundPresets: solids.renderedGroundPresets,
+      }
     : solids
   const free = findFreeStandingSpot({
     solids: querySolids,

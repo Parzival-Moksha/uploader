@@ -14,13 +14,16 @@ import { cleanWorldIcon } from '../text-encoding'
 import { prisma } from '../db'
 import { normalizeWorldStateAgentAvatarTransforms } from '../agent-avatar-world-state'
 import { sanitizeWorldContent } from '../browser-surface'
+import { readWorldSpawn } from '../world-spawn'
 import { getOasisMode } from '../oasis-profile'
 import { isAdminUserId } from '../admin-auth'
 import { levelFromXp } from '../xp'
 import { mirrorDefaultWorldSeed, type DefaultWorldSeedWriteResult } from '../default-world-seed-writer'
+import { recoverMissingCustomGroundPresets } from './custom-ground-recovery'
 import type { NewWorldStart } from './new-world-start'
 import { generateWorldShortCode, isWorldShortCodeCollision, retireWorldNumber, readVisibilityRevision, visibilityRevisionKey, writeOriginalWorld, writeWorldVisibility } from '../world-short-codes'
 import { forgetToolSave } from '../mcp/world-events'
+import { deleteWorldAudiencePlan } from '../slide-audience-plan'
 import { DEFAULT_WORLD_LIGHTS, type WorldLight } from '../conjure/types'
 import {
   DISCOVERABLE_VISIBILITIES,
@@ -105,7 +108,13 @@ function normalizeSavedWorldState(state: WorldState): WorldState {
   // (Merge Goat, 28 Nov: a javascript: address ran as the Oasis in every visitor's page). Stored worlds that carry
   // one are cleaned the next time they are read.
   // Also no object action that runs on F and reaches past the world (API call, HTML overlay): Merge Goat, 28 Nov.
-  return sanitizeWorldContent(normalizeWorldStateAgentAvatarTransforms(state), { hosted: getOasisMode() === 'hosted' })
+  const cleaned = sanitizeWorldContent(normalizeWorldStateAgentAvatarTransforms(state), { hosted: getOasisMode() === 'hosted' })
+  if ('spawn' in cleaned) {
+    const validSpawn = readWorldSpawn(cleaned.spawn)
+    if (validSpawn) cleaned.spawn = validSpawn
+    else delete cleaned.spawn
+  }
+  return cleaned
 }
 
 function accessContext(userId?: string): WorldAccessContext {
@@ -383,7 +392,12 @@ export async function loadWorld(id: string, userId?: string): Promise<WorldState
   if (!world) return null
   if (!canReadWorld(ctx, toAccessSubject(world))) return null
   if (!world?.data) return null
-  const state = normalizeSavedWorldState(JSON.parse(world.data) as WorldState)
+  const rawState = normalizeSavedWorldState(JSON.parse(world.data) as WorldState)
+  const state = getOasisMode() === 'hosted' ? rawState : recoverMissingCustomGroundPresets(rawState)
+  // Presenter-only audience plans (containing quiz answers) must never leak through public/unlisted world reads.
+  if ('slideAudiencePlan' in state) {
+    delete (state as unknown as Record<string, unknown>).slideAudiencePlan
+  }
   return {
     ...state,
     savedAt: world.updatedAt?.toISOString() || state.savedAt,
@@ -526,6 +540,19 @@ export async function saveWorld(
     return { saved: true, worldId: fork.id, forkedFromWorldId: id, savedAt: now.toISOString() }
   }
 
+  // Only someone who may change world settings (owner / admin / local) may move or clear the arrival spot.
+  // Builders in a sandbox world keep the world's existing spawn intact even on a direct full-snapshot PUT.
+  if (!canEditWorldSettings(ctx, toAccessSubject(target))) {
+    try {
+      const existing = target.data ? JSON.parse(target.data) as { spawn?: unknown } : null
+      const existingSpawn = readWorldSpawn(existing?.spawn)
+      if (existingSpawn) worldData.spawn = existingSpawn
+      else delete worldData.spawn
+    } catch {
+      delete worldData.spawn
+    }
+  }
+
   // Optimistic concurrency check for full-snapshot saves. The update below
   // repeats the timestamp guard atomically so concurrent writers cannot slip
   // between the read and write.
@@ -623,6 +650,9 @@ export async function saveWorldWithCommandEvent(
   }
   if (writeDecision === 'fork') {
     throw new WorldAccessError('Command writes cannot fork template worlds', 'world_command_fork_forbidden')
+  }
+  if (eventInput.kind === 'spawn.set' && !canEditWorldSettings(ctx, toAccessSubject(target))) {
+    throw new WorldAccessError('This session cannot change world settings', 'world_settings_forbidden')
   }
 
   let clientLoadedDate: Date | null = null
@@ -950,6 +980,7 @@ export async function deleteWorld(id: string, userId?: string): Promise<void> {
   if (deleted?.count !== 1) {
     throw new WorldAccessError('Could not delete this world. Reload and try again.', 'world_delete_conflict', 409)
   }
+  await deleteWorldAudiencePlan(id)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1156,7 +1187,8 @@ export async function loadPublicWorld(id: string): Promise<{ state: WorldState; 
 
   if (!world?.data) return null
   const profiles = await getOwnerProfiles([world.userId])
-  const state = normalizeSavedWorldState(JSON.parse(world.data) as WorldState)
+  const rawState = normalizeSavedWorldState(JSON.parse(world.data) as WorldState)
+  const state = getOasisMode() === 'hosted' ? rawState : recoverMissingCustomGroundPresets(rawState)
 
   return {
     // The row's time, as loadWorld gives it: a reset writes the row but keeps the seed's own savedAt inside the data, and a

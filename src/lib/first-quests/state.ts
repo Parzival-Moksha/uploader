@@ -10,10 +10,10 @@
 // Quests 1 to 3 are detected by FirstQuestsLayer. No React, no three here.
 
 import { choiceFromSave, pathFor, type WelcomeChoice } from './welcome'
-import { BASIC_STEPS, type BasicStep } from './basics'
+import { BASIC_STEPS, MOVE_DIRECTIONS, type BasicStep, type MoveDirection } from './basics'
 import { isReturningVisitor } from '../first-visit'
 
-export type QuestId = 'walk-to-light' | 'place-thing' | 'cast-dummy' | 'change-body' | 'see-keys' | 'summon-agent' | 'talk-agent' | 'agent-builds' | 'pick-agent' | 'bring-session'
+export type QuestId = 'talk-anorak' | 'walk-to-light' | 'place-thing' | 'cast-dummy' | 'change-body' | 'see-keys' | 'summon-agent' | 'talk-agent' | 'agent-builds' | 'pick-agent' | 'bring-session'
 export type QuestRuntime = 'claude' | 'codex' | null
 
 export interface Quest { id: QuestId; title: string; hint: string; optional?: boolean }
@@ -33,6 +33,7 @@ export const QUESTS: readonly Quest[] = [
   { id: 'bring-session', title: 'Bring in a session you already have', hint: 'Optional', optional: true },
 ]
 export const QUEST_ORDER: readonly QuestId[] = QUESTS.map(q => q.id)
+const KNOWN_QUEST_IDS: ReadonlySet<QuestId> = new Set<QuestId>([...QUEST_ORDER, 'talk-anorak'])
 export const DUMMY_HITS_FOR_QUEST = 3
 /** XP a finished quest pays, once ever, into Mindcraft's one total (/api/first-quests/xp): level 2 (100) at the second. */
 export const QUEST_XP = 60
@@ -59,15 +60,19 @@ export interface FirstQuests {
   choice: WelcomeChoice | null
   /** The quests this answer leads to, in order. Empty until they answer. */
   path: readonly QuestId[]
-  /** Walk-to-light's small steps already done (move, look, zoom; basics.ts). */
+  /** Walk-to-light / newcomer small steps already done (move, look, dash, jump, talk-anorak, zoom; basics.ts). */
   basics: readonly BasicStep[]
+  /** Desktop/laptop MOVE progress: which of the 4 directions (W/A/S/D) have been pressed (25% each). */
+  moveDirs: readonly MoveDirection[]
+  /** Mobile MOVE progress fraction (0..1) while walking with the stick. */
+  moveFraction: number
 }
 
-/** Quests whose things stand in the home world only (Wizard's light and dummy). */
-export const WORLD_BOUND_QUESTS: ReadonlySet<QuestId> = new Set<QuestId>(['walk-to-light', 'cast-dummy'])
+/** Quests whose things stand in the home world only (Anorak NPC, Wizard's light and dummy). */
+export const WORLD_BOUND_QUESTS: ReadonlySet<QuestId> = new Set<QuestId>(['talk-anorak', 'walk-to-light', 'cast-dummy'])
 
 /** replay: started by ?quests=1 or Help > Replay (no real data touched: no XP booked), not by a fresh install. */
-interface Stored { v: 1; active: boolean; done: QuestId[]; skipped: QuestId[]; closed: boolean; decided: boolean; replay?: boolean; home?: { id: string; name: string } | null; choice: WelcomeChoice | null; basics?: BasicStep[]; paidBasics?: BasicStep[] }
+interface Stored { v: 1; active: boolean; done: QuestId[]; skipped: QuestId[]; closed: boolean; decided: boolean; replay?: boolean; home?: { id: string; name: string } | null; choice: WelcomeChoice | null; basics?: BasicStep[]; paidBasics?: BasicStep[]; moveDirs?: MoveDirection[]; moveFraction?: number }
 const STORAGE_KEY = 'oasis-first-quests-v1'
 const PARAM_KEY = 'oasis-first-quests-param'
 
@@ -108,7 +113,7 @@ function load(): void {
     const raw = storage()?.getItem(STORAGE_KEY)
     if (raw) {
       const s = JSON.parse(raw) as Partial<Stored>
-      const ids = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is QuestId => QUEST_ORDER.includes(x as QuestId)) : [])
+      const ids = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is QuestId => KNOWN_QUEST_IDS.has(x as QuestId)) : [])
       const home = s.home && typeof s.home === 'object' && typeof s.home.id === 'string' ? { id: s.home.id, name: String(s.home.name || s.home.id) } : null
       const done = ids(s.done)
       const skipped = ids(s.skipped)
@@ -118,7 +123,9 @@ function load(): void {
       const steps = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is BasicStep => BASIC_STEPS.includes(x as BasicStep)) : [])
       const basics = steps(s.basics)
       const paidBasics = steps(s.paidBasics).filter(x => basics.includes(x))
-      stored = { v: 1, active: Boolean(s.active), done, skipped, closed: Boolean(s.closed), decided: Boolean(s.decided), replay: Boolean(s.replay), home, choice, basics, paidBasics }
+      const moveDirs = Array.isArray(s.moveDirs) ? s.moveDirs.filter((x): x is MoveDirection => MOVE_DIRECTIONS.includes(x as MoveDirection)) : []
+      const moveFraction = typeof s.moveFraction === 'number' && Number.isFinite(s.moveFraction) ? Math.max(0, Math.min(1, s.moveFraction)) : 0
+      stored = { v: 1, active: Boolean(s.active), done, skipped, closed: Boolean(s.closed), decided: Boolean(s.decided), replay: Boolean(s.replay), home, choice, basics, paidBasics, moveDirs, moveFraction }
     }
   } catch { /* a broken entry starts clean */ }
   snapshot = derive()
@@ -147,6 +154,8 @@ function derive(): FirstQuests {
     choice: stored.choice,
     path,
     basics: [...(stored.basics ?? [])],
+    moveDirs: [...(stored.moveDirs ?? [])],
+    moveFraction: stored.basics?.includes('move') ? 1 : (stored.moveFraction ?? 0),
   }
 }
 function emit(): void {
@@ -158,10 +167,15 @@ function emit(): void {
 /** The state; the same object until it changes (for useSyncExternalStore). */
 export function getFirstQuests(): FirstQuests { load(); return snapshot }
 
+/** The welcome Shoot choice goes straight to aiming. Random still gets the guided dummy quest. */
+export function isWelcomeShoot(state: FirstQuests): boolean {
+  return state.choice === 'shoot' && state.current === 'cast-dummy' && !state.elsewhere
+}
+
 /** Quest 1 (walk to the light) is still open: the tracker's top line says so, and nothing else may ask for the screen then (Three Spells waits). */
 export function walkToLightOpen(): boolean {
   load()
-  return snapshot.active && !snapshot.done.includes('walk-to-light') && !snapshot.skipped.includes('walk-to-light')
+  return snapshot.active && snapshot.choice !== 'shoot' && !snapshot.done.includes('walk-to-light') && !snapshot.skipped.includes('walk-to-light')
 }
 
 /**
@@ -183,10 +197,10 @@ export function firstQuestionOwed(): boolean {
   return stored.active && !stored.closed && !stored.choice
 }
 
-/** The connection screen sits in front of the first-world choices on a fresh local install only. */
+/** The connection screen sits in front of the first-arrival steps/choices on a fresh local install only. */
 export function welcomeConnectionsApply(): boolean {
   load()
-  return snapshot.welcoming && !stored.replay && !hostedPage
+  return (snapshot.welcoming || (snapshot.active && snapshot.choice === 'steps')) && !stored.replay && !hostedPage
 }
 export function subscribeFirstQuests(fn: () => void): () => void {
   load()
@@ -200,20 +214,21 @@ export function subscribeFirstQuests(fn: () => void): () => void {
  * Note ?quests= before the page cleans its address (OasisClient). Only noted: the layer applies it once it knows
  * whether this page is the deployed Oasis. Returns what it read.
  */
-export function noteFirstQuestsParam(search: string | null): '1' | '0' | null {
+export function noteFirstQuestsParam(search: string | null): '1' | '0' | 'ask' | null {
   const value = search ? new URLSearchParams(search).get('quests') : null
-  if (value !== '1' && value !== '0') return null
+  if (value !== '1' && value !== '0' && value !== 'ask') return null
   try { window.sessionStorage?.setItem(PARAM_KEY, value) } catch {}
   return value
 }
 
-/** The layer, once it knows. ?quests=1 replays the welcome (including on the deployed Oasis); ?quests=0 turns it off. */
+/** The layer, once it knows. ?quests=1 replays the newcomer steps; ?quests=ask opens the Build/Shoot/Random chooser; ?quests=0 turns it off. */
 export function applyFirstQuestsParam(hosted: boolean): void {
   setFirstQuestsHosted(hosted)
   let value: string | null = null
   try { value = window.sessionStorage?.getItem(PARAM_KEY) ?? null; window.sessionStorage?.removeItem(PARAM_KEY) } catch {}
-  if (value !== '1' && value !== '0') return
+  if (value !== '1' && value !== '0' && value !== 'ask') return
   if (value === '1') replayFirstQuests()
+  else if (value === 'ask') openWelcomeQuestion()
   else { load(); stored = { ...stored, active: false, closed: true, decided: true }; emit() }
 }
 
@@ -248,15 +263,24 @@ export function decideFirstQuests(input: { hosted: boolean; freshInstall: boolea
   }
   if (stored.decided) return stored.active && !stored.closed
   const start = input.hosted || input.freshInstall
-  stored = { ...stored, decided: true, active: start, closed: false, replay: false, home: start && worldKind === 'open' ? here : null, choice: null }
+  // Newcomers land directly in the 5-step mission stack (MOVE / LOOK / RUN / JUMP / TALK TO ANORAK) with no question screen first.
+  stored = { v: 1, active: start, done: [], skipped: [], closed: false, decided: true, replay: false, home: start && worldKind === 'open' ? here : null, choice: start ? 'steps' : null, basics: [], paidBasics: [], moveDirs: [], moveFraction: 0 }
   emit()
   return start
 }
 
-/** The first-arrival answer. Skip on the question is "something random". Keys are not taken: W still walks. */
+/** Opens the Build / Shoot / Random / Free Play question screen (kept reachable even though newcomers start with the 5 steps). */
+export function openWelcomeQuestion(): void {
+  load()
+  stored = { ...stored, active: true, closed: false, decided: true, choice: null }
+  emit()
+}
+
+/** The first-arrival answer. Can be chosen from the question screen or directly from the default newcomer steps. */
 export function chooseWelcome(choice: WelcomeChoice): void {
   load()
-  if (!stored.active || stored.closed || stored.choice) return
+  if (!stored.active || stored.closed) return
+  if (stored.choice && stored.choice !== 'steps') return
   stored = { ...stored, choice }
   emit()
 }
@@ -264,7 +288,7 @@ export function chooseWelcome(choice: WelcomeChoice): void {
 /** From the start: Help > Replay first quests, ?quests=1. Nothing else in the world is touched. */
 export function replayFirstQuests(): void {
   load()
-  stored = { v: 1, active: true, done: [], skipped: [], closed: false, decided: true, replay: true, home: worldKind === 'open' ? here : null, choice: null }
+  stored = { v: 1, active: true, done: [], skipped: [], closed: false, decided: true, replay: true, home: worldKind === 'open' ? here : null, choice: 'steps', basics: [], paidBasics: [], moveDirs: [], moveFraction: 0 }
   progress = undefined
   emit()
 }
@@ -301,10 +325,51 @@ export function completeBasicStep(step: BasicStep): boolean {
   // Also on the closing card (a one-quest path, such as a read-only Build, ends at the light; Merge Kid, 13 Dec).
   if (!BASIC_STEPS.includes(step) || !snapshot.active || (!snapshot.current && !snapshot.finished)) return false
   if ((stored.basics ?? []).includes(step)) return false
-  stored = { ...stored, basics: [...(stored.basics ?? []), step] }
+  stored = {
+    ...stored,
+    basics: [...(stored.basics ?? []), step],
+    ...(step === 'move' ? { moveDirs: [...MOVE_DIRECTIONS], moveFraction: 1 } : {}),
+  }
   emit()
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:quest-step', { detail: { step, payXp: !stored.replay } }))
   return true
+}
+
+/** Record one desktop/laptop movement direction (W/A/S/D or arrows): each adds 25%, all 4 complete MOVE. */
+export function recordMoveDirection(dir: MoveDirection): { added: boolean; count: number; completed: boolean } {
+  load()
+  if (!MOVE_DIRECTIONS.includes(dir) || !snapshot.active || (!snapshot.current && !snapshot.finished)) {
+    return { added: false, count: (stored.moveDirs ?? []).length, completed: (stored.basics ?? []).includes('move') }
+  }
+  if ((stored.basics ?? []).includes('move')) {
+    return { added: false, count: MOVE_DIRECTIONS.length, completed: true }
+  }
+  const prev = stored.moveDirs ?? []
+  if (prev.includes(dir)) return { added: false, count: prev.length, completed: false }
+  const next = [...prev, dir]
+  stored = { ...stored, moveDirs: next, moveFraction: next.length / MOVE_DIRECTIONS.length }
+  emit()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('oasis:quest-move-progress', { detail: { dir, count: next.length, total: MOVE_DIRECTIONS.length } }))
+  }
+  if (next.length >= MOVE_DIRECTIONS.length) {
+    completeBasicStep('move')
+    return { added: true, count: next.length, completed: true }
+  }
+  return { added: true, count: next.length, completed: false }
+}
+
+/** Record smooth mobile stick walking progress (0..1); completes MOVE once >= 1. */
+export function recordMobileMoveProgress(fraction: number): boolean {
+  load()
+  if (!snapshot.active || (!snapshot.current && !snapshot.finished) || (stored.basics ?? []).includes('move')) return false
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0))
+  const prev = stored.moveFraction ?? 0
+  if (clamped <= prev + 0.02 && clamped < 1) return false
+  stored = { ...stored, moveFraction: clamped }
+  emit()
+  if (clamped >= 1) return completeBasicStep('move')
+  return false
 }
 
 /**

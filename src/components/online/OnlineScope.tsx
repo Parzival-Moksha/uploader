@@ -96,7 +96,7 @@ export const ONLINE_CSS = `
 }
 .online-area .kit-btn.online-action-lg:hover:not(:disabled) { filter: brightness(1.12); transform: translateY(-1px); }
 .online-area .kit-btn.online-action-lg:active:not(:disabled) { transform: scale(0.98); }
-/* Theme-tailored prominence for Settings & Go Local across Glass, Forged, Parchment, and Rune */
+/* Theme-tailored prominence for Settings & Go Local across Glass, Forged, Parchment, and Terminal */
 .online-area .kit-btn.online-action-lg[data-kit-style="glass"] {
   border-radius: 12px;
   border: 1.5px solid color-mix(in srgb, var(--kit-accent, #8fd3ff) 58%, rgba(255,255,255,0.28));
@@ -144,20 +144,23 @@ export const ONLINE_CSS = `
   background: linear-gradient(180deg, #f8e7c2 0%, #e3bd7d 100%);
   color: #3f1909;
 }
-.online-area .kit-btn.online-action-lg[data-kit-style="rune"] {
-  border-radius: 4px;
-  border: 1.5px solid #c9a256;
-  background: linear-gradient(180deg, #362717 0%, #1d140c 65%, #120c06 100%);
-  color: #f6e7c8;
-  box-shadow: 0 8px 22px rgba(0,0,0,0.62), inset 0 0 0 2px #120c06, inset 0 0 0 3px rgba(214, 178, 116, 0.38);
+.online-area .kit-btn.online-action-lg[data-kit-style="terminal"] {
+  border-radius: 0;
+  border: 1px solid #22c55e;
+  background: #07140c;
+  color: #b8f8c8;
+  font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.72), inset 0 0 0 1px rgba(34, 197, 94, 0.22);
 }
-.online-area .kit-btn.online-action-settings[data-kit-style="rune"][data-pressed] {
-  border-color: #f5d89e;
-  box-shadow: 0 8px 22px rgba(0,0,0,0.62), 0 0 16px -3px rgba(240, 209, 153, 0.55), inset 0 0 0 2px #120c06, inset 0 0 0 3px rgba(245, 216, 158, 0.55);
+.online-area .kit-btn.online-action-settings[data-kit-style="terminal"][data-pressed] {
+  border-color: #86efac;
+  background: #22c55e;
+  color: #041108;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.72), 0 0 16px -3px rgba(34, 197, 94, 0.55);
 }
-.online-area .kit-btn.online-action-local[data-kit-style="rune"] {
-  border-color: #e09c5a;
-  color: #ffebd0;
+.online-area .kit-btn.online-action-local[data-kit-style="terminal"] {
+  border-color: #fbbf24;
+  color: #fde68a;
 }
 @media (prefers-reduced-motion: reduce) {
   .online-area .kit-btn.online-action-lg { transition: none; }
@@ -329,35 +332,37 @@ export const ONLINE_CSS = `
 .online-progress[data-kit-style="parchment"] .online-progress-fill {
   background: linear-gradient(90deg, #8a5a26, #9b2a1c);
 }
-/* Rune */
-.online-progress[data-kit-style="rune"] {
-  border-radius: 4px; border: 1px solid #b89358;
-  background: linear-gradient(180deg, #302315 0%, #1b130b 65%, #120c06 100%);
-  box-shadow: 0 10px 24px rgba(0,0,0,0.6), inset 0 0 0 2px #120c06, inset 0 0 0 3px rgba(214,178,116,0.3);
-  color: #f6e7c8;
+/* Terminal */
+.online-progress[data-kit-style="terminal"] {
+  border-radius: 0; border: 1px solid #22c55e;
+  background: #050b07;
+  box-shadow: 0 10px 24px rgba(0,0,0,0.75), inset 0 0 0 1px rgba(34,197,94,0.22);
+  color: #b8f8c8;
+  font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace;
 }
-.online-progress[data-kit-style="rune"] .online-progress-title {
-  font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; font-variant: small-caps; letter-spacing: 0.05em; color: #f0d199;
+.online-progress[data-kit-style="terminal"] .online-progress-title {
+  font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace; letter-spacing: 0.06em; color: #4ade80;
 }
-.online-progress[data-kit-style="rune"] .online-progress-ring-outer {
-  border-top-color: #f0d199; border-right-color: rgba(240,209,153,0.4);
+.online-progress[data-kit-style="terminal"] .online-progress-ring-outer {
+  border-top-color: #4ade80; border-right-color: rgba(74,222,128,0.4);
 }
-.online-progress[data-kit-style="rune"] .online-progress-ring-inner {
-  border-bottom-color: #b89358; border-left-color: rgba(184,147,88,0.4);
+.online-progress[data-kit-style="terminal"] .online-progress-ring-inner {
+  border-bottom-color: #fbbf24; border-left-color: rgba(251,191,36,0.4);
 }
-.online-progress[data-kit-style="rune"] .online-progress-badge {
-  background: rgba(240,209,153,0.14); border: 1px solid #b89358; color: #fff0cc;
-  font-family: var(--font-cinzel), Georgia, serif; font-variant: small-caps;
+.online-progress[data-kit-style="terminal"] .online-progress-badge {
+  border-radius: 0; background: rgba(251,191,36,0.14); border: 1px solid #fbbf24; color: #fde68a;
+  font-family: var(--font-jetbrains-mono), ui-monospace, Consolas, monospace;
 }
-.online-progress[data-kit-style="rune"] .online-progress-track {
-  border-radius: 2px; background: #140e07; box-shadow: inset 0 0 0 1px #b89358;
+.online-progress[data-kit-style="terminal"] .online-progress-track {
+  border-radius: 0; background: #030805; box-shadow: inset 0 0 0 1px #22c55e;
 }
-.online-progress[data-kit-style="rune"] .online-progress-fill {
-  background: linear-gradient(90deg, #8a6a34, #f0d199);
+.online-progress[data-kit-style="terminal"] .online-progress-fill {
+  background: repeating-linear-gradient(90deg, #22c55e 0 8px, #050b07 8px 10px);
 }
 @media (max-width: 540px) {
   .online-header-actions { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); }
   .online-area .kit-btn.online-action-lg { min-height: 56px; min-width: 0; padding: 12px 14px; font-size: 13.5px; }
+  .online-area .kit-btn.online-action-lg[data-kit-style="forged"] { padding: 12px 22px; }
   .online-invite { flex-direction: column; align-items: start; gap: 4px; }
   .online-qr { display: flex; align-items: center; width: auto; }
   .online-qr svg { width: 48px; }

@@ -1,4 +1,5 @@
 import { Room, ServerError, matchMaker, type AuthContext, type Client } from '@colyseus/core'
+import { acceptPulse, beamHit, LIGHTNING, validBeamStart } from '../lightning.js'
 import { ActiveBolt, PlayerState, WorldRoomState } from '../schema/RoomSchema.js'
 import {
   fallbackRoomAccess,
@@ -15,7 +16,7 @@ import {
   rosterRemove,
   rosterUpsert,
 } from '../world-roster.js'
-import { applyRoomWorldCommand } from '../world-reducer.js'
+import { applyRoomWorldCommand, sanitizeWorldSpawn } from '../world-reducer.js'
 import { joinerNeedsSnapshot } from '../join-snapshot.js'
 import { HeldSeats } from '../held-seats.js'
 import { WORLD_DELETED, WORLD_DELETED_CODE, markWorldDeleted, worldWasDeleted } from '../deleted-worlds.js'
@@ -25,6 +26,7 @@ import { freeSeatNumber } from '../seat-number.js'
 import { RoomMinuteStats, minuteStartOf, statsWorldName, writeRoomMinute } from '../room-stats.js'
 import { seatReservationSeconds } from '../seat-reservation.js'
 import { PendingSeats, TOO_MANY_PENDING, TOO_MANY_PENDING_CODE, matchmakeAddress } from '../pending-seats.js'
+import { GrabLeaseTable, lightUpdateTouchesPosition, sanitizeGrabPayload, type ReleasedGrab } from '../grab-leases.js'
 
 const COMMONS_COPIES = readCommonsCopies()
 const COMMONS_MAX_CLIENTS = readCommonsMaxClients()
@@ -68,6 +70,8 @@ interface CastMessage {
   spell?: string         // 'firebolt' | 'lightning-bolt' | 'ice-bolt'
   design?: string        // 'A' | 'B' | 'C' | 'D'
   ox?: number; oy?: number; oz?: number
+  /** VR controller tip. All three present, or none. */
+  hx?: number; hy?: number; hz?: number
   dx?: number; dy?: number; dz?: number
   speed?: number
   damage?: number
@@ -160,6 +164,7 @@ const WORLD_MUTATION_KINDS = new Set([
   'object_updated',
   'object_removed',
   'object_transformed',
+  'object_grab',
   'crafted_scene_added',
   'crafted_scene_updated',
   'portal_added',
@@ -170,6 +175,7 @@ const WORLD_MUTATION_KINDS = new Set([
   'agent_avatar_added',
   'placement_vfx',
   'sky_changed',
+  'spawn_changed',
   'ground_changed',
   'ground_painted',
   'ground_tile_erased',
@@ -215,6 +221,7 @@ const WORLD_COMMAND_KINDS = new Set([
   'light.update',
   'light.remove',
   'sky.set',
+  'spawn.set',
   'stroke.start',
   'stroke.point',
   'stroke.end',
@@ -231,10 +238,12 @@ const WORLD_COMMAND_KINDS = new Set([
   'agent.avatar.remove',
   'media.playback.set',
   'placement.vfx',
+  'object.grab',
 ])
 const WORLD_LIGHT_TYPES = new Set(['point', 'spot', 'directional', 'ambient', 'hemisphere', 'environment'])
 const TRANSIENT_WORLD_COMMAND_KINDS = new Set([
   'placement.vfx',
+  'object.grab',
   'stroke.start',
   'stroke.point',
 ])
@@ -321,6 +330,16 @@ function clampPos(value: unknown, fallback: number): number {
   const n = Number(value)
   if (!Number.isFinite(n)) return fallback
   return Math.max(-500, Math.min(500, n))
+}
+
+/** A VR tip counts only within 1 m of the bolt's start. The lead is 0.75 m at most. Further away, or not a point: no hand. */
+export function vrHandBesideStart(hx: unknown, hy: unknown, hz: unknown, ox: number, oy: number, oz: number): [number, number, number] | null {
+  if (typeof hx !== 'number' || typeof hy !== 'number' || typeof hz !== 'number') return null
+  if (!Number.isFinite(hx) || !Number.isFinite(hy) || !Number.isFinite(hz)) return null
+  if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(oz)) return null
+  const dx = hx - ox, dy = hy - oy, dz = hz - oz
+  if (dx * dx + dy * dy + dz * dz > 1) return null
+  return [clampPos(hx, ox), clampPos(hy, oy), clampPos(hz, oz)]
 }
 
 function clampVel(value: unknown, fallback: number): number {
@@ -469,6 +488,9 @@ function validateCommandPayloadShape(kind: string, payload: unknown): string | n
       return validateWorldLight(payload.light)
     case 'sky.set':
       return hasString(payload, 'skyBackgroundId') ? null : 'sky.set missing skyBackgroundId'
+    case 'spawn.set':
+      if (!('spawn' in payload)) return 'spawn.set missing spawn'
+      return payload.spawn === null || sanitizeWorldSpawn(payload.spawn) !== null ? null : 'spawn.set invalid spawn'
     case 'stroke.start':
       if (!hasString(payload, 'strokeId') || !hasString(payload, 'authorId')) return 'stroke.start missing id/author'
       return isRecord(payload.style) ? null : 'stroke.start missing style'
@@ -490,6 +512,8 @@ function validateCommandPayloadShape(kind: string, payload: unknown): string | n
       return payload.state === 'playing' || payload.state === 'paused' || payload.state === 'stopped' ? null : 'media.playback.set invalid state'
     case 'placement.vfx':
       return isVec3(payload.position) ? null : 'placement.vfx invalid position'
+    case 'object.grab':
+      return sanitizeGrabPayload(payload) ? null : 'object.grab invalid payload'
     default:
       return null
   }
@@ -616,6 +640,8 @@ export class WorldRoom extends Room<WorldRoomState> {
   override maxClients = resolveMaxClients()
   private readonly playerAccess = new Map<string, RoomAccess>()
   private readonly mutationBuckets = new Map<string, MutationBucket>()
+  private readonly beamClocks = new Map<string, { next: number }>()
+  private readonly beamHits = new WeakSet<ActiveBolt>()
   private readonly castBuckets = new Map<string, CastBucket>()
   private readonly shotBuckets = new Map<string, CastBucket>()
   private readonly commandEvents = new Map<string, WorldEventMessage>()
@@ -636,6 +662,26 @@ export class WorldRoom extends Room<WorldRoomState> {
   private readonly consumedHits = new Set<string>()
   /** What each joiner said it loaded (sendWorldSnapshot). */
   private readonly knownRevisions = new Map<string, unknown>()
+  /** Server-authoritative grab leases: connection sessionId owns the held object. */
+  private readonly grabLeases = new GrabLeaseTable()
+  private lastGrabSweepAt = 0
+
+  private broadcastServerGrabReleases(released: readonly ReleasedGrab[]): void {
+    const nowIso = new Date().toISOString()
+    for (const rel of released) {
+      const cmdId = `grab-release-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const releaseCmd: WorldCommandMessage = {
+        id: cmdId,
+        kind: 'object.grab',
+        worldId: this.state.worldId,
+        actorId: 'server',
+        clientId: '',
+        createdAt: nowIso,
+        payload: { id: rel.id, holder: rel.holder, active: false },
+      }
+      this.broadcast('worldEvent', this.makeCommandEvent('command.accepted', releaseCmd, cmdId))
+    }
+  }
 
   private resolveJoinAccess(options: JoinOptions, expectedWorldId = this.state.worldId): RoomAccess {
     if (shouldRequireRoomJoinClaim()) {
@@ -1237,10 +1283,11 @@ export class WorldRoom extends Room<WorldRoomState> {
 
       // Mana cost — same as PvE (1 per cast for now). Server-deducted so a
       // modified client can't cast at zero mana.
-      const cost = PARTY_COMBAT ? 0 : 1
+      const beam = spell === 'lightning-bolt'
+      const cost = PARTY_COMBAT ? 0 : beam ? LIGHTNING.mana : 1
       if (player.mana < cost) return
 
-      if (!this.consumeCastToken(client.sessionId, Date.now())) return
+      if (!beam && !this.consumeCastToken(client.sessionId, Date.now())) return
 
       const id = clampId(payload.clientPredictionId) || `b${Date.now()}-${Math.floor(Math.random() * 1e6)}`
       // Idempotency: refuse duplicate ids (lossy retransmit / replay).
@@ -1256,6 +1303,13 @@ export class WorldRoom extends Room<WorldRoomState> {
       bolt.ox = clampPos(payload.ox, player.x)
       bolt.oy = clampPos(payload.oy, player.y + 1.5)
       bolt.oz = clampPos(payload.oz, player.z)
+      const hand = vrHandBesideStart(payload.hx, payload.hy, payload.hz, bolt.ox, bolt.oy, bolt.oz)
+      bolt.hasHand = hand !== null
+      if (hand) {
+        bolt.hx = hand[0]
+        bolt.hy = hand[1]
+        bolt.hz = hand[2]
+      }
       // Direction is a unit vector. We don't normalize server-side; clients
       // are expected to send normalized. We clamp components to [-1, 1] to
       // keep the geometry sane even if a client lies.
@@ -1264,6 +1318,16 @@ export class WorldRoom extends Room<WorldRoomState> {
       bolt.dz = Math.max(-1, Math.min(1, Number(payload.dz) || 1))
       bolt.speed = Math.max(1, Math.min(100, Number(payload.speed) || 24))
       bolt.damage = Math.max(1, Math.min(100, Number(payload.damage) || 14))
+      if (beam) {
+        const { ox, oy, oz, dx, dy, dz } = payload
+        if (![ox, oy, oz, dx, dy, dz].every(Number.isFinite)) return
+        if (!validBeamStart([ox!, oy!, oz!], [dx!, dy!, dz!], [player.x, player.y, player.z])) return
+        const clock = this.beamClocks.get(client.sessionId) ?? { next: 0 }
+        if (!acceptPulse(clock, Date.now())) return
+        this.beamClocks.set(client.sessionId, clock)
+        bolt.dz = dz! // Zero is a valid component for a sideways pulse.
+        bolt.damage = LIGHTNING.damage
+      }
       bolt.spawnedAt = Date.now()
       bolt.seed = Math.floor(Math.abs(Number(payload.seed)) || (Math.random() * 0xffffffff)) & 0xffffffff
 
@@ -1278,6 +1342,10 @@ export class WorldRoom extends Room<WorldRoomState> {
         ox: bolt.ox,
         oy: bolt.oy,
         oz: bolt.oz,
+        hasHand: bolt.hasHand,
+        hx: bolt.hx,
+        hy: bolt.hy,
+        hz: bolt.hz,
         dx: bolt.dx,
         dy: bolt.dy,
         dz: bolt.dz,
@@ -1316,6 +1384,19 @@ export class WorldRoom extends Room<WorldRoomState> {
       const now = Date.now()
       const boltAgeMs = now - bolt.spawnedAt
       if (boltAgeMs < 0 || boltAgeMs > BOLT_TTL_MS + HIT_REPORT_TOLERANCE_MS) return
+
+      if (bolt.spell === 'lightning-bolt') {
+        if (!this.state.players.get(client.sessionId)?.alive || this.beamHits.has(bolt)) return
+        if (!beamHit([bolt.ox, bolt.oy, bolt.oz], [bolt.dx, bolt.dy, bolt.dz],
+          [victim.x, victim.y, victim.z], boltAgeMs, this.state.players.keys(), id => {
+            if (id === client.sessionId || id === victimSessionId) return null
+            const other = this.state.players.get(id)
+            return other?.alive ? [other.x, other.y, other.z] : null
+          })) return
+        this.beamHits.add(bolt)
+        this.applyPlayerHit(client, victimSessionId, victim, LIGHTNING.damage, bolt.spell, payload)
+        return
+      }
 
       // Distance gate. Hit can't land further than the bolt could plausibly
       // have travelled in boltAgeMs (with tolerance), and can't exceed the
@@ -1369,6 +1450,7 @@ export class WorldRoom extends Room<WorldRoomState> {
       const env = payload as { kind?: unknown; payload?: unknown }
       if (typeof env.kind !== 'string' || env.kind.length > 64) return
       if (!WORLD_MUTATION_KINDS.has(env.kind)) return
+      if (env.kind === 'spawn_changed' && !access.canEditSettings) return
       // A deployment with no agents (the deployed Oasis): no agent window or avatar ever enters a world through
       // the room (a window can carry a page address; Merge Goat, 28 Nov).
       if (ROOM_NO_AGENTS && (env.kind.startsWith('agent.') || carriesUnsafeWorldContent(env.payload))) return
@@ -1388,9 +1470,42 @@ export class WorldRoom extends Room<WorldRoomState> {
       // Token-bucket rate limit per session.
       if (!this.consumeMutationToken(client.sessionId, Date.now())) return
 
+      const now = Date.now()
+      let outboundPayload: unknown = payload
+      if (env.kind === 'object_grab') {
+        const grab = sanitizeGrabPayload(env.payload)
+        if (!grab) return
+        const res = grab.active
+          ? this.grabLeases.claimOrMove(grab.id, client.sessionId, now)
+          : this.grabLeases.release(grab.id, client.sessionId, now)
+        if (res.released.length) this.broadcastServerGrabReleases(res.released)
+        if (!res.ok) return
+        outboundPayload = { kind: 'object_grab', payload: { ...grab, holder: client.sessionId } }
+      } else if (env.kind === 'object_transformed') {
+        const targetId = typeof (env.payload as { id?: unknown } | null)?.id === 'string' ? (env.payload as { id: string }).id : ''
+        if (targetId) {
+          const check = this.grabLeases.canMutate(targetId, client.sessionId, now)
+          if (check.released.length) this.broadcastServerGrabReleases(check.released)
+          if (!check.ok) return
+        }
+      } else if (env.kind === 'light_updated') {
+        const lp = env.payload as { id?: unknown; updates?: unknown } | null
+        if (typeof lp?.id === 'string' && lp.id && lightUpdateTouchesPosition(lp.updates)) {
+          const check = this.grabLeases.canMutate(lp.id, client.sessionId, now)
+          if (check.released.length) this.broadcastServerGrabReleases(check.released)
+          if (!check.ok) return
+        }
+      } else if (env.kind === 'object_removed' || env.kind === 'light_removed') {
+        const removedId = typeof (env.payload as { id?: unknown } | null)?.id === 'string' ? (env.payload as { id: string }).id : ''
+        if (removedId) {
+          const rel = this.grabLeases.onObjectRemoved(removedId, now)
+          if (rel.length) this.broadcastServerGrabReleases(rel)
+        }
+      }
+
       recordWorldMutation(this.state.worldId)
       this.minuteStats.change(env.kind)
-      this.broadcast('mutation', payload, { except: client })
+      this.broadcast('mutation', outboundPayload, { except: client })
     })
 
     this.onMessage('command', async (client, payload: WorldCommandMessage) => {
@@ -1481,10 +1596,61 @@ export class WorldRoom extends Room<WorldRoomState> {
       }
 
       const transient = TRANSIENT_WORLD_COMMAND_KINDS.has(payload.kind)
-      if (!transient && !access.canWrite) {
+      if ((!transient || payload.kind === 'object.grab') && !access.canWrite) {
         rejected(commandId, 'world write forbidden')
         return
       }
+      if (payload.kind === 'spawn.set' && !access.canEditSettings) {
+        rejected(commandId, 'world settings forbidden')
+        return
+      }
+      const now = Date.now()
+      let canonicalPayload: unknown = payload.payload
+      if (payload.kind === 'spawn.set') {
+        const sp = (payload.payload as { spawn?: unknown } | null)?.spawn
+        const sanitized = sp === null ? null : sanitizeWorldSpawn(sp)
+        if (sp !== null && !sanitized) {
+          rejected(commandId, 'spawn.set invalid spawn')
+          return
+        }
+        canonicalPayload = { spawn: sanitized }
+      } else if (payload.kind === 'object.grab') {
+        const grab = sanitizeGrabPayload(payload.payload)
+        if (!grab) {
+          rejected(commandId, 'object.grab invalid payload')
+          return
+        }
+        const res = grab.active
+          ? this.grabLeases.claimOrMove(grab.id, client.sessionId, now)
+          : this.grabLeases.release(grab.id, client.sessionId, now)
+        if (res.released.length) this.broadcastServerGrabReleases(res.released)
+        if (!res.ok) {
+          rejected(commandId, res.reason)
+          return
+        }
+        canonicalPayload = { ...grab, holder: client.sessionId }
+      } else if (payload.kind === 'object.transform') {
+        const targetId = typeof (payload.payload as { id?: unknown } | null)?.id === 'string' ? (payload.payload as { id: string }).id : ''
+        if (targetId) {
+          const check = this.grabLeases.canMutate(targetId, client.sessionId, now)
+          if (check.released.length) this.broadcastServerGrabReleases(check.released)
+          if (!check.ok) {
+            rejected(commandId, 'object is held by another visitor')
+            return
+          }
+        }
+      } else if (payload.kind === 'light.update') {
+        const lp = payload.payload as { id?: unknown; updates?: unknown } | null
+        if (typeof lp?.id === 'string' && lp.id && lightUpdateTouchesPosition(lp.updates)) {
+          const check = this.grabLeases.canMutate(lp.id, client.sessionId, now)
+          if (check.released.length) this.broadcastServerGrabReleases(check.released)
+          if (!check.ok) {
+            rejected(commandId, 'light is held by another visitor')
+            return
+          }
+        }
+      }
+
       const canonicalCommand: WorldCommandMessage = {
         ...payload,
         id: commandId,
@@ -1494,6 +1660,7 @@ export class WorldRoom extends Room<WorldRoomState> {
         actorDisplayName: player.displayName,
         clientId: client.sessionId,
         createdAt: typeof payload.createdAt === 'string' ? payload.createdAt : new Date().toISOString(),
+        payload: canonicalPayload,
       }
       try {
         let event: WorldEventMessage
@@ -1511,6 +1678,13 @@ export class WorldRoom extends Room<WorldRoomState> {
         this.minuteStats.change(String(canonicalCommand.kind))
         if (!this.commandEvents.has(commandId)) this.rememberCommandEvent(commandId, event)
         this.broadcast('worldEvent', event)
+        if (payload.kind === 'object.remove' || payload.kind === 'light.remove') {
+          const removedId = typeof (payload.payload as { id?: unknown } | null)?.id === 'string' ? (payload.payload as { id: string }).id : ''
+          if (removedId) {
+            const rel = this.grabLeases.onObjectRemoved(removedId, Date.now())
+            if (rel.length) this.broadcastServerGrabReleases(rel)
+          }
+        }
       } catch (error) {
         rejected(commandId, error instanceof Error ? error.message : String(error))
       }
@@ -1596,6 +1770,9 @@ export class WorldRoom extends Room<WorldRoomState> {
   }
 
   override async onLeave(client: Client, consented?: boolean): Promise<void> {
+    // Free any held object immediately on leave or connection drop (before waiting on reconnection).
+    const releasedOnLeave = this.grabLeases.releaseHolder(client.sessionId, Date.now())
+    if (releasedOnLeave.length) this.broadcastServerGrabReleases(releasedOnLeave)
     // A connection that drops (not a goodbye): the seat and the avatar are held for a moment, and the page rejoins this
     // same room with its reconnection token, so friends in one world stay together (codex1 / the Innkeeper, 28 Nov: a
     // rejoin after the room filled landed in another room, and a friend vanished).
@@ -1621,6 +1798,7 @@ export class WorldRoom extends Room<WorldRoomState> {
       this.state.players.delete(client.sessionId)
       this.playerAccess.delete(client.sessionId)
       this.mutationBuckets.delete(client.sessionId)
+      this.beamClocks.delete(client.sessionId)
       this.castBuckets.delete(client.sessionId)
       this.knownRevisions.delete(client.sessionId)
       this.shotBuckets.delete(client.sessionId)
@@ -1683,6 +1861,7 @@ export class WorldRoom extends Room<WorldRoomState> {
   }
 
   override async onDispose(): Promise<void> {
+    this.grabLeases.clear()
     if (this.copyClaimed) releaseCopyRoom(this.copyClaimed)
     this.flushMinuteStats(true)
     freeRoomNumber(this.state.worldId, this.roomNumber)
@@ -1697,6 +1876,11 @@ export class WorldRoom extends Room<WorldRoomState> {
 
     // ─═̷─ Retire expired bolts (and their consumedHits entries) ─═̷─
     const now = Date.now()
+    if (this.grabLeases.size > 0 && now - this.lastGrabSweepAt >= 250) {
+      this.lastGrabSweepAt = now
+      const expired = this.grabLeases.sweepExpired(now)
+      if (expired.length) this.broadcastServerGrabReleases(expired)
+    }
     if (this.state.bolts.length > 0) {
       for (let i = this.state.bolts.length - 1; i >= 0; i -= 1) {
         const bolt = this.state.bolts[i]

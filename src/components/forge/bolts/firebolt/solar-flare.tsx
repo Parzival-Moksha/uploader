@@ -11,6 +11,7 @@
 import { useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
+import { VR_SOLAR_FLARE } from './vr-firebolt-look'
 
 export type SolarFlareProjectile = {
   id: string
@@ -44,7 +45,7 @@ export const SOLAR_TRAIL_SPACING_M = 0.22
 
 const PROMINENCE_COUNT = 6
 
-export function SolarFlareMesh({ projectile }: { projectile: SolarFlareProjectile }) {
+export function SolarFlareMesh({ projectile, vr = false }: { projectile: SolarFlareProjectile; vr?: boolean }) {
   const groupRef = useRef<THREE.Group>(null)
   const spinRef = useRef<THREE.Group>(null)
 
@@ -72,6 +73,60 @@ export function SolarFlareMesh({ projectile }: { projectile: SolarFlareProjectil
 
   const opacity = Math.max(0, Math.min(1, 1 - projectile.age / projectile.ttl))
   const pulse = 1 + Math.sin(projectile.age * 38) * 0.06
+
+  if (vr) {
+    return (
+      <group ref={groupRef} position={projectile.position} quaternion={orientation}>
+        {/* Compact warm outer flame aura (no additive white clipping without bloom) */}
+        <mesh scale={pulse * VR_SOLAR_FLARE.haloScale}>
+          <sphereGeometry args={[VR_SOLAR_FLARE.haloRadius, 16, 12]} />
+          <meshBasicMaterial color={VR_SOLAR_FLARE.haloColor} transparent opacity={VR_SOLAR_FLARE.haloOpacity * opacity} depthWrite={false} />
+        </mesh>
+
+        {/* Spinning warm gold-orange core + compact prominences */}
+        <group ref={spinRef}>
+          <mesh scale={pulse}>
+            <sphereGeometry args={[VR_SOLAR_FLARE.rimRadius, 18, 12]} />
+            <meshBasicMaterial color={VR_SOLAR_FLARE.rimColor} transparent opacity={VR_SOLAR_FLARE.rimOpacity * opacity} depthWrite={false} />
+          </mesh>
+          <mesh scale={pulse}>
+            <sphereGeometry args={[VR_SOLAR_FLARE.coreRadius, 18, 12]} />
+            <meshBasicMaterial color={VR_SOLAR_FLARE.coreColor} transparent opacity={opacity} />
+          </mesh>
+
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[VR_SOLAR_FLARE.ringInner, VR_SOLAR_FLARE.ringOuter, 24]} />
+            <meshBasicMaterial color={VR_SOLAR_FLARE.ringColor} transparent opacity={VR_SOLAR_FLARE.ringOpacity * opacity} depthWrite={false} side={THREE.DoubleSide} />
+          </mesh>
+
+          {prominences.map((p, i) => {
+            const hue = VR_SOLAR_FLARE.arcHues[i % 2]
+            return (
+              <group key={i} rotation={[p.tilt, 0, p.angle]}>
+                <mesh position={[VR_SOLAR_FLARE.arcOffset, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+                  <torusGeometry args={[VR_SOLAR_FLARE.arcRadius, VR_SOLAR_FLARE.arcTube, 8, 16, Math.PI * 1.05]} />
+                  <meshStandardMaterial
+                    color={hue}
+                    emissive={hue}
+                    emissiveIntensity={VR_SOLAR_FLARE.arcEmissiveIntensity}
+                    transparent
+                    opacity={VR_SOLAR_FLARE.arcOpacity * opacity}
+                    depthWrite={false}
+                  />
+                </mesh>
+              </group>
+            )
+          })}
+        </group>
+
+        {/* Compact orange flame jet at the rear */}
+        <mesh position={[0, 0, VR_SOLAR_FLARE.coneOffsetZ]} rotation={[Math.PI / 2, 0, 0]}>
+          <coneGeometry args={[VR_SOLAR_FLARE.coneRadius, VR_SOLAR_FLARE.coneLength, 14, 1, true]} />
+          <meshBasicMaterial color={VR_SOLAR_FLARE.coneColor} transparent opacity={VR_SOLAR_FLARE.coneOpacity * opacity} depthWrite={false} side={THREE.DoubleSide} />
+        </mesh>
+      </group>
+    )
+  }
 
   return (
     <group ref={groupRef} position={projectile.position} quaternion={orientation}>
@@ -132,15 +187,31 @@ export function SolarFlareMesh({ projectile }: { projectile: SolarFlareProjectil
 }
 
 /** Trail puff for solar flare — stretched plasma streak. */
-export function SolarFlareTrailMesh({ puff }: { puff: SolarFlareTrailPuff }) {
+export function SolarFlareTrailMesh({ puff, vr = false }: { puff: SolarFlareTrailPuff; vr?: boolean }) {
   const t = Math.max(0, Math.min(1, puff.age / puff.ttl))
-  const opacity = Math.max(0, 0.4 * Math.pow(1 - t, 1.6))
+  const opacity = Math.max(0, (vr ? VR_SOLAR_FLARE.trailPeakOpacity : 0.4) * Math.pow(1 - t, 1.6))
   const direction = useMemo(() => new THREE.Vector3(...puff.direction).normalize(), [puff.direction])
   const orientation = useMemo(() => {
     const q = new THREE.Quaternion()
     q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), direction)
     return q
   }, [direction])
+
+  if (vr) {
+    return (
+      <group position={puff.position} quaternion={orientation}>
+        <mesh position={[0, 0, -0.08]} scale={[1, 1, 1 + t * 0.45]}>
+          <sphereGeometry args={[VR_SOLAR_FLARE.trailRadius, 8, 6]} />
+          <meshBasicMaterial
+            color={t < 0.45 ? VR_SOLAR_FLARE.trailEarlyColor : VR_SOLAR_FLARE.trailLateColor}
+            transparent
+            opacity={opacity}
+            depthWrite={false}
+          />
+        </mesh>
+      </group>
+    )
+  }
 
   return (
     <group position={puff.position} quaternion={orientation}>

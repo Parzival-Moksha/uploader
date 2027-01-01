@@ -18,6 +18,9 @@ export interface EngineModelInfo {
   /** An ACP agent's model (Codex, Grok): the efforts it really takes, as its own tool listed them, and its default. */
   efforts?: string[]
   defaultEffort?: string | null
+  /** Selectable context window sizes reported by the tool itself (Grok _meta.contextWindows). */
+  contextWindows?: number[]
+  defaultContextWindow?: number | null
 }
 
 /** `claude --effort` levels (Claude Code 2.1.318). A model may take only some (initialize models[].supportedEffortLevels). */
@@ -227,6 +230,16 @@ export interface EngineAgentSnapshot {
   effort?: string | null
   /** The effort the process runs with (the CLI default when `effort` is null); from get_settings. */
   resolvedEffort?: string | null
+  /** Claude's saved auto-compact window (legacy field name, mirrored by contextWindow). */
+  autocompact?: number | 'auto' | null
+  /** Configured per-agent context window (Claude --autocompact, Codex CODEX_CONFIG, Grok _meta.contextWindow). */
+  contextWindow?: number | 'auto' | null
+  /** Last context window size confirmed by the running app itself (tokens). */
+  resolvedContextWindow?: number | null
+  /** True while a context size change waits for the running turn to finish. */
+  contextWindowPending?: boolean
+  /** Queued context window size waiting to apply after the running turn ('default' = queued reset to model default). */
+  pendingContextWindow?: number | 'auto' | 'default' | null
   /** Eyes: each message the owner sends carries a picture from this agent's avatar. Missing on older engines. */
   eyes?: boolean
   /** Claude in Chrome: the owner's real browser, under the session's permission mode (engine chrome.js). */
@@ -243,11 +256,11 @@ export interface EngineAgentSnapshot {
    *  waits because every account is out of usage (until the first comes back). Missing on older engines. */
   account?: { id: string; label: string } | null
   accountPin?: string | null
-  parked?: { until: number | null } | null
+  parked?: { until: number | null; movingTo?: string | null } | null
   /** It waits for the internet (engine network.js): offline since then. Missing on older engines. */
   offline?: { since: number } | null
   /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
-  bookedMove?: { runtime: string; mode?: string; promised?: string; at: number } | null
+  bookedMove?: { runtime: string; model?: string; mode?: string; promised?: string; at: number } | null
   /** It moved here because its own app's plan ran out, and goes back to `runtime` when that refills (about `until`, ms). */
   planHome?: { runtime: string; until: number } | null
   /** On Gemini by his standing pick: the mode before it, which a move away starts from. */
@@ -460,6 +473,7 @@ export type EngineBuildPastEvent = EngineEventEnvelope<'build.past'> & { pastBui
 /** A foreman's build changed (started, a step, ended, its session moved): the whole build, or null. */
 export type EngineBuildEvent = EngineEventEnvelope<'build'> & { build: EngineAgentBuild | null }
 export type EngineEffortEvent = EngineEventEnvelope<'effort'> & { effort: string | null; resolvedEffort?: string | null; applied?: string }
+export type EngineContextWindowEvent = EngineEventEnvelope<'contextWindow'> & { contextWindow: number | 'auto' | null; resolvedContextWindow?: number | null; applied?: string }
 /** Permission mode switched for an owned agent (setPermissionMode). */
 export type EngineModeEvent = EngineEventEnvelope<'mode'> & { permissionMode: string; applied?: string; effective?: string | null; asksNote?: string | null }
 export type EngineHookEvent = EngineEventEnvelope<'hook'> & { event?: string; toolName?: string | null }
@@ -494,6 +508,7 @@ export type KnownEngineEvent =
   | EngineModelEvent
   | EngineModeEvent
   | EngineEffortEvent
+  | EngineContextWindowEvent
   | EngineBuildEvent
   | EngineWatchEvent
   | EngineBuildBodyEvent
@@ -689,6 +704,7 @@ export interface EngineServerInfo {
   accounts?: EngineAccountsView
   network?: EngineNetworkView
   services?: EngineServicesView | null
+  sleeps?: Array<{ from: number; to: number }>
 }
 
 export type EngineServerMessage =
@@ -709,6 +725,8 @@ export type EngineServerMessage =
   | ({ type: 'network' } & EngineNetworkView)
   /** The Oasis services changed (the supervisor's status, relayed by the engine). */
   | { type: 'services'; view: EngineServicesView | null }
+  /** PC sleep / hibernation spans detected by the engine's clock-jump detector. */
+  | { type: 'sleeps'; sleeps: Array<{ from: number; to: number }> }
   /** The engine wants a picture from this agent's avatar for a message being sent (answer with the eyesFrame command). */
   | { type: 'eyes.request'; requestId: string; agentId: string }
   /** An agent asked for pictures (scripts/me.mjs): its own avatar from the front, or what is around it (answer with viewFrames). */
@@ -840,7 +858,7 @@ export interface EngineCommandMap {
   setModel: { args: { agentId: string; model: string }; result: { ok: boolean; data?: { model?: string }; error?: string } }
   setPermissionMode: { args: { agentId: string; mode: string; restart?: boolean }; result: { ok: boolean; error?: string; needsRestart?: boolean; data?: { permissionMode: string; applied: string; restarted: boolean } } }
   /** Same agent, fresh session on another runtime (runtime.mjs / index.js changeRuntime). Between turns, from his page. A move to pi carries the endpoint a summon would. */
-  changeRuntime: { args: { agentId: string; runtime: string; endpoint?: AnyModelEndpoint; /** his pick, from the target's own modes, when the agent's mode has no equivalent there */ mode?: string; /** keep the move for the agent's next pause when it is working */ book?: boolean; /** what the menu's line said it does there: a move that would land otherwise is not made */ promised?: string }; result: { ok: boolean; booked?: boolean; from?: string; to?: string; oldSession?: string | null; error?: string } }
+  changeRuntime: { args: { agentId: string; runtime: string; model?: string; endpoint?: AnyModelEndpoint; /** his pick, from the target's own modes, when the agent's mode has no equivalent there */ mode?: string; /** keep the move for the agent's next pause when it is working */ book?: boolean; /** what the menu's line said it does there: a move that would land otherwise is not made */ promised?: string }; result: { ok: boolean; booked?: boolean; from?: string; to?: string; oldSession?: string | null; error?: string } }
   /** What a move to each app does now, by the function that makes the move; moves nothing. */
   moveOffers: { args: { agentId: string }; result: { ok: boolean; data: { strict: boolean; offers: Record<string, { mode?: string | null; lands?: string; words?: string; refused?: string; pick?: boolean; choices: Array<{ mode: string; lands: string; words: string }> }> } } }
   /** Takes a booked runtime move back. */
@@ -876,6 +894,8 @@ export interface EngineCommandMap {
   /** Whether it comes to him by its role (null: back to the engine's default). */
   setComes: { args: { agentId: string; on: boolean | null }; result: { ok?: boolean; error?: string } }
   setEffort: { args: { agentId: string; effort: string | null }; result: { ok: boolean; data?: { effort: string | null; resolvedEffort?: string | null }; error?: string } }
+  /** Per-agent context window (Claude --autocompact, Codex CODEX_CONFIG, Grok _meta.contextWindow). */
+  setContextWindow: { args: { agentId: string; tokens: number | 'auto' | null }; result: { ok: boolean; data?: { contextWindow?: number | 'auto' | null; resolvedContextWindow?: number | null; applied?: string }; error?: string } }
   /** Eyes on or off for an owned agent; kept in the roster. */
   setEyes: { args: { agentId: string; on: boolean }; result: { ok: boolean; data?: { eyes: boolean } } }
   /** Claude in Chrome on or off: the agent's process restarts with the same session (now, after the turn, or at its next start). */

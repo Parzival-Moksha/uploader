@@ -9,6 +9,7 @@ import { Html } from '@react-three/drei'
 import { useMemo } from 'react'
 import * as THREE from 'three'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
+import { VR_COMET_TAIL } from './vr-firebolt-look'
 
 export type CometTailProjectile = {
   id: string
@@ -50,12 +51,37 @@ export type CometTailHitMarker = {
 export const COMET_TRAIL_SPACING_M = 0.5
 export const COMET_SMOKE_TTL_S = 1
 
-export function CometTailMesh({ projectile }: { projectile: CometTailProjectile }) {
+export function CometTailMesh({ projectile, vr = false }: { projectile: CometTailProjectile; vr?: boolean }) {
   const direction = useMemo(() => {
     return new THREE.Vector3(...projectile.velocity).normalize()
   }, [projectile.velocity])
   const opacity = Math.max(0, Math.min(1, 1 - projectile.age / projectile.ttl))
   const pulse = 1 + Math.sin(projectile.age * 54) * 0.07
+
+  if (vr) {
+    return (
+      <group position={projectile.position}>
+        <mesh scale={pulse}>
+          <sphereGeometry args={[VR_COMET_TAIL.haloRadius, 16, 12]} />
+          <meshBasicMaterial color={VR_COMET_TAIL.haloColor} transparent opacity={VR_COMET_TAIL.haloOpacity * opacity} depthWrite={false} />
+        </mesh>
+        <mesh scale={pulse}>
+          <sphereGeometry args={[VR_COMET_TAIL.shellRadius, 16, 12]} />
+          <meshBasicMaterial color={VR_COMET_TAIL.shellColor} transparent opacity={VR_COMET_TAIL.shellOpacity * opacity} depthWrite={false} />
+        </mesh>
+        <mesh scale={pulse}>
+          <sphereGeometry args={[VR_COMET_TAIL.coreRadius, 14, 10]} />
+          <meshBasicMaterial color={VR_COMET_TAIL.coreColor} transparent opacity={opacity} />
+        </mesh>
+        {VR_COMET_TAIL.tailOffsets.map((offset, index) => (
+          <mesh key={offset} position={direction.clone().multiplyScalar(-offset)}>
+            <sphereGeometry args={[VR_COMET_TAIL.tailRadii[index], 10, 8]} />
+            <meshBasicMaterial color={VR_COMET_TAIL.tailColors[index]} transparent opacity={VR_COMET_TAIL.tailOpacities[index] * opacity} depthWrite={false} />
+          </mesh>
+        ))}
+      </group>
+    )
+  }
 
   return (
     <group position={projectile.position}>

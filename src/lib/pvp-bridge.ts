@@ -13,8 +13,10 @@ export interface PvpCastPayload {
   spell: 'firebolt' | 'lightning-bolt' | 'ice-bolt'
   /** A|B|C|D — design letter for visual variant. */
   design: string
-  /** Origin point at cast time. */
+  /** Origin point at cast time (the led start in VR). */
   ox: number; oy: number; oz: number
+  /** VR controller tip, when the bolt starts further along the ray. */
+  hx?: number; hy?: number; hz?: number
   /** Unit-vector direction. */
   dx: number; dy: number; dz: number
   speed: number
@@ -65,6 +67,8 @@ export interface PvpRemoteBolt {
   spell: 'firebolt' | 'lightning-bolt' | 'ice-bolt'
   design: string
   origin: [number, number, number]
+  /** VR controller tip. Absent when the cast left from the muzzle itself. */
+  hand?: [number, number, number]
   direction: [number, number, number]
   speed: number
   damage: number
@@ -196,9 +200,23 @@ export function sendPvpStandUp(): void {
 
 // ─═̷─ Incoming events (called by the room client) ─═̷─
 
+/** A stranger's tip counts only within 1 m of the bolt's start. Further away, or missing: the bolt has no hand. */
+function handBesideStart(hand: [number, number, number] | undefined, origin: [number, number, number]): [number, number, number] | undefined {
+  if (!hand || !origin) return undefined
+  const [hx, hy, hz] = hand
+  const [ox, oy, oz] = origin
+  if (![hx, hy, hz, ox, oy, oz].every(n => typeof n === 'number' && Number.isFinite(n))) return undefined
+  const dx = hx - ox, dy = hy - oy, dz = hz - oz
+  if (dx * dx + dy * dy + dz * dz > 1) return undefined
+  return [hx, hy, hz]
+}
+
 export function notifyRemoteBolt(bolt: PvpRemoteBolt): void {
+  const hand = handBesideStart(bolt.hand, bolt.origin)
+  const safe: PvpRemoteBolt = hand ? { ...bolt, hand } : { ...bolt }
+  if (!hand) delete safe.hand
   for (const listener of remoteBoltListeners) {
-    try { listener(bolt) } catch (err) { console.warn('[pvp-bridge] remote bolt listener threw', err) }
+    try { listener(safe) } catch (err) { console.warn('[pvp-bridge] remote bolt listener threw', err) }
   }
 }
 

@@ -5,7 +5,7 @@
 // One home for the saver and what it holds down (docs/missions/flop-saver.md step 4): each setting it lowers says so.
 // ═══════════════════════════════════════════════════════════════════════════════
 
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import { SettingsContext } from '@/components/scene-lib/contexts'
 import type { SharedTabProps } from '../types'
 import { canRequestFullscreen, isFullscreenActive, setOasisFullscreen } from '@/lib/fullscreen-controls'
@@ -13,6 +13,8 @@ import { setGraphicsPref, type FlopSaverMode, type GroundSharpness, type ShadowM
 import { useSavedGraphicsPrefs } from '@/lib/use-graphics-prefs'
 import { useFlopCaps } from '@/lib/use-flop-caps'
 import { flopHeld, flopStatusLine } from '@/lib/flop-held'
+import { deckBloomOn, displayedDeckId, getDeckBloomHand, getDeckOnScreen, setDeckBloomHand, subscribeDeckBloom } from '@/lib/deck-bloom'
+import { useOasisStore } from '@/store/oasisStore'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { useOasisVR } from '@/lib/vr-state'
 import { restNow } from '@/lib/away-mode'
@@ -158,7 +160,7 @@ function Slider({
 
 export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps) {
   const hosted = useIsHostedOasis()
-  const { settings, updateSetting } = useContext(SettingsContext)
+  const { settings: savedSettings, updateSetting } = useContext(SettingsContext)
   // After mount only (the page's first render runs on the server, which has no canvas to ask).
   const [panelsDrawable, setPanelsDrawable] = useState(false)
   useEffect(() => { setPanelsDrawable(htmlInCanvasSupported()) }, [])
@@ -168,6 +170,11 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
   const [phone, setPhone] = useState(false)
   useEffect(() => { setPhone(isProbablyMobileDevice()) }, [])
   const xr = useOasisVR(state => state.active)
+  // While a deck is up, the switch shows this deck's bloom. Flipping it does not write the saved Graphics switch.
+  const displayedId = useOasisStore(displayedDeckId)
+  const deckOn = useSyncExternalStore(subscribeDeckBloom, getDeckOnScreen, () => false)
+  const hand = useSyncExternalStore(subscribeDeckBloom, () => getDeckBloomHand(displayedId), () => null)
+  const settings = deckOn ? { ...savedSettings, bloomEnabled: deckBloomOn(true, savedSettings.bloomEnabled, hand) } : savedSettings
   const held = flopHeld(settings, graphics, flop, { phone, xr })
   const [fullscreenActive, setFullscreenActive] = useState(false)
   const [fullscreenAvailable, setFullscreenAvailable] = useState(false)
@@ -269,7 +276,10 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
 
       <section className="border-t border-white/10 pt-3" data-graphics-section="effects">
         <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Effects</div>
-        <Toggle label="Bloom" active={settings.bloomEnabled} onChange={() => updateSetting('bloomEnabled', !settings.bloomEnabled)} />
+        <Toggle label="Bloom" active={settings.bloomEnabled} onChange={() => {
+          if (deckOn) setDeckBloomHand(!settings.bloomEnabled)
+          else updateSetting('bloomEnabled', !savedSettings.bloomEnabled)
+        }} />
         {held.bloom && <Held id="bloom" />}
         {settings.bloomEnabled && (
           <Slider

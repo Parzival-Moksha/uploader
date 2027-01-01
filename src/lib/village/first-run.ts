@@ -1,13 +1,18 @@
 // ░▒▓ FIRST RUN — a newcomer's own sessions, already standing in the village ▓▒░
 // The owner on his packaged copy (2026-11-22): "there's nothing warm about the Oasis", "the entire Oasis was empty".
 // So the first minute brings in something they already have: the Claude Code sessions found on this machine, a
-// handful, most recent first, one per folder, as characters they can walk up to and read (watched: no process, no
-// tokens). "Talk to it here" carries one on. Pure, tested in src/lib/__tests__/first-run.test.ts.
+// handful, most recent first, as characters they can walk up to and read (watched: no process, no tokens). Multiple
+// sessions in the same folder each get their own character. "Talk to it here" carries one on. Pure, tested in
+// src/lib/__tests__/first-run.test.ts.
 
 import type { EngineSessionMeta } from '../agent-engine-types'
 
-/** How many sessions a first run brings in. */
-export const FIRST_RUN_SESSIONS = 4
+/**
+ * How many sessions a first run brings in. Eight brings in a person's recent active sessions (e.g. five sessions in
+ * one project folder) without crowding the starting semicircle or adding heavy VRAM load; all are read-only observers
+ * (no processes, no tokens).
+ */
+export const FIRST_RUN_SESSIONS = 8
 const NAME_MAX = 48
 
 function folderName(cwd: string | null | undefined): string {
@@ -15,16 +20,16 @@ function folderName(cwd: string | null | undefined): string {
   return parts[parts.length - 1] || ''
 }
 
-/** The newest sessions, one per folder, that are not in the village already and have a folder to resume in. */
+/** The newest sessions (including multiple in the same folder) that are not in the village already and can be resumed. */
 export function pickFirstSessions(sessions: EngineSessionMeta[], count = FIRST_RUN_SESSIONS): EngineSessionMeta[] {
-  const seen = new Set<string>()
+  const seenPaths = new Set<string>()
   const out: EngineSessionMeta[] = []
   for (const session of [...sessions].sort((a, b) => (b.mtime || 0) - (a.mtime || 0))) {
     if (out.length >= count) break
     if (!session.cwd || session.ownedBy || session.observedBy || !session.path) continue
-    const folder = session.cwd.trim().replace(/[\\/]+$/, '').toLowerCase()
-    if (seen.has(folder)) continue
-    seen.add(folder)
+    const key = session.path.trim().replace(/[\\/]+/g, '/').toLowerCase()
+    if (seenPaths.has(key)) continue
+    seenPaths.add(key)
     out.push(session)
   }
   return out
@@ -37,13 +42,34 @@ const REAL_TITLE = new Set(['custom-title', 'custom-title.json', 'summary', 'age
  * "my-app: Fix the login redirect": its folder's name and what it was about, short enough for a name tag. The tag
  * floats in the world (on screen, in screenshots and in the pictures sent with agent turns), so only a real title is
  * used, never a raw first prompt (it can be a pasted key or a private line), and anything key-shaped is cut out.
+ * When `omitFolder` is true (multiple sessions from the same folder), a real title is shown on its own so neighbouring
+ * nameplates stay short and do not run into each other.
  */
-export function firstRunName(session: Pick<EngineSessionMeta, 'cwd' | 'title' | 'titleSource'>): string {
+export function firstRunName(
+  session: Pick<EngineSessionMeta, 'cwd' | 'title' | 'titleSource'>,
+  { omitFolder = false }: { omitFolder?: boolean } = {},
+): string {
   const folder = folderName(session.cwd) || 'session'
   const real = session.titleSource && REAL_TITLE.has(session.titleSource) ? String(session.title || '') : ''
   const about = real.replace(/[A-Za-z0-9_\-]{20,}/g, ' ').replace(/\s+/g, ' ').trim()
-  const name = about && about.toLowerCase() !== folder.toLowerCase() ? `${folder}: ${about}` : folder
+  const name = about && about.toLowerCase() !== folder.toLowerCase()
+    ? (omitFolder ? about : `${folder}: ${about}`)
+    : folder
   return name.length > NAME_MAX ? `${name.slice(0, NAME_MAX - 1).trimEnd()}…` : name
+}
+
+/**
+ * Names a batch of first-run sessions together: when two or more picked sessions share the same folder, drop the
+ * repeated folder prefix for titled sessions so all nameplates stay short and readable side-by-side.
+ */
+export function firstRunNames(sessions: ReadonlyArray<Pick<EngineSessionMeta, 'cwd' | 'title' | 'titleSource'>>): string[] {
+  const counts = new Map<string, number>()
+  const norm = (cwd: string | null | undefined) => String(cwd || '').trim().replace(/[\\/]+$/, '').toLowerCase()
+  for (const s of sessions) {
+    const key = norm(s.cwd)
+    if (key) counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  return sessions.map(s => firstRunName(s, { omitFolder: (counts.get(norm(s.cwd)) || 0) > 1 }))
 }
 
 /** What the first run did on this browser: brought sessions in, found none, or nothing yet. */

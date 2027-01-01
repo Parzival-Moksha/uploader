@@ -9,6 +9,8 @@ import { validatePrimitive } from '../craft-stream'
 import { clampText3DInput } from './text-3d-object'
 
 export const CARRY_STORAGE_KEY = 'oasis-carried-object'
+/** How near (on the ground, metres) a small crafted thing's middle must be to pick it up or hint it. */
+export const CARRY_REACH = 2.6
 /** Things wider than this (metres, any side, after their scale) are part of the world, not something to carry. */
 export const CARRY_MAX_SIZE = 3.2
 /** At most this many pieces in a carried thing. */
@@ -100,18 +102,93 @@ function carriedScale(raw: unknown): number | Vec3 | null {
   return v && v.every(ok) ? v : null
 }
 
-/** Largest side of a scene in its own space (a rotated piece can reach as far as its longest side any way). */
-export function carriedSceneSize(objects: CraftedPrimitive[]): number {
-  if (!objects.length) return 0
+/** Middle and largest side of a scene in its own space (a rotated piece can reach as far as its longest side any way). */
+export function craftedSceneBounds(objects: CraftedPrimitive[]): { center: Vec3; size: number } {
+  if (!objects.length) return { center: [0, 0, 0], size: 0 }
   let lo: Vec3 = [Infinity, Infinity, Infinity]
   let hi: Vec3 = [-Infinity, -Infinity, -Infinity]
   for (const o of objects) {
-    const s = Array.isArray(o.scale) ? o.scale : [1, 1, 1]
+    const p = (o.position || [0, 0, 0]) as Vec3
+    const s = (Array.isArray(o.scale) ? o.scale : [1, 1, 1]) as Vec3
     const r = Math.max(Math.abs(s[0]), Math.abs(s[1]), Math.abs(s[2])) / 2
-    lo = [Math.min(lo[0], o.position[0] - r), Math.min(lo[1], o.position[1] - r), Math.min(lo[2], o.position[2] - r)]
-    hi = [Math.max(hi[0], o.position[0] + r), Math.max(hi[1], o.position[1] + r), Math.max(hi[2], o.position[2] + r)]
+    lo = [Math.min(lo[0], p[0] - r), Math.min(lo[1], p[1] - r), Math.min(lo[2], p[2] - r)]
+    hi = [Math.max(hi[0], p[0] + r), Math.max(hi[1], p[1] + r), Math.max(hi[2], p[2] + r)]
   }
-  return Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+  return {
+    center: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2],
+    size: Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]),
+  }
+}
+
+/** Largest side of a scene in its own space (a rotated piece can reach as far as its longest side any way). */
+export function carriedSceneSize(objects: CraftedPrimitive[]): number {
+  return craftedSceneBounds(objects).size
+}
+
+export interface CarryableTransformLike {
+  position?: Vec3
+  scale?: number | Vec3
+}
+
+export interface GiftPatternLike {
+  action?: {
+    type?: string
+    targetObjectId?: string
+  }
+}
+
+/** Nearest small crafted scene within ground reach that can be carried along (excluding gift-button patterns). */
+export function findNearestCarryableScene(opts: {
+  craftedScenes: readonly CraftedScene[]
+  transforms: Readonly<Record<string, CarryableTransformLike | undefined>>
+  spatialWebObjects?: readonly GiftPatternLike[]
+  position: Vec3 | null | undefined
+  reach?: number
+}): { scene: CraftedScene; distance: number } | null {
+  const { craftedScenes, transforms, spatialWebObjects, position, reach = CARRY_REACH } = opts
+  if (!position) return null
+  // What a gift button gives copies of stays: a coin put down beside its chest is taken along again, not the chest's own.
+  const patterns = new Set(
+    (spatialWebObjects ?? [])
+      .filter(o => o.action?.type === 'gift' && o.action?.targetObjectId)
+      .map(o => o.action!.targetObjectId as string),
+  )
+  let best: { scene: CraftedScene; distance: number } | null = null
+  for (const scene of craftedScenes) {
+    if (!scene.objects?.length || scene.objects.length > CARRY_MAX_OBJECTS || patterns.has(scene.id)) continue
+    const t = transforms[scene.id]
+    const factor = scaleFactor(t?.scale)
+    const { center, size } = craftedSceneBounds(scene.objects)
+    if (size * factor > CARRY_MAX_SIZE) continue
+    const base = (t?.position || scene.position || [0, 0, 0]) as Vec3
+    const x = base[0] + center[0] * factor
+    const z = base[2] + center[2] * factor
+    const distance = Math.hypot(x - position[0], z - position[2])
+    if (distance > reach) continue
+    if (!best || distance < best.distance) best = { scene, distance }
+  }
+  return best
+}
+
+/**
+ * What E says when no agent and no world interaction claimed it: a small carryable thing in reach gets its
+ * carry hint ("Shift+G takes it along."), and anything else (a stove, a hammock, open space) stays quiet.
+ */
+export function noTargetUseHint(opts: {
+  craftedScenes: readonly CraftedScene[]
+  transforms: Readonly<Record<string, CarryableTransformLike | undefined>>
+  spatialWebObjects?: readonly GiftPatternLike[]
+  position: Vec3 | null | undefined
+  inCollabRoom: boolean
+  canWriteWorld: boolean
+  alreadyCarrying?: boolean
+  carryKeyLabel: string
+  reach?: number
+}): string | null {
+  if (opts.inCollabRoom || !opts.canWriteWorld || opts.alreadyCarrying) return null
+  const near = findNearestCarryableScene(opts)
+  if (!near) return null
+  return `Shift+${opts.carryKeyLabel} takes it along.`
 }
 
 export function scaleFactor(scale: number | Vec3 | undefined): number {

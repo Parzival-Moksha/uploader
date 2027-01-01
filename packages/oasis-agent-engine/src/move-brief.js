@@ -1,7 +1,7 @@
 // The hand-over of a move, put together (index.js changeRuntime; scripts/move-quiz.mjs measures the same code on a frozen
 // thread): which rows of the thread go along (thread-brief.js), the summary of the rest (move-summary.js) and the note
 // around them (runtime-note.js). Tested: src/lib/__tests__/agent-engine-move-brief.test.ts.
-import { chooseThread, renderThread, talkOf, tokensOf, withDroppedJobs } from './thread-brief.js';
+import { chooseThread, hisWholeFrom, renderThread, talkOf, tokensOf, withDroppedJobs } from './thread-brief.js';
 import { HIS_MAX_OUT_CHARS, SUMMARY_MAX_OUT_CHARS, summarizeOlder } from './move-summary.js';
 import { condenseBrief, moveNote, namedRefs } from './runtime-note.js';
 
@@ -18,13 +18,13 @@ function wholeWords(e) {
 
 /**
  * entries: the thread, oldest first, secrets already out. complete: its first message is among them. budget: the tokens the
- * thread may take (briefTokens). summary: what summarizeOlder takes (login, local, file ...), or null for none. facts: the
+ * thread may take (briefTokens); day: what his last day may take on top (dayTokens). summary: what summarizeOlder takes (login, local, file ...), or null for none. facts: the
  * other fields of moveNote. earlier: the brief of the move before, used only when the thread is not all there.
  * -> { noteFor(toModel, files) -> { note, brief, tokens }, late, stats }
  */
-export async function buildMoveBrief({ entries: read, complete = true, budget, summary: how = null, facts, earlier = null, clean = (t) => t }) {
+export async function buildMoveBrief({ entries: read, complete = true, budget, day = 0, summary: how = null, facts, earlier = null, clean = (t) => t }) {
   const entries = withDroppedJobs(read);
-  const { kept, older, whole, recentFrom } = chooseThread(entries, budget, clean);
+  const { kept, older, whole, recentFrom } = chooseThread(entries, budget, clean, day);
   // The summaries together are a quarter as long as the thread part at most (a small context has no room for more), half of it his.
   const room = Math.floor(budget * 0.6);
   const maxHis = older.some((e) => e.owner) ? Math.max(1000, Math.min(HIS_MAX_OUT_CHARS, Math.floor(room / 2))) : 0;
@@ -39,7 +39,7 @@ export async function buildMoveBrief({ entries: read, complete = true, budget, s
     earlier: complete ? null : earlier,
     refs: namedRefs(last.filter((e) => e.who === 'you').map((e) => `you: ${wholeWords(e)}`)),
   };
-  const thread = kept.length ? { text: renderThread(newest), before: renderThread(kept.slice(0, recentFrom)), all: complete && whole } : null;
+  const thread = kept.length ? { text: renderThread(newest), before: renderThread(kept.slice(0, recentFrom)), all: complete && whole, hisFrom: complete && whole ? null : hisWholeFrom(entries, kept) } : null;
   const cut = talkOf(kept).filter((e) => e.cut).length;
   return {
     noteFor(toModel, files) {
@@ -49,7 +49,7 @@ export async function buildMoveBrief({ entries: read, complete = true, budget, s
         note,
         tokens: tokensOf(note),
         // What the move after this one falls back on when these files are gone or too long: the same without the thread itself.
-        brief: clean(condenseBrief(moveNote({ ...all, toModel, asks: asks(entries, 10), messages: last.slice(-12).map((e) => line(e, 300)) }))).slice(0, 9000).toWellFormed(),
+        brief: clean(condenseBrief(moveNote({ ...all, saidIn: [], toModel, asks: asks(entries, 10), messages: last.slice(-12).map((e) => line(e, 300)) }))).slice(0, 9000).toWellFormed(),
       };
     },
     late: summary?.late || null, // asked again once a Claude account has room (late-summary.js)

@@ -9,6 +9,24 @@
       "visibility": "private"
     },
     {
+      "slug": "suns-keyhole",
+      "id": "world-demo-commons",
+      "file": "suns-keyhole.world.json",
+      "name": "The Sun's Keyhole"
+    },
+    {
+      "slug": "kintsugi-moon",
+      "id": "world-demo-kintsugi-moon",
+      "file": "kintsugi-moon.world.json",
+      "name": "The Kintsugi Moon"
+    },
+    {
+      "slug": "upfall",
+      "id": "world-demo-upfall",
+      "file": "upfall.world.json",
+      "name": "Upfall: The Sky of Lost Things"
+    },
+    {
       "slug": "zen-workshop",
       "id": "world-1794212026554-ghi9",
       "file": "zen-workshop.world.json",

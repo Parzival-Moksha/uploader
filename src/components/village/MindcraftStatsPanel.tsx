@@ -275,7 +275,7 @@ function TodayAtAGlance({
   const carbonTotalSeconds = Math.max(day.seconds, liveToday?.carbon ?? 0)
   const siliconTotalSeconds = Math.max(day.agentHours.totalSeconds, liveToday?.silicon ?? 0, live.agents)
   const agents = day.agentHours.agents.map(a => ({ key: a.key, name: a.name, seconds: a.totalSeconds, xp: a.xp }))
-  const workingOnly = siliconRows(agents, live.working, now).filter(r => r.live)
+  const workingOnly = siliconRows(agents, live.working, now, undefined, live.sleeps).filter(r => r.live)
 
   return (
     <div className="flex flex-col gap-2" data-stats-today-cards="1" data-stats-period={periodKey} data-stats-split="1">

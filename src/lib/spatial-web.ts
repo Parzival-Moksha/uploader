@@ -30,6 +30,20 @@ export type SpatialWebVisualStyle =
   /** Forms v3: a form field as a Forged panel (badge, big text, grows upward from its base). */
   | 'forged-field'
   | 'form-receipt'
+  /** Physical-prop form controls: real shipped GLBs driven by the standard Google Form store (reusable across any form world). */
+  | 'answer-prop'
+  | 'walk-gate'
+  | 'dial-slider'
+  | 'form-paper'
+  | 'form-stamp'
+  | 'form-state'
+  /** Legacy aliases kept for any pre-rename world data. */
+  | 'visa-suitcase'
+  | 'visa-scanner'
+  | 'visa-scale'
+  | 'visa-paper'
+  | 'visa-stamp'
+  | 'visa-state'
 
 export const SPATIAL_WEB_INTERACTION_RADIUS = 3
 /** An object may ask for a longer reach (the Forms front door's altar); never past this, so one object cannot swallow a world. */
@@ -85,6 +99,8 @@ export interface SpatialWebObject {
   height?: number
   accentColor?: string
   visualStyle?: SpatialWebVisualStyle
+  /** Optional real 3D GLB model path for physical-prop form controls (e.g. suitcases, scanners, scales). */
+  modelUrl?: string
   /** Metres: how far away E, a tap on the action button or the hint reaches this object (never less than the world's). */
   interactionRadius?: number
   value?: SpatialWebValue
@@ -96,6 +112,20 @@ export interface SpatialWebObject {
   /** A form receipt: the question/answer rows it shows, and the line Google's reply gave. */
   receiptRows?: Array<{ question: string; answer: string }>
   receiptStatus?: string
+  /** Forms v4 (Observatory sculpted architecture): absent on pre-existing saved forms so legacy saves draw identically as before. */
+  formStyle?: 'observatory'
+  /** Forms hall/zigzag: fade distant gates' text (and in Hall, orbs) behind the active gate so nothing bleeds through. */
+  gateFade?: {
+    anchor: [number, number, number]
+    index: number
+    /** Hall corridor handoff: active after crossing enterZ (behind previous gate's stands) and before leaveZ (behind this gate's stands). */
+    enterZ?: number
+    leaveZ?: number
+    crossfadeHalfM?: number
+    fadeOrbs?: boolean
+    /** When true, hide the sign frame along with its text once faded out (used on open-air roads with no arches). */
+    hideFrame?: boolean
+  }
   min?: number
   max?: number
   step?: number
@@ -301,6 +331,69 @@ export function resolveSpatialWebObjectPosition(
   return transform?.position || object.position
 }
 
+export const GATE_TEXT_FADE_FULL_M = 8.2
+export const GATE_TEXT_FADE_GONE_M = 11.4
+export const GATE_HALL_CROSSFADE_HALF_M = 0.45
+export const GATE_ORB_INTERACTIVE_MIN_ALPHA = 0.51
+
+function smoothstep01(t: number): number {
+  const c = Math.max(0, Math.min(1, t))
+  return c * c * (3 - 2 * c)
+}
+
+/**
+ * Compute opacity (0..1) for a Hall/Zigzag gate so distant gates' text (and in Hall, orbs)
+ * never shine through behind the active gate.
+ * - Hall uses strict pass-the-gate handoff lines (`enterZ` / `leaveZ` behind each gate's stands)
+ *   with a short crossfade strip strictly behind the line, so while answering gate k (up to and
+ *   between its stands) gate k+1 is 0, and walking back restores gate k cleanly.
+ * - Zigzag uses XZ distance fade; Circle and legacy saves (no `gateFade`) stay 1.
+ */
+export function computeGateFadeOpacity(
+  playerPos: readonly [number, number, number] | null | undefined,
+  gateFade: SpatialWebObject['gateFade'],
+): number {
+  if (!gateFade || !playerPos) return 1
+  const [px, , pz] = playerPos
+  if (gateFade.leaveZ !== undefined) {
+    const half = gateFade.crossfadeHalfM ?? GATE_HALL_CROSSFADE_HALF_M
+    const span = Math.max(0.01, 2 * half)
+    const enterFactor = gateFade.enterZ === undefined
+      ? 1
+      : smoothstep01((gateFade.enterZ + half - pz) / span)
+    const leaveFactor = smoothstep01((pz - (gateFade.leaveZ - half)) / span)
+    return enterFactor * leaveFactor
+  }
+  const [ax, , az] = gateFade.anchor
+  if (gateFade.index === 0 && pz > az) return 1
+  const dist = Math.hypot(px - ax, pz - az)
+  if (dist <= GATE_TEXT_FADE_FULL_M) return 1
+  if (dist >= GATE_TEXT_FADE_GONE_M) return 0
+  return smoothstep01((GATE_TEXT_FADE_GONE_M - dist) / (GATE_TEXT_FADE_GONE_M - GATE_TEXT_FADE_FULL_M))
+}
+
+let activeSpatialTypingId: string | null = null
+
+/** ID of the spatial text field whose typing dialog is currently open (kept visible & active even if the player drifts over a Hall handoff line). */
+export function getActiveSpatialTypingId(): string | null {
+  return activeSpatialTypingId
+}
+
+export function setActiveSpatialTypingId(id: string | null): void {
+  activeSpatialTypingId = id
+}
+
+/** True unless this Hall control (orb or forged-field panel) belongs to a faded gate and is not currently being typed in. */
+export function isSpatialGateOrbInteractive(
+  playerPos: readonly [number, number, number] | null | undefined,
+  gateFade: SpatialWebObject['gateFade'],
+  objectId?: string,
+): boolean {
+  if (objectId && activeSpatialTypingId === objectId) return true
+  if (!gateFade?.fadeOrbs) return true
+  return computeGateFadeOpacity(playerPos, gateFade) >= GATE_ORB_INTERACTIVE_MIN_ALPHA
+}
+
 export function findNearestSpatialWebObject(
   objects: SpatialWebObject[],
   actorPosition: [number, number, number] | null | undefined,
@@ -312,6 +405,8 @@ export function findNearestSpatialWebObject(
   let nearestDistanceSq = Infinity
 
   for (const object of objects) {
+    if (object.visualStyle === 'form-state' || object.visualStyle === 'visa-state') continue
+    if (object.gateFade?.fadeOrbs && !isSpatialGateOrbInteractive(actorPosition, object.gateFade, object.id)) continue
     const position = resolveSpatialWebObjectPosition(object, transforms[object.id])
     const dx = position[0] - actorPosition[0]
     const dy = position[1] - actorPosition[1]
@@ -344,3 +439,20 @@ export function safeSpatialSubmitEndpoint(endpoint: string | undefined, origin =
   } catch { /* malformed: the default */ }
   return SPATIAL_WEB_DEFAULT_SUBMIT_ENDPOINT
 }
+
+/**
+ * Only shipped library GLB/GLTF paths under `/models/` are allowed on physical-prop form controls.
+ * Rejects external hosts, schemes (`https:`, `data:`, `javascript:`), backslashes, control chars, and `..` traversal.
+ */
+export function sanitizeFormModelUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const raw = value.trim()
+  if (!raw || raw.length > 240) return undefined
+  if (/[\u0000-\u001f\u007f\s\\]/.test(raw)) return undefined
+  if (!raw.startsWith('/models/')) return undefined
+  if (raw.includes('://') || raw.includes('..') || raw.includes('?') || raw.includes('#')) return undefined
+  if (!/^\/models\/[a-zA-Z0-9._/-]+\.(?:glb|gltf)$/i.test(raw)) return undefined
+  return raw
+}
+
+

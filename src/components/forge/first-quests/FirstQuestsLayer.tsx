@@ -31,10 +31,17 @@ import {
   firstQuestsRunning,
   getFirstQuests,
   getQuestLight,
+  recordMobileMoveProgress,
+  recordMoveDirection,
   setQuestProgress,
   subscribeFirstQuests,
   takeQuestSignal,
 } from '@/lib/first-quests/state'
+import { dismissWelcomeAnorakGreeting, getWelcomeAnorakState, talkToWelcomeAnorak } from '@/lib/first-quests/anorak-npc'
+import { installPointerDeviceObserver } from '@/lib/first-quests/device-input'
+import { matchesControl } from '@/lib/controls/keybindings'
+import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { useInputManager } from '@/lib/input-manager'
 import { finishFirstMinute, firstMinuteEnabled, getFirstMinuteState, resetFirstMinute, startFirstMinute, subscribeFirstMinute } from '@/lib/first-minute'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { freshInstallInputs } from '@/lib/village/quest-signals'
@@ -45,6 +52,8 @@ import { isQuietQuestWorld, questWorldIdOf, questWorldLoaded } from '@/lib/first
 import { useOasisStore } from '@/store/oasisStore'
 import { awardXp, sendFirstStepXp } from '@/hooks/useXp'
 import { LOOK_STEP_RAD, MOVE_STEP_M, headingOf, turnBetween } from '@/lib/first-quests/basics'
+import { nowChanged } from '@/components/village/NowMissions'
+import { refreshWorkVow } from '@/components/village/work-vow-client'
 
 const WALK_FALLBACK_M = 6
 const DUMMY_WAIT_MS = 2000
@@ -139,7 +148,7 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
     // placing an object there gave no reward at all). A replay pays nothing there either.
     const onComplete = (event: Event) => {
       const id = (event as CustomEvent<{ id?: string }>).detail?.id
-      if (!id) return
+      if (!id || id === 'talk-anorak') return
       if (!questStepsPay()) { window.dispatchEvent(new CustomEvent('oasis:quest-xp', { detail: { id, xp: 0, replay: true } })); return }
       void awardXp('QUEST_STEP_COMPLETE').then(result => {
         if (!result) return
@@ -163,7 +172,15 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
       try {
         const outcome = await payOwedBasicSteps(
           sendFirstStepXp,
-          (step, xp) => window.dispatchEvent(new CustomEvent('oasis:quest-step-paid', { detail: { step, xp } })),
+          (step, xp) => {
+            window.dispatchEvent(new CustomEvent('oasis:quest-step-paid', { detail: { step, xp } }))
+            if (!hosted) {
+              window.dispatchEvent(new CustomEvent('oasis:profile-updated'))
+              void refreshCachedJson('/api/profile', 0)
+              nowChanged()
+              void refreshWorkVow()
+            }
+          },
         )
         if (outcome === 'later') retryAt.current = Date.now() + STEP_RETRY_MS
       } finally { paying.current = false }
@@ -175,7 +192,7 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
     void payOwed()
     const timer = window.setInterval(() => { if (Date.now() >= retryAt.current && unpaidBasicSteps().length) void payOwed() }, STEP_RETRY_MS / 3)
     return () => { window.removeEventListener('oasis:quest-step', onStep); window.clearInterval(timer) }
-  }, [])
+  }, [hosted])
 
   // ── pinch to zoom (a phone's step): the joystick layer's pinch says so on the window (the state counts it only
   // while the chain runs) ──
@@ -185,7 +202,7 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
     return () => window.removeEventListener('oasis:tps-zoom-delta', onZoom)
   }, [])
 
-  // ── Jump and Dash (Anorakdev, 14 Dec): the walking avatar says when it takes off and when a dash begins. Counted
+  // ── Jump and Run (Anorakdev, 14 Dec / 31 Dec): the walking avatar says when it takes off and when a run begins. Counted
   // like the others only while the chain runs in an open world, so a jump in a form hall waits for the world after
   // its portal (state.ts completeBasicStep). ──
   useEffect(() => {
@@ -196,11 +213,49 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
     return () => { window.removeEventListener('oasis:player-jump', onJump); window.removeEventListener('oasis:player-dash', onDash) }
   }, [])
 
+  // ── Pointer device refinement (mouse vs trackpad vs phone), 4-key WASD progress (25% each), and natural E for Anorak ──
+  useEffect(() => installPointerDeviceObserver(), [])
+
+  useEffect(() => {
+    const isTyping = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null
+      if (!el) return false
+      return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return
+      const anorak = getWelcomeAnorakState()
+      if (anorak.greetingOpen && !event.repeat && (event.code === 'Escape' || matchesControl(event.code, 'use'))) {
+        event.preventDefault()
+        dismissWelcomeAnorakGreeting()
+        return
+      }
+      const input = useInputManager.getState()
+      if (input.hasActiveUILayer() || input.inputState === 'agent-focus') return
+      if (!event.repeat && anorak.visible && anorak.nearby && !anorak.talked && matchesControl(event.code, 'use')) {
+        // Yield if a real village agent is already focused or nearer.
+        if (!useOasisStore.getState().agentEngine.nearbyAgentId) {
+          event.preventDefault()
+          talkToWelcomeAnorak()
+          return
+        }
+      }
+      const q = getFirstQuests()
+      if (!q.active || q.choice !== 'steps' || q.basics.includes('move')) return
+      if (matchesControl(event.code, 'walk-forward')) recordMoveDirection('forward')
+      else if (matchesControl(event.code, 'walk-left')) recordMoveDirection('left')
+      else if (matchesControl(event.code, 'walk-back')) recordMoveDirection('back')
+      else if (matchesControl(event.code, 'walk-right')) recordMoveDirection('right')
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   useEffect(() => {
     if (hosted) return
     const onComplete = (event: Event) => {
       const id = (event as CustomEvent<{ id?: string }>).detail?.id
-      if (!id) return
+      if (!id || id === 'talk-anorak') return
       // A replay (?quests=1, Help > Replay) books nothing into the real book: the strike still plays, with no number.
       if (!firstQuestsPayXp()) { window.dispatchEvent(new CustomEvent('oasis:quest-xp', { detail: { id, xp: 0, replay: true } })); return }
       void fetch('/api/first-quests/xp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) })
@@ -327,7 +382,12 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
         if (d < MOVE_JUMP_M) st.walked += d
       }
       st.last = pose.position
-      if (st.walked >= MOVE_STEP_M) completeBasicStep('move')
+      if (quests.choice === 'steps') {
+        // Desktop/laptop tracks 4x25% WASD directions above; mobile fills smoothly by stick walking distance.
+        if (isProbablyMobileDevice()) recordMobileMoveProgress(st.walked / MOVE_STEP_M)
+      } else if (st.walked >= MOVE_STEP_M) {
+        completeBasicStep('move')
+      }
     }
     if (!basics.includes('look')) {
       const dir = camera.getWorldDirection(lookDir.current)

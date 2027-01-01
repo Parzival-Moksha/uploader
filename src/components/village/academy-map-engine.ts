@@ -471,7 +471,7 @@ const CALLOUT_BG: Record<string, string> = {
   glass: 'rgba(12, 16, 28, 0.92)',
   forged: '#1c1710',
   parchment: '#f4ead0',
-  rune: '#1b130b',
+  terminal: '#050b07',
 }
 /** size, steady, pulse */
 const LOOK_GLOW: Record<AcademyNodeLook, [number, number, number]> = { locked: [0, 0, 0], available: [2.5, 0.1, 0.34], claimed: [2.6, 0.3, 0], verified: [3.3, 0.72, 0] }

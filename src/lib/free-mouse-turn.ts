@@ -8,8 +8,24 @@
 // website/docs/developer/free-mouse-camera.md has the state-by-state table.
 
 export const TURN_START_PX = 4
+/** Left-drag threshold on empty ground (Mac trackpad friendly): high enough that clicks/double-clicks on objects stay clicks. */
+export const LEFT_TURN_START_PX = 6
 /** The context menu a turn ends with (Windows sends it on button up) is swallowed for this long. */
 export const SWALLOW_MENU_MS = 400
+/** Trailing click after a left-drag turn on empty ground is swallowed for this long. */
+const SWALLOW_CLICK_MS = 250
+
+const claimedLeftPointers = new Set<number>()
+/** Called by selectable objects, agents, or gizmo handles on left pointerdown so dragging them never turns the camera. */
+export function claimLeftPointer(pointerId: number): void {
+  claimedLeftPointers.add(pointerId)
+}
+export function isLeftPointerClaimed(pointerId: number): boolean {
+  return claimedLeftPointers.has(pointerId)
+}
+export function clearClaimedLeftPointers(): void {
+  claimedLeftPointers.clear()
+}
 
 export interface TurnTracker {
   down(x: number, y: number): void
@@ -61,6 +77,8 @@ export interface FreeMouseTurnDeps {
   dragOnly?: boolean
   /** The free-mouse mode is on and the world may be turned now (a walking state, no panel open, not a phone). */
   active: () => boolean
+  /** Whether a left-button drag on empty ground may turn the view (third-person free-mouse, not placing/painting/dragging a gizmo). */
+  leftActive?: () => boolean
   /** The press is on the world (the canvas), not on a page panel over it. */
   onWorld: (target: EventTarget | null) => boolean
   /** Lock the pointer for the hold (the input manager lets this one through). */
@@ -74,15 +92,21 @@ export interface FreeMouseTurnDeps {
   now?: () => number
 }
 
-/** Window listeners (capture) for the right-button turn; returns their removal. */
+/** Window listeners (capture) for right-button turn and trackpad-friendly left-drag on empty ground; returns their removal. */
 export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
   if (typeof window === 'undefined') return () => {}
   const now = deps.now || (() => performance.now())
   const tracker = createTurnTracker()
+  const leftTracker = createTurnTracker(LEFT_TURN_START_PX)
   let swallowMenuUntil = 0
+  let swallowDragClick = false
+  let swallowClickUntil = 0
   let pointer: number | null = null
+  let leftPointer: number | null = null
   let lastX = 0
   let lastY = 0
+  let leftLastX = 0
+  let leftLastY = 0
   const finish = (event?: PointerEvent) => {
     pointer = null
     heldNow = false
@@ -95,43 +119,101 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     }
     if (!deps.dragOnly) deps.endTurn()
   }
+  const finishLeft = () => {
+    if (leftPointer !== null) claimedLeftPointers.delete(leftPointer)
+    leftPointer = null
+    const { wasTurn } = leftTracker.up()
+    if (!wasTurn) return
+    turningNow = false
+    swallowDragClick = true
+    swallowClickUntil = now() + SWALLOW_CLICK_MS
+  }
   const onDown = (e: PointerEvent) => {
-    if (e.button !== 2 || e.pointerType === 'touch' || e.pointerType === 'pen' || !deps.active() || !deps.onWorld(e.target)) return
-    tracker.down(e.clientX, e.clientY)
-    lastX = e.clientX
-    lastY = e.clientY
-    pointer = e.pointerId
-    heldNow = true
+    // A brand-new press starts a separate gesture: never swallow its click due to an earlier drag.
+    swallowDragClick = false
+    swallowClickUntil = 0
+    if (e.pointerType === 'touch' || e.pointerType === 'pen' || !deps.onWorld(e.target)) return
+    if (e.button === 2) {
+      if (!deps.active()) return
+      tracker.down(e.clientX, e.clientY)
+      lastX = e.clientX
+      lastY = e.clientY
+      pointer = e.pointerId
+      heldNow = true
+      return
+    }
+    if (e.button === 0 && deps.leftActive?.() && !deps.locked()) {
+      claimedLeftPointers.delete(e.pointerId)
+      leftTracker.down(e.clientX, e.clientY)
+      leftLastX = e.clientX
+      leftLastY = e.clientY
+      leftPointer = e.pointerId
+    }
   }
   const onMove = (e: PointerEvent) => {
     // The second mouse button is an edge on pointermove, not another pointerdown.
     if (!tracker.held && e.pointerType === 'mouse' && e.button === 2 && (e.buttons & 3) === 3) onDown(e)
-    if (!tracker.held || e.pointerId !== pointer) return
-    if ((e.buttons & 2) === 0 || (deps.dragOnly && !deps.active())) { finish(e); return }
-    // Under the lock the cursor stands still: the movement itself counts.
-    const step = tracker.move(e.clientX + (deps.locked() ? e.movementX : 0), e.clientY + (deps.locked() ? e.movementY : 0))
-    if (step === 'start') {
-      turningNow = true
-      if (!deps.dragOnly) deps.beginTurn()
+    if (tracker.held && e.pointerId === pointer) {
+      if ((e.buttons & 2) === 0 || (deps.dragOnly && !deps.active())) { finish(e); return }
+      // Under the lock the cursor stands still: the movement itself counts.
+      const step = tracker.move(e.clientX + (deps.locked() ? e.movementX : 0), e.clientY + (deps.locked() ? e.movementY : 0))
+      if (step === 'start') {
+        turningNow = true
+        if (!deps.dragOnly) deps.beginTurn()
+      }
+      if (!step || deps.locked()) return
+      const dx = deps.dragOnly ? e.clientX - lastX : e.movementX
+      const dy = deps.dragOnly ? e.clientY - lastY : e.movementY
+      lastX = e.clientX
+      lastY = e.clientY
+      if (dx || dy) deps.pushDelta(dx, dy)
+      return
     }
-    if (!step || deps.locked()) return
-    const dx = deps.dragOnly ? e.clientX - lastX : e.movementX
-    const dy = deps.dragOnly ? e.clientY - lastY : e.movementY
-    lastX = e.clientX
-    lastY = e.clientY
-    if (dx || dy) deps.pushDelta(dx, dy)
+    if (leftTracker.held && e.pointerId === leftPointer) {
+      // If an interactive agent, object, or gizmo handle claimed this press (or left button released), drop left-turn.
+      if (claimedLeftPointers.has(e.pointerId) || (e.buttons & 1) === 0 || !deps.leftActive?.() || deps.locked()) {
+        finishLeft()
+        return
+      }
+      const step = leftTracker.move(e.clientX, e.clientY)
+      if (step === 'start') {
+        turningNow = true
+        leftLastX = e.clientX
+        leftLastY = e.clientY
+        return
+      }
+      if (!step) return
+      const dx = e.clientX - leftLastX
+      const dy = e.clientY - leftLastY
+      leftLastX = e.clientX
+      leftLastY = e.clientY
+      if (dx || dy) deps.pushDelta(dx, dy)
+    }
   }
-  const onUp = (e: PointerEvent) => { if (e.pointerId === pointer && e.button === 2) finish(e) }
+  const onUp = (e: PointerEvent) => {
+    if (e.pointerId === pointer && e.button === 2) finish(e)
+    if (e.pointerId === leftPointer && e.button === 0) finishLeft()
+    else if (e.button === 0) claimedLeftPointers.delete(e.pointerId)
+  }
+  const onClick = (e: MouseEvent) => {
+    if (swallowDragClick && now() < swallowClickUntil && deps.onWorld(e.target)) {
+      swallowDragClick = false
+      swallowClickUntil = 0
+      e.preventDefault()
+      e.stopImmediatePropagation()
+    }
+  }
   const onMenu = (e: Event) => {
     if (deps.dragOnly && !deps.onWorld(e.target)) return
     if (now() < swallowMenuUntil || tracker.turning) { e.preventDefault(); e.stopImmediatePropagation() }
   }
-  const onAway = () => { if (tracker.held) finish() }
+  const onAway = () => { if (tracker.held) finish(); if (leftTracker.held) finishLeft() }
   const onHidden = () => { if (document.visibilityState === 'hidden') onAway() }
   window.addEventListener('pointerdown', onDown, true)
   window.addEventListener('pointermove', onMove, true)
   window.addEventListener('pointerup', onUp, true)
   window.addEventListener('pointercancel', onAway, true)
+  window.addEventListener('click', onClick, true)
   window.addEventListener('contextmenu', onMenu, true)
   window.addEventListener('blur', onAway)
   document.addEventListener('visibilitychange', onHidden)
@@ -140,13 +222,15 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     window.removeEventListener('pointermove', onMove, true)
     window.removeEventListener('pointerup', onUp, true)
     window.removeEventListener('pointercancel', onAway, true)
+    window.removeEventListener('click', onClick, true)
     window.removeEventListener('contextmenu', onMenu, true)
     window.removeEventListener('blur', onAway)
     document.removeEventListener('visibilitychange', onHidden)
     heldNow = false
     if (turningNow) {
       turningNow = false
-      if (!deps.dragOnly) deps.endTurn()
+      if (!deps.dragOnly && tracker.turning) deps.endTurn()
     }
+    claimedLeftPointers.clear()
   }
 }

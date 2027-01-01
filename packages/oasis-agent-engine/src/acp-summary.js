@@ -241,7 +241,7 @@ export function runAcpSummary(runtime, prompt, { timeoutMs = SUMMARY_TIMEOUT_MS,
         if (runtime === 'gemini') {
           const errText = [promptErr?.message, promptErr?.data?.message, promptErr?.data?.additionalDetails].filter((s) => typeof s === 'string' && s).join('\n');
           const q = quotaRefusal(errText, { fromError: true });
-          if (q) { try { onRefusal?.({ kind: 'window', resetMs: q.resetMs, agy: q }); } catch { /* ignore */ } }
+          if (q) { try { onRefusal?.(q.rate ? { kind: 'rate', resetMs: q.resetMs } : { kind: 'window', resetMs: q.resetMs, agy: q }); } catch { /* ignore */ } }
         } else {
           const p = planRefusal({ runtime, error: promptErr?.message, data: promptErr?.data });
           if (p) { try { onRefusal?.(p); } catch { /* ignore */ } }

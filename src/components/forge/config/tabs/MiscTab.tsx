@@ -1,7 +1,7 @@
 'use client'
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// MISC TAB — RP1 toggle, console control, and any other advanced/odd settings.
+// MISC TAB — Console control, debugging switches, and documentation resources.
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import { useContext, useMemo } from 'react'
@@ -16,7 +16,7 @@ import { OasisUpdateSection } from '../OasisUpdateSection'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 
 export function MiscTab({ consoleControl }: SharedTabProps) {
-  const { settings, effectiveRp1Mode, rp1Locked, updateSetting } = useContext(SettingsContext)
+  const { settings, updateSetting } = useContext(SettingsContext)
   const hosted = useIsHostedOasis()
   const docsHref = useMemo(() => {
     if (typeof window === 'undefined') return '/docs/getting-started/first-minutes'
@@ -52,15 +52,7 @@ export function MiscTab({ consoleControl }: SharedTabProps) {
       )}
 
       <section className="border-t border-white/10 pt-3">
-        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Modes</div>
-        <KitToggle
-          checked={effectiveRp1Mode}
-          disabled={rp1Locked}
-          onChange={() => { if (!rp1Locked) updateSetting('rp1Mode', !settings.rp1Mode) }}
-          label="Ready Player 1"
-          hint={rp1Locked ? 'Locked for this world — exploration-only.' : effectiveRp1Mode ? 'Hide all editing UI — exploration mode.' : 'Builder mode — full editing UI visible.'}
-          data-setting="rp1-mode"
-        />
+        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Diagnostics</div>
         <KitToggle
           checked={settings.loadingDebugger}
           onChange={() => updateSetting('loadingDebugger', !settings.loadingDebugger)}

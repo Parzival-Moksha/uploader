@@ -16,7 +16,7 @@
 
 import * as THREE from 'three'
 import type { RoomWalls } from './room-camera'
-import { TERRAIN_WORLD_SIZE } from './terrain-brush'
+import { hasPaintedGroundTiles, TERRAIN_WORLD_SIZE, terrainCarries } from './terrain-brush'
 
 /** The highest a top can be above the feet and still be stepped onto, metres. */
 export const STEP = 0.35
@@ -56,6 +56,12 @@ export interface SolidQuery {
   loading?: boolean
   /** True when the world has authored floor-bearing geometry (even if pending or past PENDING_GIVE_UP_MS). */
   hasAuthoredFloors?: boolean
+  /** Painted ground tiles on groundless worlds (same shared store map; O(1) WeakMap bitmap lookup). */
+  groundTiles?: Readonly<Record<string, string>>
+  /** True when the world's terrain height map has sculpted relief (`hasTerrainRelief`). */
+  terrainRelief?: boolean
+  /** Preset IDs actually rendered by GroundPlane (built-in + custom with texture URL/assetName). */
+  renderedGroundPresets?: ReadonlySet<string>
 }
 
 const bottomOf = (s: Solid) => s.cy - s.hy
@@ -191,6 +197,9 @@ export class SolidIndex {
     readonly loading = false,
     readonly hasAuthoredFloors = false,
     readonly walls?: RoomWalls,
+    readonly groundTiles?: Readonly<Record<string, string>>,
+    readonly terrainRelief = false,
+    readonly renderedGroundPresets?: ReadonlySet<string>,
   ) {
     this.solids = solids
     this.seen = new Uint32Array(solids.length)
@@ -214,6 +223,29 @@ export class SolidIndex {
     const out: Solid[] = []
     for (const i of list) { if (this.seen[i] !== this.stamp) { this.seen[i] = this.stamp; out.push(this.solids[i]) } }
     return out
+  }
+  /** Shallow view sharing the spatial grid, model surfaces, and walls while swapping only painted tiles / relief. */
+  withTerrain(
+    groundTiles: Readonly<Record<string, string>> | undefined,
+    terrainRelief: boolean,
+    renderedGroundPresets?: ReadonlySet<string>,
+  ): SolidIndex {
+    const clone = Object.create(SolidIndex.prototype) as SolidIndex
+    Object.assign(clone, {
+      solids: this.solids,
+      cells: this.cells,
+      seen: new Uint32Array(this.solids.length),
+      stamp: 0,
+      surfaces: this.surfaces,
+      groundless: this.groundless,
+      loading: this.loading,
+      hasAuthoredFloors: this.hasAuthoredFloors,
+      walls: this.walls,
+      groundTiles,
+      terrainRelief,
+      renderedGroundPresets,
+    })
+    return clone
   }
 }
 
@@ -291,16 +323,51 @@ export class WalkArrival {
   }
 }
 
+/** True when a groundless world has painted ground tiles or sculpted terrain relief that can carry feet. */
+export function hasCarryingBaseTerrain(index: SolidQuery | null | undefined): boolean {
+  return Boolean(index && (hasPaintedGroundTiles(index.groundTiles, index.renderedGroundPresets) || index.terrainRelief))
+}
+
+/** True when the base ground carries at `(x, z, terrainY)`: always on preset grounds; on
+ *  `groundPresetId === 'none'` only on rendered painted tiles or exposed sculpted relief (`terrainCarries`). */
+export function groundCarriesAt(
+  index: SolidQuery | null | undefined,
+  x: number,
+  z: number,
+  terrainY: number,
+): boolean {
+  if (!index || !index.groundless) return true
+  return terrainCarries(index.groundTiles, index.terrainRelief, x, z, terrainY, index.renderedGroundPresets)
+}
+
+/** Highest walkable support at `(x, z)` from feet at `feetY`: solid geometry (`floorAt`) or carrying ground
+ *  (`groundCarriesAt`). Returns null over empty void or unpainted holes on a groundless world. */
+export function supportFloorAt(
+  index: SolidQuery,
+  x: number,
+  z: number,
+  feetY: number,
+  terrainY: number,
+): number | null {
+  const solid = floorAt(index, x, z, feetY)
+  if (!groundCarriesAt(index, x, z, terrainY)) return solid
+  const terrainSupport = terrainY <= feetY + STEP ? terrainY : null
+  if (solid === null) return terrainSupport
+  if (terrainSupport === null) return solid
+  return Math.max(solid, terrainSupport)
+}
+
 /** Shared by the player, XR and agents. With no base preset, zero is empty
- * space, but a raised part of the rendered height map can cover a model floor. */
+ * space unless a painted tile or exposed sculpted relief carries there. */
 export function walkSurfaceAt(index: SolidQuery, x: number, z: number, feetY: number, terrainY: number, landing = false): number {
   const support = floorAt(index, x, z, feetY)
+  const carries = groundCarriesAt(index, x, z, terrainY)
   if (landing && index.loading && (support === null || support < feetY - STEP)) {
-    return index.groundless ? feetY : Math.max(feetY, terrainY)
+    return index.groundless && !carries ? feetY : Math.max(feetY, terrainY)
   }
   if (!index.groundless) return Math.max(terrainY, support ?? -Infinity)
   if (support !== null) {
-    if (terrainY <= 0 || terrainY <= support || Math.max(Math.abs(x), Math.abs(z)) > TERRAIN_WORLD_SIZE / 2) return support
+    if ((!carries && terrainY <= 0) || terrainY <= support || Math.max(Math.abs(x), Math.abs(z)) > TERRAIN_WORLD_SIZE / 2) return support
     if (terrainY <= feetY + STEP) return terrainY
     // The brush can rise under a stationary visitor by more than one step.
     // Only lift from ground level, never through an intervening storey.
@@ -308,6 +375,7 @@ export function walkSurfaceAt(index: SolidQuery, x: number, z: number, feetY: nu
     const above = floorAt(index, x, z, terrainY - STEP)
     return above !== null && above > support + STEP ? support : terrainY
   }
+  if (carries && feetY >= terrainY - STEP) return terrainY
   if (landing && index.surfaces && !index.loading) {
     let above = index.surfaces.floor(x, z, feetY, true)
     // Recover a below-grade start (the lowered Moon), or feet embedded

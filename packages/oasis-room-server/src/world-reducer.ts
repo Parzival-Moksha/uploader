@@ -1,5 +1,32 @@
 type AnyRecord = Record<string, any>
 
+export interface RoomWorldSpawn {
+  position: [number, number, number]
+  yaw: number
+}
+
+/** Matches src/lib/world-spawn.ts readWorldSpawn limits: finite position within +-10,000 and wrapped yaw. */
+export function sanitizeWorldSpawn(raw: unknown): RoomWorldSpawn | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as { position?: unknown; yaw?: unknown }
+  const p = r.position
+  if (!Array.isArray(p) || p.length !== 3 || !p.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 10_000)) return null
+  const yaw = typeof r.yaw === 'number' && Number.isFinite(r.yaw) ? r.yaw : 0
+  return { position: [p[0], p[1], p[2]], yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)) }
+}
+
+function sameWorldSpawn(a: RoomWorldSpawn | null, b: RoomWorldSpawn | null): boolean {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  const yawDiff = Math.abs(Math.atan2(Math.sin(a.yaw - b.yaw), Math.cos(a.yaw - b.yaw)))
+  return (
+    Math.abs(a.position[0] - b.position[0]) < 1e-4
+    && Math.abs(a.position[1] - b.position[1]) < 1e-4
+    && Math.abs(a.position[2] - b.position[2]) < 1e-4
+    && yawDiff < 1e-3
+  )
+}
+
 export interface RoomCommandApplyResult {
   state: AnyRecord
   changed: boolean
@@ -244,7 +271,7 @@ function setSavedAt(state: AnyRecord, command: AnyRecord): void {
 export function applyRoomWorldCommand(state: unknown, command: AnyRecord): RoomCommandApplyResult {
   const kind = typeof command.kind === 'string' ? command.kind : ''
   const payload = command.payload && typeof command.payload === 'object' ? command.payload as AnyRecord : {}
-  if (kind === 'placement.vfx' || kind === 'stroke.start' || kind === 'stroke.point') {
+  if (kind === 'placement.vfx' || kind === 'object.grab' || kind === 'stroke.start' || kind === 'stroke.point') {
     return { state: cloneState(state), changed: false }
   }
 
@@ -332,6 +359,15 @@ export function applyRoomWorldCommand(state: unknown, command: AnyRecord): RoomC
     case 'sky.set':
       next.skyBackgroundId = payload.skyBackgroundId
       break
+    case 'spawn.set': {
+      const incoming = payload.spawn === null ? null : sanitizeWorldSpawn(payload.spawn)
+      if (payload.spawn !== null && !incoming) return { state: next, changed: false }
+      const existing = sanitizeWorldSpawn(next.spawn)
+      if (sameWorldSpawn(existing, incoming)) return { state: next, changed: false }
+      if (incoming) next.spawn = incoming
+      else delete next.spawn
+      break
+    }
     case 'stroke.end':
       next.paintStrokes = upsertById(next.paintStrokes, payload.finalStroke)
       break

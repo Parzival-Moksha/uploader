@@ -6,6 +6,7 @@
 // line under the name as "failed" (19 Nov, the packaged Oasis's walk-through, 35:50).
 
 import { isClaudeParked, type EngineAgentState } from '../../store/slices/agentEngineSlice'
+import { runtimeWord } from '../../lib/agent-engine-types'
 
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
 
@@ -35,7 +36,7 @@ export function ParkedBanner({ agent, compact = false }: { agent: Pick<EngineAge
     )
   }
   if (!isClaudeParked(agent) || !agent.parked) return null
-  const until = agent.parked.until
+  const { until, movingTo } = agent.parked
   return (
     <div
       role="status"
@@ -43,12 +44,12 @@ export function ParkedBanner({ agent, compact = false }: { agent: Pick<EngineAge
       className={`shrink-0 rounded-lg border border-amber-300/50 bg-amber-400/15 ${compact ? 'px-2.5 py-1.5' : 'px-3 py-2.5'} text-amber-50`}
     >
       <div className={`${compact ? 'text-[13px]' : 'text-[16px]'} font-bold leading-snug`}>
-        Waiting: your Claude usage is used up for now.
+        {movingTo ? `Moving ${agent.name} to ${runtimeWord(movingTo)}` : 'Claude is out of usage for this agent.'}
       </div>
       <div className={`${compact ? 'text-[11.5px]' : 'text-[13px]'} mt-0.5 leading-snug text-amber-50/90`}>
-        {until
-          ? <>It carries on by itself {whenText(until)}, when the usage resets. Nothing is lost: messages you send now wait and go out then.</>
-          : <>It carries on by itself as soon as an account has usage again. Nothing is lost: messages you send now wait and go out then.</>}
+        {movingTo
+          ? 'Your messages go with the agent. You don’t need to send them again.'
+          : <>Messages stay queued. Another runtime can take over{until ? ` before Claude refills ${whenText(until)}` : ''}. You can choose one in Settings.</>}
       </div>
     </div>
   )

@@ -4,6 +4,7 @@
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { writeFileCrashSafe } from './atomic-write'
 
 import { workDaySummary } from './work-vow-server'
 import { localDay } from './village/work-vow'
@@ -44,11 +45,7 @@ async function readFile(): Promise<CompanyFile> {
 }
 
 async function writeFile(file: CompanyFile): Promise<void> {
-  const target = companyCardsPath()
-  await fs.mkdir(path.dirname(target), { recursive: true })
-  const temp = `${target}.${process.pid}.tmp`
-  await fs.writeFile(temp, JSON.stringify(file, null, 2), 'utf8')
-  await fs.rename(temp, target)
+  await writeFileCrashSafe(companyCardsPath(), JSON.stringify(file, null, 2))
 }
 
 let chain: Promise<unknown> = Promise.resolve()

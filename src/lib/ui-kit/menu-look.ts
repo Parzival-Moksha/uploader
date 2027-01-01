@@ -2,20 +2,21 @@
 //
 // The owner, 2026-11-19 (45:30): "the real Oasis will have an option for both… do you want a texture behind
 // your menus, or do you want just blur and transparency… one big setting [that] will flip every menu."
-// So: one style for all menus (glass, or a textured set), and for glass its blur, see-through and colour.
+// So: one style for all menus (glass, forged, parchment, terminal), and for glass its blur, see-through and colour.
 // Kit components read this; a menu built with the kit changes with it and needs no code of its own.
 
 import { useSyncExternalStore } from 'react'
 import { CURSOR_SETS, DEFAULT_CURSOR_SET, applyCursorSet, type CursorSetId } from './cursors'
 import { applyTries } from './tries'
+import { setRailLook } from '@/lib/rail-look'
 
-export type MenuStyleId = 'glass' | 'forged' | 'parchment' | 'rune'
+export type MenuStyleId = 'glass' | 'forged' | 'parchment' | 'terminal'
 
 export const MENU_STYLES: Array<{ id: MenuStyleId; label: string; blurb: string }> = [
   { id: 'glass', label: 'Glass', blurb: 'See-through with blur on a colour you pick. The world stays visible.' },
   { id: 'forged', label: 'Forged', blurb: 'Jewelled iron frames, stone plates, gold letters. The spell book\'s material.' },
-  { id: 'parchment', label: 'Parchment', blurb: 'Painted parchment in carved frames, ink lettering.' },
-  { id: 'rune', label: 'Rune', blurb: 'Bronze-edged dark tablets, serif small capitals.' },
+  { id: 'parchment', label: 'Parchment', blurb: 'Old papyrus paper with warm walnut scroll borders and dark sepia ink.' },
+  { id: 'terminal', label: 'Terminal', blurb: 'Phosphor green & amber TUI, ASCII box frames, monospace, light scanline.' },
 ]
 
 export type ToggleLookId = 'gem' | 'lever' | 'flip' | 'plate' | 'slide'
@@ -43,8 +44,8 @@ export interface MenuLook {
   cursor: CursorSetId
 }
 
-/** Defaults from the owner's walk-through: 75% / blur 5 at 15:17, revised at 42:39 to "default 90 transparency… blur of four". */
-export const DEFAULT_MENU_LOOK: MenuLook = { style: 'forged', toggle: 'gem', blur: 4, transparency: 90, color: '#1f2125', cursor: DEFAULT_CURSOR_SET }
+/** Defaults: blur 4 px and 70% dark tint (30% see-through) on Glass for crisp daylight readability (owner, 31 Dec). */
+export const DEFAULT_MENU_LOOK: MenuLook = { style: 'forged', toggle: 'gem', blur: 4, transparency: 30, color: '#0a121e', cursor: DEFAULT_CURSOR_SET }
 export const MENU_BLUR_MAX = 24
 export const MENU_SWATCHES = ['#1f2125', '#0b0c10', '#2a2d34', '#141a2a', '#1d1430', '#122326', '#2b1518', '#1a2416', '#2a2216', '#3a3f4a']
 
@@ -54,8 +55,10 @@ const OLD_KEY = 'oasis-settings-look'
 export function sanitizeMenuLook(raw: unknown): MenuLook {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const num = (v: unknown, lo: number, hi: number, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback)
+  // Retired theme migration (owner, 31 Dec): players whose saved theme was 'rune' land on 'terminal'.
+  const rawStyle = r.style === 'rune' ? 'terminal' : r.style
   return {
-    style: MENU_STYLES.some(s => s.id === r.style) ? (r.style as MenuStyleId) : DEFAULT_MENU_LOOK.style,
+    style: MENU_STYLES.some(s => s.id === rawStyle) ? (rawStyle as MenuStyleId) : DEFAULT_MENU_LOOK.style,
     toggle: TOGGLE_LOOKS.some(t => t.id === r.toggle) ? (r.toggle as ToggleLookId) : DEFAULT_MENU_LOOK.toggle,
     blur: num(r.blur, 0, MENU_BLUR_MAX, DEFAULT_MENU_LOOK.blur),
     transparency: num(r.transparency, 0, 100, DEFAULT_MENU_LOOK.transparency),
@@ -109,7 +112,9 @@ function hookOtherWindows() {
     if (event.key !== KEY || !event.newValue) return
     let next: MenuLook
     try { next = sanitizeMenuLook(JSON.parse(event.newValue)) } catch { return }
+    const prevStyle = store.current?.style
     store.current = next
+    if (prevStyle && prevStyle !== next.style) setRailLook(next.style)
     publish(next)
     notify()
   })
@@ -130,9 +135,12 @@ export function getMenuLook(): MenuLook {
 }
 
 export function setMenuLook(patch: Partial<MenuLook>): void {
-  const next = sanitizeMenuLook({ ...getMenuLook(), ...patch })
+  const prev = getMenuLook()
+  const next = sanitizeMenuLook({ ...prev, ...patch })
   store.current = next
   try { window.localStorage.setItem(KEY, JSON.stringify(next)) } catch { /* private mode */ }
+  // Switching the menu theme updates the left-rail buttons in lockstep so theme swaps feel unified.
+  if (patch.style !== undefined) setRailLook(next.style)
   publish(next)
   notify()
 }

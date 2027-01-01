@@ -12,9 +12,9 @@ import { getFirstQuests, subscribeFirstQuests } from '../../lib/first-quests/sta
 import { KitButton } from '@/components/ui-kit'
 import { useOasisStore } from '../../store/oasisStore'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
-import { FIRST_RUN_NONE, firstRunName, greetingLine, parseFirstRun, pickFirstSessions, shouldBringSessions, type FirstRunState } from '../../lib/village/first-run'
+import { FIRST_RUN_NONE, firstRunNames, greetingLine, parseFirstRun, pickFirstSessions, shouldBringSessions, type FirstRunState } from '../../lib/village/first-run'
 import { summonGuideOrShowHow } from './summon-guide'
-import { arcInFront } from '../../lib/village/summon-defaults'
+import { arcInFrontAroundCorridor } from '../../lib/village/summon-defaults'
 import { villageAgentKey } from '../../lib/village/village-layout'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { getCameraSnapshot } from '../../lib/camera-bridge'
@@ -60,7 +60,9 @@ async function standInFront(keys: string[]): Promise<void> {
   // In front of what the newcomer sees: the camera's way, not the avatar's (at the start it faces the camera).
   const camera = getCameraSnapshot()
   const look: [number, number, number] = camera && Math.hypot(camera.forward[0], camera.forward[2]) > 0.1 ? camera.forward : pose.forward
-  const spots = arcInFront(pose.position, look, keys.length)
+  // Always leave a clear central corridor straight ahead of spawn so Welcome Anorak and his gold "!"
+  // (and the portals ahead) are never blocked, even when sessions arrive before FirstQuestsLayer finishes deciding.
+  const spots = arcInFrontAroundCorridor(pose.position, look, keys.length, 6.4, 0.50, 0.88)
   await Promise.all(keys.map((key, i) => setVillageHome(world, key, spots[i]).then(() => callVillageAgent(key, world)).catch(() => { /* it stands on the ring */ })))
 }
 
@@ -74,10 +76,11 @@ async function bringSessions(): Promise<void> {
     // Someone else (another tab, an agent) may have filled the village meanwhile.
     if (useOasisStore.getState().agentEngine.order.length > 0) return
     const picked = pickFirstSessions(sessions)
+    const names = firstRunNames(picked)
     const keys: string[] = []
-    for (const session of picked) {
+    for (let i = 0; i < picked.length; i++) {
       try {
-        const agent = await client.observe(session.path, firstRunName(session))
+        const agent = await client.observe(picked[i].path, names[i])
         keys.push(villageAgentKey(agent))
       } catch { /* one that cannot be read is left out */ }
     }
@@ -108,7 +111,13 @@ export function FirstRunGreeting() {
   // The first quests' card sits top right (QuestTracker: right 168 px, 300 wide): the welcome line never lies over it
   // (Anorak, 3 Dec, the 0.7.5 landing still: it cut the quest's own words). Wide windows: it keeps to the band between
   // the rail and the card; narrower ones and phones: it sits under the card.
+  // When the newcomer 5-step mission stack (MOVE / LOOK / RUN / JUMP / TALK TO ANORAK) is leading, hold the sessions
+  // banner back until those steps finish or close so nothing competes with the mission stack.
   const questsUp = useSyncExternalStore(subscribeFirstQuests, () => getFirstQuests().active, () => false)
+  const stepsLeading = useSyncExternalStore(subscribeFirstQuests, () => {
+    const q = getFirstQuests()
+    return q.active && q.choice === 'steps'
+  }, () => false)
   const [width, setWidth] = useState(() => (typeof window === 'undefined' ? 1600 : window.innerWidth))
   useEffect(() => {
     const onResize = () => setWidth(window.innerWidth)
@@ -121,7 +130,7 @@ export function FirstRunGreeting() {
       ? 'left-[190px] right-[484px] top-[64px]'
       : 'left-1/2 top-[172px] w-max max-w-[min(820px,calc(100vw-24px))] -translate-x-1/2 max-[700px]:top-[150px]'
   const line = greetingLine(current)
-  if (!line) return null
+  if (!line || stepsLeading) return null
   return (
     <div
       data-first-run-greeting

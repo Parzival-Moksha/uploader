@@ -10,6 +10,8 @@ export interface PlayerAvatarPose {
   landing?: boolean
   /** The height is a floor somebody has looked at, so it stays also at or below 0 on a world with a ground. */
   onFloor?: boolean
+  /** True only while the avatar is standing on solid ground/floor (not jumping, falling, flying, or over a hole). */
+  grounded?: boolean
   /** The portal this pose steps out of (a portal's arrival, PortalGateLayer): the arrival draws no gate of its own when
    *  that one stands in the world (lib/world-travel-exit.ts). */
   gateId?: string
@@ -77,6 +79,7 @@ export function setPlayerAvatarPose(pose: PlayerAvatarPose | null): void {
         position: cloneVec3(pose.position),
         yaw: pose.yaw,
         forward: cloneVec3(pose.forward),
+        ...(pose.grounded !== undefined ? { grounded: pose.grounded } : {}),
       }
     : null
 }
@@ -101,6 +104,7 @@ export function getPlayerAvatarPose(): PlayerAvatarPlacement | null {
     // the landing height (Hustler's gate on main c2c235ba, 3 Dec: pitch -42.9, 0.7.4 -19.1; lib/landing-camera.ts).
     ...(latestPlayerAvatarPose.landing ? { landing: true } : {}),
     ...(latestPlayerAvatarPose.keepHeldMovement ? { keepHeldMovement: true } : {}),
+    ...(latestPlayerAvatarPose.grounded !== undefined ? { grounded: latestPlayerAvatarPose.grounded } : {}),
   }
 }
 

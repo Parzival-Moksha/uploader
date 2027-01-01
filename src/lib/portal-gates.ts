@@ -284,12 +284,17 @@ export function shouldTriggerPortal(
 ): boolean {
   if (!playerPosition || gate.inert) return false
   if (options.oneShot && state.consumed) return false
+  // An arrival inside the doorway has no outside starting point. Keep it
+  // unarmed until the player has stepped clear, even across the centre plane.
+  const depth = options.activationDepth ?? DEFAULT_PORTAL_ACTIVATION_DEPTH
+  if (!state.lastPlayerPosition && Math.abs(signedDistanceToPortalPlaneXZ(playerPosition, gate)) <= depth
+    && isWithinPortalPlaneBounds(playerPosition, gate)) return false
   const crossed = crossedPortalPlane(state.lastPlayerPosition, playerPosition, gate)
   const enteredZone = enteredPortalActivationZone(
     state.lastPlayerPosition,
     playerPosition,
     gate,
-    options.activationDepth ?? DEFAULT_PORTAL_ACTIVATION_DEPTH,
+    depth,
   )
   state.lastPlayerPosition = playerPosition
   if (!crossed && !enteredZone) return false

@@ -12,6 +12,7 @@ import type { ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
+import { VR_TESLA_COIL } from '../firebolt/vr-firebolt-look'
 
 export type TeslaCoilProjectile = {
   id: string
@@ -45,7 +46,7 @@ export type TeslaCoilImpact = {
 const RING_COUNT = 4
 const RING_SPACING = 0.18
 
-export function TeslaCoilMesh({ projectile }: { projectile: TeslaCoilProjectile }) {
+export function TeslaCoilMesh({ projectile, vr = false }: { projectile: TeslaCoilProjectile; vr?: boolean }) {
   const groupRef = useRef<THREE.Group>(null)
   const arcRef = useRef<number>(0)
   const [arcSeed, setArcSeed] = useState<number>(() => ((Math.random() * 1e6) | 0))
@@ -101,6 +102,45 @@ export function TeslaCoilMesh({ projectile }: { projectile: TeslaCoilProjectile 
     }
   }, [arcs])
 
+  if (vr) {
+    return (
+      <group ref={groupRef} position={projectile.position} quaternion={orientation}>
+        {Array.from({ length: RING_COUNT }, (_, i) => {
+          const z = (i - (RING_COUNT - 1) / 2) * RING_SPACING
+          const phase = projectile.age * 12 + i * 0.7
+          const radius = 0.2 + Math.sin(phase) * 0.012
+          return (
+            <group key={i} position={[0, 0, z]}>
+              <mesh rotation={[Math.PI / 2, 0, 0]}>
+                <torusGeometry args={[radius, 0.022, 8, 24]} />
+                <meshStandardMaterial
+                  color={VR_TESLA_COIL.ringColor}
+                  emissive={VR_TESLA_COIL.ringEmissive}
+                  emissiveIntensity={VR_TESLA_COIL.ringEmissiveIntensity}
+                  transparent
+                  opacity={opacity}
+                />
+              </mesh>
+              <mesh rotation={[Math.PI / 2, 0, 0]} scale={1.12}>
+                <torusGeometry args={[radius, 0.036, 6, 20]} />
+                <meshBasicMaterial color={VR_TESLA_COIL.haloColor} transparent opacity={VR_TESLA_COIL.haloOpacity * opacity} depthWrite={false} />
+              </mesh>
+            </group>
+          )
+        })}
+        {arcs.map((tube, i) => (
+          <mesh key={i} geometry={tube}>
+            <meshBasicMaterial color={VR_TESLA_COIL.arcColor} transparent opacity={VR_TESLA_COIL.arcOpacity * opacity} depthWrite={false} />
+          </mesh>
+        ))}
+        <mesh rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[0.045, 0.045, RING_SPACING * (RING_COUNT - 1), 10]} />
+          <meshBasicMaterial color={VR_TESLA_COIL.coreColor} transparent opacity={VR_TESLA_COIL.coreOpacity * opacity} depthWrite={false} />
+        </mesh>
+      </group>
+    )
+  }
+
   return (
     <group ref={groupRef} position={projectile.position} quaternion={orientation}>
       {/* Stack of rings */}
@@ -152,11 +192,19 @@ function mulberry(seedIn: number): () => number {
   }
 }
 
-export function TeslaCoilTrailMesh({ puff }: { puff: TeslaCoilTrailPuff }) {
+export function TeslaCoilTrailMesh({ puff, vr = false }: { puff: TeslaCoilTrailPuff; vr?: boolean }) {
   const t = Math.max(0, Math.min(1, puff.age / puff.ttl))
   const drift = Math.sin(puff.seed * 0.17 + t * 3.4) * 0.04
-  const opacity = Math.max(0, 0.4 * Math.pow(1 - t, 1.6))
-  const scale = 0.05 + t * 0.18
+  const opacity = Math.max(0, (vr ? VR_TESLA_COIL.trailPeakOpacity : 0.4) * Math.pow(1 - t, 1.6))
+  const scale = 0.05 + t * (vr ? 0.12 : 0.18)
+  if (vr) {
+    return (
+      <mesh position={[puff.position[0] + drift, puff.position[1] + t * 0.15, puff.position[2]]} scale={scale}>
+        <sphereGeometry args={[1, 8, 6]} />
+        <meshBasicMaterial color={VR_TESLA_COIL.trailColor} transparent opacity={opacity} depthWrite={false} />
+      </mesh>
+    )
+  }
   return (
     <mesh position={[puff.position[0] + drift, puff.position[1] + t * 0.18, puff.position[2] - drift]} scale={scale}>
       <sphereGeometry args={[1, 6, 5]} />
