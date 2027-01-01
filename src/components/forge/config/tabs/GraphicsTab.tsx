@@ -9,10 +9,11 @@ import { useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import { SettingsContext } from '@/components/scene-lib/contexts'
 import type { SharedTabProps } from '../types'
 import { canRequestFullscreen, isFullscreenActive, setOasisFullscreen } from '@/lib/fullscreen-controls'
-import { setGraphicsPref, type FlopSaverMode, type GroundSharpness, type ShadowMode, type ShadowQuality, type ShadowRefresh } from '@/lib/graphics-prefs'
+import { setGraphicsPref, type FlopSaverMode, type GroundSharpness, type QuestLiteMode, type ShadowMode, type ShadowQuality, type ShadowRefresh } from '@/lib/graphics-prefs'
 import { useSavedGraphicsPrefs } from '@/lib/use-graphics-prefs'
 import { useFlopCaps } from '@/lib/use-flop-caps'
 import { flopHeld, flopStatusLine } from '@/lib/flop-held'
+import { questLiteNeedsReload, useQuestLiteBoot } from '@/lib/quest-lite'
 import { deckBloomOn, displayedDeckId, getDeckBloomHand, getDeckOnScreen, setDeckBloomHand, subscribeDeckBloom } from '@/lib/deck-bloom'
 import { useOasisStore } from '@/store/oasisStore'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
@@ -109,6 +110,14 @@ const FLOP_HINT: Record<FlopSaverMode, string> = {
   all: 'All effects stay on, however slow it gets.',
   saver: 'The heavy effects stay off: post effects, bloom, shadows, sharper ground, particles, and 75% resolution.',
 }
+const QUEST_LITE_OPTIONS: Array<{ value: QuestLiteMode; label: string }> = [
+  { value: 'auto', label: 'Auto' }, { value: 'lite', label: 'Quest Lite' }, { value: 'standard', label: 'Standard' },
+]
+const QUEST_LITE_HINT: Record<QuestLiteMode, string> = {
+  auto: 'Activates Quest Lite automatically on standalone Meta Quest Browser; desktop Link and phones stay on Standard.',
+  lite: 'Always boots in Quest Lite: flat DPR 1.0, shadows and post-FX off from start, 1 sun + 1 hemi light, VR default Faster (0.6).',
+  standard: 'Always boots in Standard profile even on standalone Quest Browser.',
+}
 const SHADOW_HINT: Record<ShadowMode, string> = {
   off: 'No shadows.',
   avatars: 'You and the agents cast soft shadows from the world\'s sun. Cheap.',
@@ -166,6 +175,8 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
   useEffect(() => { setPanelsDrawable(htmlInCanvasSupported()) }, [])
   const graphics = useSavedGraphicsPrefs()
   const flop = useFlopCaps()
+  const questLiteBoot = useQuestLiteBoot()
+  const questLiteReload = questLiteNeedsReload(graphics.questLite, questLiteBoot)
   // Where it is drawn decides what the saver can be blamed for: a phone draws no sun shadows, a headset no post effects.
   const [phone, setPhone] = useState(false)
   useEffect(() => { setPhone(isProbablyMobileDevice()) }, [])
@@ -234,6 +245,24 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
         />
         <div data-flop-status className={`mb-1.5 rounded-md border px-2 py-1 text-[11px] leading-snug ${flop.level > 0 ? 'border-amber-400/30 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/5 text-gray-400'}`}>
           {flopStatusLine(flop.level, held)}
+        </div>
+        <Choice
+          label="Quest Lite profile"
+          name="questLite"
+          value={graphics.questLite}
+          options={QUEST_LITE_OPTIONS}
+          hint={QUEST_LITE_HINT[graphics.questLite]}
+          onChange={value => setGraphicsPref('questLite', value)}
+        />
+        <div data-quest-lite-status className={`mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-md border px-2 py-1 text-[11px] leading-snug ${questLiteBoot.active ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200' : 'border-white/10 bg-white/5 text-gray-400'}`}>
+          <span>
+            {questLiteBoot.active
+              ? 'Quest Lite active for this session (flat DPR 1.0, shadows & post-FX off, 1 sun + 1 hemi light, VR default Faster 0.6).'
+              : 'Standard profile active for this session.'}
+          </span>
+          {questLiteReload && (
+            <KitButton type="button" onClick={() => window.location.reload()}>Reload to apply</KitButton>
+          )}
         </div>
         <div className="flex flex-wrap items-end gap-2 py-1.5">
           <div className="min-w-[180px] flex-1">

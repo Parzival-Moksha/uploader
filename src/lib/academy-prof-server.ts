@@ -1,25 +1,21 @@
-// THE RULE (see village/academy-prof.ts): a Prof pass only ever means XP and a lit skill; station needs are separate.
-// Prof's runner: one read-only Claude Code check per learner and skill, its steps kept for the page to show, the
-// verdict written to the Academy's progress (a pass: verified by Prof, its XP counts). See village/academy-prof.ts.
-// Read-only by the CLI's own tool list (Read, Glob, Grep), no MCP, no settings, no session kept.
-
-import { spawn } from 'node:child_process'
+// A verdict can record progress and XP. It never grants a tool or permission.
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 
 import { updateAcademy, academySnapshot } from './academy-server'
 import { findProfAgent, prepareProfEvidence, type ProfAgent } from './academy-prof-evidence-server'
+import { accountName, checkerAccounts, checkerEnv, checkerRosterPath } from './academy-checker-accounts'
+import { claudeCheckArgs, startCheckCli, type CheckResult } from './academy-checker-cli'
 import { resolveClaudeCli } from './claude-bin'
-import { buildClaudeCliEnv } from './claude-cli-env'
-import { PROF_SYSTEM_PROMPT, isProfTraineeKey, profProgressUpdate, profPrompt, profStepFromLine, profVerdict, redactProfText, type ProfVerdict } from './village/academy-prof'
+import { isProfTraineeKey, profProgressUpdate, profPrompt, type ProfVerdict } from './village/academy-prof'
 
 export interface ProfJob {
   trainee: string
   skill: string
   state: 'checking' | 'passed' | 'not-yet' | 'error'
-  /** What Prof is doing, newest last ("reading the conversation"). */
+  /** What Academy is doing, newest last ("reading the conversation"). */
   steps: string[]
+  checker: string | null
   verdict: ProfVerdict | null
   error: string | null
   startedAt: number
@@ -30,136 +26,186 @@ export interface ProfJob {
 const PROF_TIMEOUT_MS = 4 * 60_000
 const KEEP_MS = 30 * 60_000
 
+// One job object, indexed under the roster aliases it started with. A status
+// poll can still find it while the roster is being saved or a session changes.
 const jobs = new Map<string, ProfJob>()
 const keyOf = (trainee: string, skill: string) => `${trainee}\n${skill}`
 
 export function profJob(trainee: string, skill: string): ProfJob | null {
-  return jobs.get(keyOf(trainee, skill)) || null
+  const known = jobs.get(keyOf(trainee, skill))
+  if (known || !jobs.size || !isProfTraineeKey(trainee)) return known || null
+  // An agent first enrolled by ID may have acquired a session since the POST.
+  const agent = rosterAgent(trainee)
+  return agent ? jobs.get(keyOf(agent.id, skill)) || null : null
 }
 
-function forgetOld(now: number) {
-  for (const [key, job] of jobs) if (job.endedAt && now - job.endedAt > KEEP_MS) jobs.delete(key)
+function forgetOld(now: number, replaced?: ProfJob) {
+  for (const [key, job] of jobs) {
+    if (job === replaced || (job.endedAt && now - job.endedAt > KEEP_MS)) jobs.delete(key)
+  }
+}
+
+function learnerKeys(agent: ProfAgent): string[] {
+  // Same preference as villageAgentKey, but keep the earlier enrollment
+  // until Academy has actually moved that record to the new key.
+  return [agent.identity, agent.sessionId, agent.id].filter((id): id is string =>
+    typeof id === 'string' && isProfTraineeKey(id))
+}
+
+function enrollment(agent: ProfAgent, enrolled: readonly string[]) {
+  return learnerKeys(agent).find(id => enrolled.includes(id))
 }
 
 /** The learner agent's folder, from the engine's own roster (never from the page): by session id, or agent id. */
 function rosterAgent(trainee: string): ProfAgent | null {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data', 'agent-engine.local.json'), 'utf8')) as { agents?: ProfAgent[] }
+    const raw = JSON.parse(fs.readFileSync(checkerRosterPath(), 'utf8')) as { agents?: ProfAgent[] }
     return findProfAgent(raw.agents || [], trainee)
   } catch {
     return null
   }
 }
 
-export async function startProfCheck(input: { trainee: string; skill: string; agentName: string }): Promise<{ ok: true; job: ProfJob } | { ok: false; status: number; error: string }> {
-  forgetOld(Date.now())
+type Input = { trainee: string; skill: string; agentName: string }
+type Started = { ok: true; job: ProfJob } | { ok: false; status: number; error: string }
+const starting = new Map<ProfJob, Promise<Started>>()
+
+// Resolve before the first await. All accepted names for a roster entry must
+// join the same startup, including during health lookup and evidence export.
+export async function startProfCheck(input: Input): Promise<Started> {
   if (!isProfTraineeKey(input.trainee)) return { ok: false, status: 400, error: 'not a trainee id' }
-  const running = profJob(input.trainee, input.skill)
-  if (running?.state === 'checking') return { ok: true, job: running }
+  const agent = rosterAgent(input.trainee)
+  if (!agent || !agent.id || !isProfTraineeKey(agent.id)) {
+    return { ok: false, status: 409, error: 'Academy cannot find this agent\'s conversation. Select an agent in the Oasis first.' }
+  }
+  const aliases = learnerKeys(agent)
+  const running = jobs.get(keyOf(agent.id, input.skill))
+  if (running?.state === 'checking') return starting.get(running) ?? { ok: true, job: running }
+  const now = Date.now()
+  forgetOld(now, running)
+  const job: ProfJob = {
+    trainee: aliases[0], skill: input.skill, state: 'checking', checker: null,
+    steps: ['finding your agent'], verdict: null, error: null, startedAt: now, endedAt: null,
+  }
+  // Reopening during setup should show a pending check, not an idle page.
+  for (const alias of aliases) jobs.set(keyOf(alias, input.skill), job)
+  let launched = false
+  const started = begin(input, agent, job).then(result => {
+    launched = result.ok
+    return result
+  }).finally(() => {
+    starting.delete(job)
+    if (!launched) forgetOld(Date.now(), job)
+  })
+  starting.set(job, started)
+  return started
+}
+
+async function begin(input: Input, agent: ProfAgent, job: ProfJob): Promise<Started> {
   const snapshot = await academySnapshot()
   const sets = [snapshot, ...await Promise.all(snapshot.sets.filter(set => set.id !== snapshot.set).map(set => academySnapshot(set.id)))]
   const skill = sets.flatMap(set => set.skills || []).find(item => item?.id === input.skill)
   if (!skill) return { ok: false, status: 404, error: `no skill ${input.skill}` }
 
-  let cli: ReturnType<typeof resolveClaudeCli>
-  try { cli = resolveClaudeCli() } catch { return { ok: false, status: 503, error: 'Prof needs Claude Code on this machine' } }
-
-  const agent = rosterAgent(input.trainee)
-  if (!agent) return { ok: false, status: 409, error: 'Prof cannot find this agent\'s conversation. Select an agent in the Oasis first.' }
+  const trainee = enrollment(agent, snapshot.trainees.map(record => record.key))
+  if (!trainee) return { ok: false, status: 409, error: 'Choose an agent enrolled in Academy first.' }
+  job.trainee = trainee
+  job.steps = ['looking at the proof']
   const known = typeof agent.cwd === 'string' && path.isAbsolute(agent.cwd) ? agent.cwd : null
   const folder = known && fs.existsSync(known) ? known : null
-  const cwd = folder || path.join(os.tmpdir(), 'oasis-prof')
-  try { fs.mkdirSync(cwd, { recursive: true }) } catch {
-    return { ok: false, status: 503, error: 'Prof could not open a working folder. Nothing was marked.' }
-  }
+  const candidates = await checkerAccounts()
   let evidence: Awaited<ReturnType<typeof prepareProfEvidence>>
   try { evidence = await prepareProfEvidence(agent, folder) } catch (error) {
-    return { ok: false, status: 409, error: error instanceof Error ? error.message : 'Prof could not read the conversation. Try again.' }
+    return { ok: false, status: 409, error: error instanceof Error ? error.message : 'Academy could not read the conversation. Try again.' }
   }
   const transcript = evidence.transcript
 
-  const job: ProfJob = { trainee: input.trainee, skill: input.skill, state: 'checking', steps: ['looking at the proof'], verdict: null, error: null, startedAt: Date.now(), endedAt: null }
-  jobs.set(keyOf(input.trainee, input.skill), job)
-
-  const args = [
-    '-p', '--output-format', 'stream-json', '--verbose',
-    '--model', 'sonnet',
-    '--system-prompt', PROF_SYSTEM_PROMPT,
-    // Read-only tools, and no allow rule: Claude Code reads inside its working folders (the agent's and, with
-    // --add-dir, the transcript's) and, in -p, any read outside them is denied (Merge Goat, 1 Dec).
-    '--tools', 'Read,Glob,Grep',
-    ...(transcript ? ['--add-dir', path.dirname(transcript)] : []),
-    '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--disable-slash-commands',
-    // Prof is told to answer after a few reads; this cap only stops a run that will not (4 Dec: 12 was hit on a
-    // long conversation, eight searches and no answer).
-    '--max-turns', '30',
-  ]
-  const child = (() => {
-    try { return spawn(cli.command, [...cli.prefixArgs, ...args], { cwd, shell: cli.shell, env: buildClaudeCliEnv(), windowsHide: true }) } catch { return null }
-  })()
-  if (!child) {
-    evidence.cleanup()
-    jobs.delete(keyOf(input.trainee, input.skill))
-    return { ok: false, status: 503, error: 'Prof could not start. Nothing was marked: try again.' }
+  const step = (line: string) => {
+    if (job.steps.at(-1) !== line) job.steps = [...job.steps, line].slice(-8)
   }
-  child.stdin.end(profPrompt({ agentName: input.agentName, skill, transcript, folder }))
+  const remaining = () => PROF_TIMEOUT_MS - (Date.now() - job.startedAt)
+  const accounts = candidates.claude
+  let exhausted = candidates.exhausted
+  const unavailable = () => exhausted
+    ? 'Academy reached a usage limit. No other Claude login is available right now. Nothing was marked.'
+    : 'Academy could not use any Claude login. Check sign-in and remaining usage. Nothing was marked.'
 
-  let buffer = ''
-  let finalText = ''
-  let finalError = ''
-  let endedWhy = ''
-  let stderr = ''
-  const finish = async (fn: () => void) => {
-    if (job.state !== 'checking') return
-    fn()
-    evidence.cleanup()
-    job.endedAt = Date.now()
-    const ended = job.state as ProfJob['state']
-    // The only write (THE RULE in village/academy-prof.ts): the skill's state and proof, nothing an agent can act with.
-    if ((ended === 'passed' || ended === 'not-yet') && job.verdict) await updateAcademy(profProgressUpdate(input.trainee, input.skill, job.verdict)).catch(() => {})
-  }
-  const timer = setTimeout(() => {
-    child.kill()
-    void finish(() => { job.state = 'error'; job.error = 'Prof took too long: press I\'m ready again.' })
-  }, PROF_TIMEOUT_MS)
-  child.stdout.on('data', chunk => {
-    buffer += String(chunk)
-    let at: number
-    while ((at = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, at).trim()
-      buffer = buffer.slice(at + 1)
-      if (!line) continue
-      const step = profStepFromLine(line)
-      if (step && job.steps[job.steps.length - 1] !== step) job.steps = [...job.steps, step].slice(-8)
-      try {
-        const raw = JSON.parse(line) as { type?: string; result?: unknown; is_error?: boolean; subtype?: unknown }
-        if (raw.type === 'result') {
-          finalText = raw.is_error ? '' : String(raw.result || '')
-          finalError = raw.is_error ? redactProfText(String(raw.result || ''), 240) : ''
-          endedWhy = typeof raw.subtype === 'string' ? raw.subtype : ''
-        }
-      } catch { /* not JSON */ }
+  // Keep the same evidence and deadline across attempts. No automatic retry of a real verdict.
+  async function nextAttempt(): Promise<{ outcome: Promise<CheckResult> } | null> {
+    while (accounts.length) {
+      const account = accounts.shift()!
+      if (remaining() <= 0) break
+      let cli
+      try { cli = resolveClaudeCli() } catch { break }
+      if (cli.shell) break
+      const label = 'Claude Code · ' + accountName(account) + ' · '
+      job.checker = label + 'Sonnet'
+      const outcome = startCheckCli({
+        cli, args: claudeCheckArgs(transcript), env: checkerEnv(account), cwd: folder || path.dirname(transcript),
+        prompt: profPrompt({ agentName: input.agentName, skill: skill!, transcript, folder }),
+        timeoutMs: remaining(), onStep: step,
+        onModel: model => { job.checker = label + model },
+      })
+      if (outcome) return { outcome }
+      // A missing executable cannot work with a different login.
+      break
     }
-  })
-  child.stderr.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-600) })
-  child.on('error', error => {
-    clearTimeout(timer)
-    void finish(() => { job.state = 'error'; job.error = `Prof could not start: ${error.message}` })
-  })
-  child.on('close', code => {
-    clearTimeout(timer)
-    void finish(() => {
-      // No answer is never a verdict: the page says so and offers to try again; nothing is written (4 Dec).
-      if (!finalText) {
-        job.state = 'error'
-        job.error = finalError ? `Prof could not check: ${finalError}` : endedWhy === 'error_max_turns'
-          ? 'Prof kept looking and ran out of steps before answering.'
-          : `Prof stopped before answering${stderr.trim() ? `: ${stderr.trim().split('\n').pop()}` : ` (code ${code})`}.`.slice(0, 300)
+    return null
+  }
+
+  const fail = (message: string) => {
+    job.state = 'error'
+    job.error = message
+  }
+  const run = async (attempt: { outcome: Promise<CheckResult> }) => {
+    try {
+      for (;;) {
+        const result = await attempt.outcome
+        if ('error' in result) return fail(result.error)
+        if ('retry' in result) {
+          if (result.retry === 'unavailable') accounts.length = 0
+          exhausted ||= result.retry === 'limit'
+          const reason = result.retry === 'limit' ? 'usage limit reached' : result.retry === 'login' ? 'sign-in needed' : 'unavailable'
+          step(job.checker + ' · ' + reason)
+          const next = await nextAttempt()
+          if (!next) return fail(unavailable())
+          attempt = next
+          continue
+        }
+        // A rekey can already be ahead of us in the writer queue. Read the
+        // current roster only when applying this verdict to the latest file.
+        const saved = await updateAcademy({
+          ...profProgressUpdate(job.trainee, input.skill, result.verdict),
+          checkEnrollment(keys) {
+            const current = rosterAgent(agent.id)
+            return current?.id === agent.id ? enrollment(current, keys) : undefined
+          },
+        }).catch(() => null)
+        if (saved && !saved.ok && saved.status === 409) return fail(saved.error)
+        if (!saved?.ok) return fail('Academy could not finish saving your progress. Try again.')
+        job.trainee = saved.key
+        jobs.set(keyOf(saved.key, input.skill), job)
+        job.verdict = result.verdict
+        job.state = result.verdict.pass ? 'passed' : 'not-yet'
         return
       }
-      job.verdict = profVerdict(finalText)
-      job.state = job.verdict.pass ? 'passed' : 'not-yet'
-    })
-  })
+    } catch {
+      fail('Academy could not finish checking this conversation. Try again.')
+    } finally {
+      job.endedAt = Date.now()
+      evidence.cleanup()
+    }
+  }
+
+  let first
+  try { first = await nextAttempt() } catch {
+    evidence.cleanup()
+    return { ok: false, status: 503, error: 'Academy could not prepare the conversation for a read-only check.' }
+  }
+  if (!first) {
+    evidence.cleanup()
+    return { ok: false, status: 503, error: unavailable() }
+  }
+  void run(first)
   return { ok: true, job }
 }

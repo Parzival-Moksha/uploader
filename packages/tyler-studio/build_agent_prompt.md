@@ -66,7 +66,7 @@ anyone sees the film. **If you would not post it, it does not go to them.**
 
 ## 5. Hand it over, in your thread
 Send every result into YOUR thread with SendUserFile as it is ready: the video, each short, the upload text (titles, thumbnail
-words, description ending in 3-5 hashtags, chapters), and the thumbnails as five combos side by side, each thumbnail with its own
+words, description without hashtags, chapters), and the thumbnails as five combos side by side, each thumbnail with its own
 title (`results/<job>-combos.jpg`, numbered), so they pick one by its number. Not onto the Studio world (the owner: "the result is in the agent panel").
 One line with each: what it is and the one thing you are least sure of. Then stay: what they say in your thread goes into
 the next render. You leave when they dismiss you.

@@ -59,7 +59,7 @@ export function SpatialStudioOutput3D({ object, accent }: { object: SpatialWebOb
   }
   return (
     <group scale={[k, k, k]}>
-      <StudioPlate width={w} height={h} accent={accent} title={object.label || ''} tilt={false}>
+      <StudioPlate fixedBoard width={w} height={h} accent={accent} title={object.label || ''} tilt={false}>
         {lines.length > 0 && (
           <Text font={FONT} {...ONE_SIDED} position={[-faceW / 2 + 0.04, layout.faceHalf - 0.02, 0.002]} fontSize={fontSize} lineHeight={OUTPUT_LINE_HEIGHT} maxWidth={textW} overflowWrap="break-word" clipRect={[-0.01, -textH, textW + 0.01, 0.01]} onSync={onSync} color={CREAM} anchorX="left" anchorY="top">
             {text}

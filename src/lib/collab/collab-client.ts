@@ -28,7 +28,7 @@ import {
 import { sanitizeChatDisplayText } from '../world-chat'
 import { chunkCollabText, type CollabAgentCard } from './collab-world'
 import { isCollabRoomId, type CollabRole, type OnlineEnterPayload } from './collab-session'
-import { ONLINE_SPEAK, type OnlineSpeak, type OnlineWorldMeta } from './collab-online-types'
+import { ONLINE_SPEAK, ONLINE_VOICE, type OnlineSpeak, type OnlineVoice, type OnlineWorldMeta } from './collab-online-types'
 import { COLLAB_GLB_ID, clearCollabAvatarAccess, isShippedGalleryAvatar, setCollabAvatarAccess, uploadOwnCollabAvatar } from './collab-avatar-client'
 import { COLLAB_IMAGE_ID, clearCollabImageAccess, setCollabImageAccess } from './collab-image-client'
 import { withoutOwnFiles, withPlainNames } from './own-files'
@@ -203,6 +203,7 @@ function sanitizeOnlineWorldMeta(raw: unknown): OnlineWorldMeta | null {
     pvp: r.pvp === true,
     visitorVoice: r.visitorVoice === true,
     ...((ONLINE_SPEAK as readonly unknown[]).includes(r.speak) ? { speak: r.speak as OnlineSpeak } : {}),
+    ...((ONLINE_VOICE as readonly unknown[]).includes(r.voice) ? { voice: r.voice as OnlineVoice } : {}),
     hasPassword: r.hasPassword === true,
     mine: r.mine === true,
     code: typeof r.code === 'string' && r.code.length <= 12 ? r.code : null,

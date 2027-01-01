@@ -7,5 +7,5 @@ import { stationPanelOpen, subscribeStationPanelSession } from './station-panel-
 /** World-object annotations yield to the open Studio plate instead of drawing over its text. */
 export function StudioWorldLabel(props: ComponentProps<typeof Html>) {
   const open = useSyncExternalStore(subscribeStationPanelSession, stationPanelOpen, () => null)
-  return open ? null : <Html {...props} />
+  return <Html {...props} style={open ? { ...props.style, display: 'none' } : props.style} />
 }

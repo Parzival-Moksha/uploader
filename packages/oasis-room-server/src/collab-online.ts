@@ -24,7 +24,7 @@ import { PasswordBusy, ScryptPool } from './collab-password.js'
 import { CollabStore, StoreError, publicCard, worldMeta, type WorldRow, type WorldSettingsPatch } from './collab-worlds-db.js'
 import { CollabMissions } from './collab-missions.js'
 import { Lockouts, RateWindow, ipBucket } from './collab-rate.js'
-import { ONLINE_LIMITS, ONLINE_SPEAK, ONLINE_VISIBILITIES, cleanOnlineText, normalizeOnlineCode, normalizeOnlinePassword, type OnlineSpeak, type OnlineVisibility } from './collab-online-types.js'
+import { ONLINE_LIMITS, ONLINE_SPEAK, ONLINE_VISIBILITIES, ONLINE_VOICE, cleanOnlineText, normalizeOnlineCode, normalizeOnlinePassword, type OnlineSpeak, type OnlineVisibility, type OnlineVoice } from './collab-online-types.js'
 import { bodyWithin } from './collab-body-clock.js'
 import { CollabWorldAssetStore, WORLD_ASSET_ID_RE, canonicalizeOnlineWorldSnapshot, type WorldAssetLimits } from './collab-world-assets.js'
 import type { WorldGlbLimits } from './collab-world-glb.js'
@@ -846,7 +846,7 @@ export class CollabOnline {
     const proved = this.prove(body, ip)
     if ('reply' in proved) return proved.reply
     const s = this.sessions.issue(proved.ownerHash, ip)
-    return ok({ session: s.session, exp: s.exp, creator: this.creators.isCreator(proved.ownerHash), ...(this.visitorLink ? { visitorLink: true } : {}) })
+    return ok({ session: s.session, exp: s.exp, creator: this.creators.isCreator(proved.ownerHash), voiceRule: true, ...(this.visitorLink ? { visitorLink: true } : {}) })
   }
 
   private async create(owner: string, ip: string, body: Json, imported: boolean): Promise<Reply> {
@@ -914,6 +914,10 @@ export class CollabOnline {
     if (body.speak !== undefined) {
       if (!(ONLINE_SPEAK as readonly unknown[]).includes(body.speak)) return BAD('speak')
       patch.speak = body.speak as OnlineSpeak
+    }
+    if (body.voice !== undefined) {
+      if (!(ONLINE_VOICE as readonly unknown[]).includes(body.voice)) return BAD('voice')
+      patch.voice = body.voice as OnlineVoice
     }
     if (body.rotateCode !== undefined) {
       if (body.rotateCode !== true) return BAD('rotateCode')

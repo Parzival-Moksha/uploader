@@ -8,6 +8,7 @@ data/*.local.json
 data/*.local.jsonl
 data/characters/
 data/questions/
+data/work-ledger/
 data/agent-engine.threads/
 data/agent-engine.pi-sessions/
 prisma/data/

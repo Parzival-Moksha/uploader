@@ -30,6 +30,7 @@ import { AvatarGallery } from './AvatarGallery'
 import { MediaBubble } from './MediaBubble'
 import { readProfile } from '@/lib/profile-client'
 import { AGENT_MIC_FENCED_LINE, agentGetUserMedia } from '@/lib/voice/mic-device'
+import { keepMicIfWanted } from '@/lib/voice/mic-still-wanted'
 import { HOSTED_RELAY_COMMAND_ORIGIN } from '@/lib/oasis-origins'
 
 interface PanelSettings {
@@ -1141,6 +1142,8 @@ export function OpenclawPanel({
   const voiceMarkTimersRef = useRef<Set<number>>(new Set())
   const voiceInputTimestampRef = useRef(0)
   const voiceSessionIdRef = useRef('')
+  // Which press of the voice button is the running one; a stop or the panel closing moves it on.
+  const voiceStartRef = useRef(0)
   const stopOpenclawVoiceRef = useRef<(opts?: { remote?: boolean; nextDetail?: string }) => Promise<void>>(async () => {})
   const openclawActivityRunIdRef = useRef<string | null>(null)
   const relayChatPendingRef = useRef(new Map<string, {
@@ -1537,6 +1540,7 @@ export function OpenclawPanel({
   }, [acknowledgeVoiceMark])
 
   const stopVoiceCapture = useCallback(() => {
+    voiceStartRef.current += 1 // a start still on its way gives up
     if (voiceUploadTimerRef.current) {
       clearInterval(voiceUploadTimerRef.current)
       voiceUploadTimerRef.current = null
@@ -1607,7 +1611,8 @@ export function OpenclawPanel({
     }
   }, [voiceSessionId])
 
-  const startVoiceCapture = useCallback(async () => {
+  /** False: stopped (or the panel closed) before the microphone was up; nothing stays on. */
+  const startVoiceCapture = useCallback(async (wanted: () => boolean): Promise<boolean> => {
     // The agent mic fence (mic-device.ts): refused in a Collab Room; entering one stops these tracks.
     const stream = await agentGetUserMedia({
       audio: {
@@ -1623,9 +1628,15 @@ export function OpenclawPanel({
         setVoiceDetail(AGENT_MIC_FENCED_LINE)
       },
     })
+    // Kept at once, so a stop while the sound below wakes up turns this microphone off without waiting for it.
+    if (!keepMicIfWanted(stream, wanted, kept => { voiceMediaStreamRef.current = kept })) return false
 
     const audioContext = new AudioContext()
     await audioContext.resume()
+    if (!wanted()) {
+      void audioContext.close().catch(() => {})
+      return false
+    }
     const source = audioContext.createMediaStreamSource(stream)
     const processor = audioContext.createScriptProcessor(4096, 1, 1)
     const sink = audioContext.createGain()
@@ -1643,7 +1654,6 @@ export function OpenclawPanel({
     processor.connect(sink)
     sink.connect(audioContext.destination)
 
-    voiceMediaStreamRef.current = stream
     voiceAudioContextRef.current = audioContext
     voiceInputSourceRef.current = source
     voiceInputProcessorRef.current = processor
@@ -1651,6 +1661,7 @@ export function OpenclawPanel({
     voiceUploadTimerRef.current = setInterval(() => {
       void flushVoiceAudio()
     }, 160)
+    return true
   }, [flushVoiceAudio])
 
   const focusPanelUi = useCallback(() => {
@@ -2544,6 +2555,8 @@ export function OpenclawPanel({
 
     setVoiceState('connecting')
     setVoiceDetail('Opening the OpenClaw voice portal...')
+    const mine = ++voiceStartRef.current
+    const wanted = () => voiceStartRef.current === mine
 
     try {
       const startResponse = await fetch('/api/openclaw/voice/start', {
@@ -2568,6 +2581,15 @@ export function OpenclawPanel({
       const nextVoiceSessionId = stringField(startPayload, 'voiceSessionId')
       if (!nextVoiceSessionId) {
         throw new Error('OpenClaw did not return a voiceSessionId.')
+      }
+      if (!wanted()) {
+        // Stopped while the Gateway opened the line: the line it opened is closed again, the microphone never asked for.
+        await fetch('/api/openclaw/voice/stop', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ voiceSessionId: nextVoiceSessionId }),
+        }).catch(() => {})
+        return
       }
 
       if (selectedSessionId !== sessionKey) {
@@ -2599,10 +2621,11 @@ export function OpenclawPanel({
       voiceSessionIdRef.current = nextVoiceSessionId
       setVoiceSessionId(nextVoiceSessionId)
       await ensureVoiceOutputContext()
-      await startVoiceCapture()
+      if (!wanted() || !(await startVoiceCapture(wanted)) || !wanted()) return
       setVoiceState('live')
       setVoiceDetail('OpenClaw voice line is live. Start speaking when you are ready.')
     } catch (error) {
+      if (!wanted()) return // stopped on purpose: nothing to say, and a newer line may be up
       await stopOpenclawVoice({
         remote: true,
         nextDetail: error instanceof Error ? error.message : 'Could not open the OpenClaw voice portal.',

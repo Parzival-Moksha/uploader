@@ -18,6 +18,7 @@ import { ENGINE_OLDER_THAN_PAGE, getAgentEngineClient, isUnknownCommandError } f
 import { beginCancel, beginMove, moveView, movePhase, runtimeMoves, type MovePhase } from '../../lib/village/runtime-move'
 import { showNotice } from '../forge/GlobalNotice'
 import { AgentSessionView, StatusPill } from './AgentSessionView'
+import { HeldOutsideInbox } from './HeldOutsideInbox'
 import {
   VILLAGE_SESSION_LAYER,
   focusVillageAgent,
@@ -287,6 +288,8 @@ export function AgentSessionPanel() {
   const agent = useOasisStore(s => (s.agentEngine.focusedAgentId ? s.agentEngine.agents[s.agentEngine.focusedAgentId] : undefined))
   const viewport = useViewport()
   useUILayer(VILLAGE_SESSION_LAYER, Boolean(agentId))
+  const [heldInboxOpen, setHeldInboxOpen] = useState(false)
+  useEffect(() => { setHeldInboxOpen(false) }, [agentId])
   const [busy, setBusy] = useState(false)
   const screenAgentId = useSyncExternalStore(subscribeVillageScreen, getVillageScreen, () => null)
   // On the panel layer (src/lib/ui-kit/layers.ts), with Mindcraft and the Wizard console: the later opened or clicked
@@ -394,6 +397,9 @@ export function AgentSessionPanel() {
         <div data-session-header-actions="" className="ml-auto flex shrink-0 items-center gap-1">
           {/* Its pages: Mindcraft (its missions for you) and Settings; the thread when neither is pressed. */}
           <AgentPanelHeaderTabs missions={agent.openMissions || 0} build={hasBuildView(agent) ? { state: agent.build?.state || (agent.builds.some(b => b.state === 'building') ? 'building' : 'done'), observerId: 'any' } : null} />
+          <KitChip type="button" aria-pressed={heldInboxOpen} onClick={() => setHeldInboxOpen(open => !open)}>
+            Held messages
+          </KitChip>
           <KitChip tone="danger" disabled={busy} onClick={dismiss} title={mazed ? 'They leave the village and the call ends' : agent.owned ? 'Stop this agent and remove it from the village' : 'Stop observing'}>
             {agent.owned ? 'dismiss' : 'unobserve'}
           </KitChip>
@@ -407,7 +413,7 @@ export function AgentSessionPanel() {
       </div>
 
       {/* Three pages (AgentPanelTabs.tsx, chosen in the header): the thread, its missions, its settings. */}
-      {panelTab === 'settings' ? (
+      {heldInboxOpen ? <HeldOutsideInbox /> : panelTab === 'settings' ? (
         mazed ? <MazedSettings agent={agent} /> : <AgentControls agent={agent} />
       ) : showingBuild ? (
         <AgentBuildView agent={agent} />
@@ -435,7 +441,7 @@ export function AgentSessionPanel() {
 
       {/* Keyed by agent: N to the next agent gets a fresh box, and T's "mic on" request finds it. The build's page has
           none: it is read-only, the foreman's own thread is one tab away. */}
-      {panelTab === 'mindcraft' || showingBuild || mazed ? null : agent.unbuilt ? (
+      {heldInboxOpen || panelTab === 'mindcraft' || showingBuild || mazed ? null : agent.unbuilt ? (
         <AgentUnbuiltNote agent={agent} />
       ) : agent.owned ? (
         agent.alive || agent.status !== 'error' ? composer : (

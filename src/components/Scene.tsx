@@ -12,6 +12,7 @@ import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { OneModeActionBar } from './forge/one-mode/OneModeActionBar'
 import { QuestTracker } from './forge/first-quests/QuestTracker'
 import { getFirstQuests, isWelcomeShoot } from '@/lib/first-quests/state'
+import { SkyErrorBoundary } from './forge/SkyErrorBoundary'
 import { SkyPictureIntent, SkyPictureSphere } from './forge/SkyPictureSphere'
 import { WelcomeConnections } from './forge/first-quests/WelcomeConnections'
 import { QuestXpStrike } from './forge/first-quests/QuestXpStrike'
@@ -117,6 +118,9 @@ import { UpgradeRailButton } from '@/components/forge/UpgradeRailButton'
 import { writeBrowserStorage } from '@/lib/browser-storage'
 import { isProbablyMobileDevice, useMobileControls } from '@/lib/mobile-controls'
 import { clickFirst } from '@/lib/click-first'
+import { bindStudioPress } from '@/lib/studio/board-press'
+import { stationPanelOpen, STATION_PANEL_LAYER } from './forge/station-panel-control'
+import { isFreeMouseHeld } from '@/lib/free-mouse-turn'
 import { installHeldKeysRelease } from '@/lib/held-keys'
 import { useIsHostedOasis, useOasisCapabilities } from '@/lib/oasis-mode-client'
 import { isLocalOasisPage } from '@/lib/oasis-profile'
@@ -144,7 +148,7 @@ import { FEATURE_KEY_RULES, REALTIME_KEYCHAIN_ID } from '@/lib/feature-keys'
 import { getFeatureKeyStates, hasFreshFeatureKeyStates, peekFeatureKeyState } from '@/lib/feature-keys-client'
 import { useAcademyEnabled } from './village/academy-store'
 import { installTestHarness } from '@/lib/test-harness'
-import { HOSTED_LOCKED_SPELL_LINE, HOSTED_USER_LOCKED_SPELL_IDS, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, hostedNotInBuild, isHostedUserLockedSpell, isSpellId, type SpellId } from '@/lib/spellbook'
+import { HOSTED_LOCKED_SPELL_LINE, HOSTED_USER_LOCKED_SPELL_IDS, ONLINE_COMBAT_OFF_LINE, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, hostedNotInBuild, isHostedUserLockedSpell, isOnlinePvpCombatSpell, isSpellId, onlineCombatRefusals, type SpellId } from '@/lib/spellbook'
 import { isHostedServerLockedSpell } from '@/lib/spell-pick'
 import { armCombatSpellSelection, createDeferredSpellSelection, playSpellSelectSoundSafe } from '@/lib/spell-select'
 import { mediaUploadsOnNow, useMediaUploadsOn } from '@/lib/media-uploads-client'
@@ -193,6 +197,7 @@ import { SmoothUiFlag } from './ui-kit/SmoothUiFlag'
 import { publishVrVolumes, registerVrVolumeHandler } from '@/lib/vr/vr-sound-bridge'
 import { DesktopHudCorner } from './forge/DesktopHudCorner'
 import { useOasisVR } from '@/lib/vr-state'
+import { ensureQuestLiteBoot, questLiteFlatDpr, readDevicePixelRatio, useQuestLiteActive, useQuestLiteBoot } from '@/lib/quest-lite'
 import { FrameCapDriver, useFrameCapFps } from '@/components/forge/FrameCap'
 import { TravelReadyDriver } from '@/components/forge/TravelReadyDriver'
 import { AgentSelectionLayer } from './village/AgentSelectionLayer'
@@ -266,6 +271,20 @@ function pointerMoveNeedsNoRay(event: PointerEvent, locked: boolean): boolean {
 function PointerLockRaycaster() {
   const get = useThree(s => s.get)
   const set = useThree(s => s.set)
+  React.useLayoutEffect(() => bindStudioPress(get().gl.domElement, () => {
+    const state = get(), input = useInputManager.getState(), world = useOasisStore.getState()
+    if (!state.events.enabled) return null
+    if (input._uiLayerStack.length) {
+      const editorId = stationPanelOpen()
+      return editorId && input._uiLayerStack.at(-1) === STATION_PANEL_LAYER ? { editorId } : null
+    }
+    if (world.paintMode || world.placementPending || !['third-person', 'noclip', 'orbit'].includes(input.inputState)) return null
+    return {
+      scene: state.scene, camera: state.camera, layers: state.raycaster.layers.mask,
+      feet: input.inputState === 'third-person' ? getPlayerAvatarPose()?.position ?? null : null,
+      centre: isFreeMouseHeld() || document.pointerLockElement === state.gl.domElement,
+    }
+  }), [get])
   useEffect(() => {
     const currentEvents = get().events
     set({
@@ -627,17 +646,6 @@ function SkyBackgroundInner({ backgroundId }: { backgroundId: string }) {
   )
 }
 
-// Error boundary for sky loading failures (CDN down, missing HDR, etc.)
-class SkyErrorBoundary extends React.Component<{ children: React.ReactNode; fallback: React.ReactNode; sky: string }, { hasError: boolean }> {
-  state = { hasError: false }
-  static getDerivedStateFromError() { return { hasError: true } }
-  componentDidCatch(error: Error) { console.warn('[Sky] Failed to load sky background, falling back to stars:', error.message) }
-  // One sky that is missing costs that sky, not every sky picked after it.
-  componentDidUpdate(before: { sky: string }) { if (before.sky !== this.props.sky && this.state.hasError) this.setState({ hasError: false }) }
-  render() { return this.state.hasError ? this.fallback : this.props.children }
-  get fallback() { return this.props.fallback }
-}
-
 // Wrapper: keeps old sky visible until new one loads (no black flash)
 // SkyErrorBoundary catches CDN/file failures → falls back to procedural stars
 function SkyBackground({ backgroundId }: { backgroundId: string }) {
@@ -863,6 +871,7 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
 
 function PostProcessing() {
   const vrActive = useOasisVR(s => s.active)
+  const questLite = useQuestLiteActive()
   const { settings: saved } = useContext(SettingsContext)
   // Flop saver (src/lib/flop-saver.ts) holds post effects down while the frame rate is low.
   const caps = useFlopCaps()
@@ -891,7 +900,7 @@ function PostProcessing() {
     if (!vrActive && effectsOn) setComposerUsed(true)
   }, [vrActive, effectsOn])
 
-  if (vrActive || (!effectsOn && (mobileOasis || !composerUsed))) return null
+  if (questLite || vrActive || (!effectsOn && (mobileOasis || !composerUsed))) return null
 
   return (
     <PostEffectsRig
@@ -1234,13 +1243,20 @@ interface SceneCanvasProps {
   activeWorldIsGoogleForm: boolean
   collabPage: boolean
   activeWorldId: OasisStoreState['activeWorldId']
+  questLite: boolean
 }
 
 const SceneCanvas = memo(function SceneCanvas({
-  vrActive, awayResting, capFps, selectObject, worldSkyBackground, skyAfterWalkable, playableWorldReady, playableWorldId, slideDeck, hostedMode, oldOnboarding, settings, worldReadOnly, localOasis, mobileOasis, activeWorldIsGoogleForm, collabPage, activeWorldId,
+  vrActive, awayResting, capFps, selectObject, worldSkyBackground, skyAfterWalkable, playableWorldReady, playableWorldId, slideDeck, hostedMode, oldOnboarding, settings, worldReadOnly, localOasis, mobileOasis, activeWorldIsGoogleForm, collabPage, activeWorldId, questLite,
 }: SceneCanvasProps) {
   // Panels drawn in the world read the keys as they draw (controlCode), so a rebinding has to redraw the world.
   useControlCodes()
+  const flopResolution = useFlopCaps().resolution
+  const liveQuestLiteDpr = questLite ? questLiteFlatDpr(readDevicePixelRatio(), flopResolution) : undefined
+  // Freeze the Canvas dpr prop while presenting in VR so entering VR never calls gl.setPixelRatio mid-session.
+  const frozenVrDprRef = useRef<number | undefined>(liveQuestLiteDpr)
+  if (!vrActive) frozenVrDprRef.current = liveQuestLiteDpr
+  const canvasDpr = questLite ? (vrActive ? frozenVrDprRef.current : liveQuestLiteDpr) : undefined
   return (
     <Canvas
       id="uploader-canvas"
@@ -1253,8 +1269,9 @@ const SceneCanvas = memo(function SceneCanvas({
       frameloop={vrActive ? 'always' : awayResting || capFps !== null ? 'never' : 'always'}
       // The start position also tells the avatar's camera it was never placed (lib/landing-camera.ts).
       camera={{ position: [...CANVAS_START_CAMERA_POSITION], fov: 50, near: 0.1, far: 500 }}
-      // No dpr prop: R3F re-applies it on every render of this Canvas, undoing FlopSaver's resolution steps (the
-      // canvas then resized back and forth). The phone cap (1.5 device pixels per CSS pixel) is in FlopSaverDriver.
+      // Quest Lite caps flat DPR at 1.0 and honors FlopSaver resolution tiers (0.75 / 0.5) across Canvas re-renders
+      // without touching XR framebuffer DPR while presenting. Standard omits dpr so FlopSaverDriver controls it.
+      dpr={canvasDpr}
       gl={{ antialias: true, stencil: true }}
       shadows={canvasShadows}
       onCreated={({ gl }) => {
@@ -1420,6 +1437,12 @@ export default function Scene() {
   const collabRole = useCollabSession(s => s.role)
   const collabRestoringLocal = useCollabSession(s => s.restoringLocal)
   const collabOnlineCanEdit = useCollabSession(s => s.onlineCanEdit)
+  const collabOnlineWorld = useCollabSession(s => s.onlineWorld)
+  const onlineCombatOff = collabRole === 'online' && Boolean(collabOnlineWorld) && collabOnlineWorld?.pvp !== true
+  const spellRefusals = useMemo(() => {
+    if (!hostedMode && !onlineCombatOff) return undefined
+    return { ...(hostedMode ? hostedRefusals : {}), ...onlineCombatRefusals(onlineCombatOff) }
+  }, [hostedMode, hostedRefusals, onlineCombatOff])
   const roomPlay = roomPlayOn(localOasis, collabRole)
   const roomChat = roomChatOn(localOasis, collabRole)
   const capabilities = useOasisCapabilities()
@@ -1857,6 +1880,13 @@ export default function Scene() {
     })
   }
 
+  // Disarm any armed combat spell/gun immediately when entering an Online World with Fighting (PvP) off or when the owner turns it off.
+  useEffect(() => {
+    if (!onlineCombatOff) return
+    const store = useOasisStore.getState()
+    if (isOnlinePvpCombatSpell(store.selectedSpellId)) store.setSelectedSpellId(null)
+  }, [onlineCombatOff])
+
   const playSpellbookSoundRaw = (spellId: SpellId) => {
     const audio = useAudioManager.getState()
     // The owner (14 Dec): Text to Pic has no sound at all, in any context. Not a pick, not a saved choice, not the click.
@@ -1895,6 +1925,13 @@ export default function Scene() {
     stopWaitingEditSpell()
     const store = useOasisStore.getState()
     const isCombat = SPELL_DEFS[spellId]?.category === 'combat'
+    // In Online Worlds with Fighting (PvP) off, combat spells and the gun are refused.
+    if (onlineCombatOff && isOnlinePvpCombatSpell(spellId)) {
+      playSpellbookSound(spellId)
+      setSpellbookOpen(false)
+      showNotice(ONLINE_COMBAT_OFF_LINE, 'info', { hint: true })
+      return
+    }
     const needsHostedKeyCheck = hostedMode && !canUseFullWizard && Object.hasOwn(FEATURE_KEY_RULES, spellId)
     const hostedUserLocked = !canUseFullWizard && (
       isHostedUserLockedSpell(spellId) ||
@@ -2289,6 +2326,13 @@ export default function Scene() {
     onLetGo: () => useMobileControls.getState().reset(),
   }), [fpsKeyboardMap])
 
+  // Resolve Quest Lite ONCE before mounting SceneCanvas (synchronous on desktop/phone; single WebXR
+  // isSessionSupported check on standalone Quest Browser in Auto mode so shadows/post-FX never flip mid-entry).
+  const questLiteBoot = useQuestLiteBoot()
+  useEffect(() => {
+    if (!questLiteBoot.resolved) void ensureQuestLiteBoot()
+  }, [questLiteBoot.resolved])
+
   // The two contexts above the Canvas keep one value until what they carry changes (see SceneCanvas).
   const settingsValue = useMemo(
     () => ({ settings, worldReadOnly, updateSetting }),
@@ -2309,26 +2353,29 @@ export default function Scene() {
       {/* Wind, birds or a drone under everything, off unless chosen in Settings > Sound (src/lib/ambience.ts) */}
       <BackgroundAmbience />
       <KeyboardControls map={fpsKeyboardMap}>
-        <SceneCanvas
-          vrActive={vrActive}
-          awayResting={awayResting}
-          capFps={capFps}
-          selectObject={selectObject}
-          worldSkyBackground={worldSkyBackground}
-          skyAfterWalkable={skyAfterWalkable}
-          playableWorldReady={playableWorldReady}
-          playableWorldId={playableWorldId}
-          slideDeck={slideDeck}
-          hostedMode={hostedMode}
-          oldOnboarding={oldOnboarding}
-          settings={settings}
-          worldReadOnly={worldReadOnly}
-          localOasis={localOasis}
-          mobileOasis={mobileOasis}
-          activeWorldIsGoogleForm={activeWorldIsGoogleForm}
-          collabPage={collabPage}
-          activeWorldId={activeWorldId}
-        />
+        {questLiteBoot.resolved && (
+          <SceneCanvas
+            vrActive={vrActive}
+            awayResting={awayResting}
+            capFps={capFps}
+            selectObject={selectObject}
+            worldSkyBackground={worldSkyBackground}
+            skyAfterWalkable={skyAfterWalkable}
+            playableWorldReady={playableWorldReady}
+            playableWorldId={playableWorldId}
+            slideDeck={slideDeck}
+            hostedMode={hostedMode}
+            oldOnboarding={oldOnboarding}
+            settings={settings}
+            worldReadOnly={worldReadOnly}
+            localOasis={localOasis}
+            mobileOasis={mobileOasis}
+            activeWorldIsGoogleForm={activeWorldIsGoogleForm}
+            collabPage={collabPage}
+            activeWorldId={activeWorldId}
+            questLite={questLiteBoot.active}
+          />
+        )}
       </KeyboardControls>
       <MobileOasisControls
         enabled={mobileOasis && touchLookEnabled}
@@ -2346,7 +2393,7 @@ export default function Scene() {
         onDisarmSpell={() => { deferredSpell.cancel(); useOasisStore.getState().setSelectedSpellId(null) }}
         readOnly={worldReadOnly}
         lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
-        notInBuild={hostedMode ? hostedRefusals : undefined}
+        notInBuild={spellRefusals}
       />
       {!mobileOasis && !activeWorldIsGoogleForm && !slideDeck && <EmoteDanceButton variant="desktop" />}
       {roomPlay && <PvPOverlay visible={!isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck} />}
@@ -2381,7 +2428,7 @@ export default function Scene() {
         onCastSpell={pickSpell}
         readOnly={worldReadOnly}
         lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
-        notInBuild={hostedMode ? hostedRefusals : undefined}
+        notInBuild={spellRefusals}
         canOpenWizard={canShowWizardConsole}
         onMakeOwnWorld={!collabGuest ? () => {
           setSpellbookOpen(false)

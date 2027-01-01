@@ -1,6 +1,7 @@
 // The presenter's slide list (Architect, 30 Dec 2026). Order is the number in the slide id.
 // Adding, removing and reordering rewrite those numbers and the places that name them.
 // A deck with no places stays a gallery: only the pictures move.
+// Next and Previous follow slideDeckSlides. A picture whose name merely ends in a number is not a slide.
 
 import { slideDeckSlides } from './presentation-mode'
 import { placeMode, type SlidePlace } from './slide-place'

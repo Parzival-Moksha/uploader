@@ -23,6 +23,7 @@ import { useInputManager } from '@/lib/input-manager'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { registerSummonCircle } from '@/lib/village/summon-reach'
 import { questWorldIdOf } from '@/lib/first-quests/quiet-worlds'
+import { isQuestLiteActive } from '@/lib/quest-lite'
 import { useOasisStore } from '@/store/oasisStore'
 import { useWorldWalkable } from '@/lib/ui-kit/image-pool'
 import { ANORAK_TALK_RADIUS_M, WELCOME_ANORAK_AVATAR, getWelcomeAnorakState, setWelcomeAnorakWorldState, subscribeWelcomeAnorak, talkToWelcomeAnorak } from '@/lib/first-quests/anorak-npc'
@@ -247,7 +248,7 @@ function LightRing({ position, radius, bright }: { position: [number, number, nu
         <cylinderGeometry args={[radius * 0.8, radius * 0.95, 3.2, 32, 1, true]} />
         <meshBasicMaterial ref={beamMat} color="#ffe7b0" transparent opacity={0.18} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} blending={THREE.AdditiveBlending} />
       </mesh>
-      <pointLight ref={light} position={[0, 1.2, 0]} color="#ffcf70" distance={7} decay={2} intensity={1.6} />
+      {!isQuestLiteActive() && <pointLight ref={light} position={[0, 1.2, 0]} color="#ffcf70" distance={7} decay={2} intensity={1.6} />}
     </group>
   )
 }

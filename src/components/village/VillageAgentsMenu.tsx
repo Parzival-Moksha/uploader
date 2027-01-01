@@ -24,6 +24,7 @@ import { getCouncilVersion, getStageCast, isStageWorldNow, subscribeCouncil } fr
 import { groupAgentsByWorld } from '../../lib/village/village-worlds'
 import { useVillageWorldsVersion, villageAgentWorld, villageWorldName } from './village-worlds'
 import { currentVillageWorld } from './village-homes'
+import { HeldOutsideInbox } from './HeldOutsideInbox'
 import { GuideInvite, SummonMoreLine } from './GuideInvite'
 import { NoticeLogList, useUnreadNotices } from '../forge/GlobalNotice'
 import { FirstRunGreeting } from './FirstRunGreeting'
@@ -251,6 +252,7 @@ function HelperLine({ agentId, helper, now, focused, onPicked }: { agentId: stri
 }
 
 export function VillageAgentsMenu() {
+  const [outsideOpen, setOutsideOpen] = useState(false)
   useSessionTitlesWhenNamesAreCut()
   const hasHelpers = useOasisStore(s => s.agentEngine.order.some(id => (s.agentEngine.agents[id]?.subagents.length || 0) > 0))
   const now = useClock(hasHelpers)
@@ -485,6 +487,10 @@ export function VillageAgentsMenu() {
           style={{ width: listWidth, maxHeight: listMaxHeight, marginTop: lift ? -lift : undefined, flex: phone ? undefined : '0 0 auto' }}
         >
           <div ref={contentRef} className="flow-root">
+          <KitButton type="button" aria-pressed={outsideOpen} onClick={() => setOutsideOpen(open => !open)}>
+            {outsideOpen ? 'Back to agents' : 'Held messages'}
+          </KitButton>
+          {outsideOpen ? <HeldOutsideInbox /> : <>
           {/* Sticky live-filter Search bar when the village has agents so 60+ lists never require scrolling. */}
           {totalAgentCount > 0 && (
             <div
@@ -569,6 +575,7 @@ export function VillageAgentsMenu() {
               </div>
             </>
           )}
+          </>}
           </div>
         </KitPanel>
       )}

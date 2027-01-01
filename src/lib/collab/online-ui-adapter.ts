@@ -23,7 +23,7 @@ import { seedOnlineWorldPreview } from '@/lib/forge/world-preview'
 import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { cachedJsonInFlight, invalidateCachedJson } from '@/lib/cached-json'
 import { getAgentEngineClient } from '@/lib/agent-engine-client'
-import { onlineApi, OnlineApiError, type OnlineApiClient } from './collab-online-api'
+import { onlineApi, OnlineApiError, prepareImportSnapshot, type OnlineApiClient } from './collab-online-api'
 import {
   collabInviteLink,
   collabVisitorLink,
@@ -48,19 +48,23 @@ import {
 import { noteLeftHome } from './left-home'
 import { endCollabRoom, onCollabMissionsChanged } from './collab-presence'
 import {
-  listModels, localSourceOf, forgetSent, modelsToSend, rememberLocalSource, rememberSent, sendResultLine, sendWorldModels, staysHereLine, type ListedModel,
+  finishedCopy, listModels, localSourceOf, possibleCopies, printOf, rememberUnansweredImport, unansweredImportOf, unfinishedCopyOf, forgetSent, modelsToSend, rememberLocalSource, rememberSent, sendResultLine, sendWorldModels, staysHereLine, type ListedModel,
 } from './online-world-upload'
 import {
   cleanOnlineText,
   formatOnlineMissionPrompt,
+  legacyVoiceRule,
+  normalizeOnlinePassword,
   ONLINE_LIMITS,
   type OnlineMission as ServerOnlineMission,
   type OnlineMissionStatus,
   type OnlineSpeak,
   type OnlineVisibility,
+  type OnlineVoice,
   type OnlineWorldMeta,
   type OnlineWorldPublicCard,
   type OnlineWorldRevision,
+  type OnlineWorldSettingsPatch,
 } from './collab-online-types'
 
 // Mirrors Hipster's src/components/online/online-ui.tsx contract verbatim (zero import coupling until branches merge).
@@ -70,6 +74,7 @@ export interface AdapterWorldOptions {
   anyoneCanEdit: boolean
   pvpEnabled: boolean
   speak?: OnlineSpeak
+  voice?: OnlineVoice
   visitorVoice?: boolean
 }
 
@@ -82,6 +87,8 @@ export interface AdapterOnlineWorld extends AdapterWorldOptions {
   guessingLocked?: boolean
   /** Imported from a world on this PC: its models can be sent from here. */
   canSendModels?: boolean
+  /** When it was made (ms). */
+  madeAt?: number
   code?: string | null
   revisions?: readonly OnlineWorldRevision[]
 }
@@ -113,7 +120,7 @@ export type AdapterOnlineAction =
   | { type: 'list-revisions' | 'rotate-code'; id: string }
   | { type: 'restore-revision'; id: string; rev: number }
   | { type: 'delete-world'; id: string; expectedName?: string; expectedNeedsSuffix?: boolean }
-  | { type: 'import'; localId: string; visibility: 'private'; models?: readonly string[] }
+  | { type: 'import'; localId: string; visibility?: 'private'; options?: AdapterWorldOptions; password?: string; models?: readonly string[]; /** After an import without an answer: the world that is its copy, or 'new' when none is. */ copy?: string }
   | { type: 'send-models'; id: string; models: readonly string[]; missing?: readonly string[] }
   | { type: 'add-mission'; title: string; notes: string }
   | { type: 'claim'; id: string }
@@ -135,6 +142,8 @@ export interface AdapterOnlineUI {
   /** False: signed in or not, the lists are still to come. */
   listed?: boolean
   creator: boolean
+  /** The room server has a voice rule apart from text chat. */
+  voiceRule?: boolean
   setMissionsVisible: (visible: boolean) => void
   busy?: string
   notice?: string
@@ -311,6 +320,7 @@ function mergeWorlds(
       anyoneCanEdit: w.anyoneCanEdit,
       pvpEnabled: w.pvp,
       speak: w.speak,
+      voice: w.voice,
       visitorVoice: w.visitorVoice === true,
       owned: true,
       hasPassword: w.hasPassword,
@@ -318,6 +328,7 @@ function mergeWorlds(
       code: w.visibility === 'private' ? null : w.code,
       revisions: revisionsByWorld.get(w.id),
       canSendModels: localSourceOf(w.id) !== null,
+      madeAt: w.createdAt,
     })
   }
   for (const w of pub) {
@@ -346,6 +357,7 @@ function mergeWorlds(
         anyoneCanEdit: liveWorld.anyoneCanEdit,
         pvpEnabled: liveWorld.pvp,
         speak: liveWorld.speak,
+        voice: liveWorld.voice,
         visitorVoice: liveWorld.visitorVoice === true,
         owned: true,
         hasPassword: liveWorld.hasPassword,
@@ -418,6 +430,16 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
   let lastRoomInfo: AdapterOnlineUI['room'] = null
   /** The room server takes visitors by link (it says so at the sign-in). */
   let visitorLinks = false
+  /** It has a voice rule apart from text chat (said there too). */
+  let voiceRule = false
+  /** Copies Put online has not finished, by local world: for a browser that cannot keep the note. */
+  const unfinished = new Map<string, { id: string; print: string }>()
+  function done(worldId: string) {
+    finishedCopy(worldId)
+    for (const [local, copy] of unfinished) if (copy.id === worldId) unfinished.delete(local)
+  }
+  /** Never decided here: a world with the same name may be somebody's other world. Nothing is sent to it before the owner says so. */
+  const askWhichCopy = 'The server did not answer, so it is not sure that your world is online. Something new is there: say below which one is the copy, or that none is.'
   // In-memory only (Hacker note 2 / Goat note 1): if an older Oasis or restored backup drops onlineMissionXp,
   // reloading the page asks once and heals automatically; the local book replies 'duplicate' otherwise.
   const bookedByOrigin = new Map<string, Set<string>>()
@@ -593,13 +615,18 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     return { ok: true, localWorldId }
   }
 
-  /** Sends a local world's own models to its online copy and says in one line how it went. */
-  async function sendModels(worldId: string, state: Record<string, unknown>, chosen: readonly string[], only?: readonly string[]): Promise<string> {
+  /** Sends a local world's own models to its online copy and returns both the raw result and one-line summary. */
+  async function sendModelsDetailed(worldId: string, state: Record<string, unknown>, chosen: readonly string[], only?: readonly string[]) {
     const result = await sendWorldModels(worldId, state, chosen, { api: deps.api, only }, (done, total) => {
       busy = done < total ? `Sending model ${done + 1} of ${total}…` : 'Putting the models in place…'
       emit()
     })
-    return sendResultLine(result)
+    return { result, line: sendResultLine(result) }
+  }
+
+  /** Sends a local world's own models to its online copy and says in one line how it went. */
+  async function sendModels(worldId: string, state: Record<string, unknown>, chosen: readonly string[], only?: readonly string[]): Promise<string> {
+    return (await sendModelsDetailed(worldId, state, chosen, only)).line
   }
 
   /** The models of a local world, or of the one an online world came from, for the owner to tick. */
@@ -633,6 +660,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     connected = true
     creator = sess.creator
     visitorLinks = sess.visitorLink === true
+    voiceRule = sess.voiceRule === true
     return sess.session
   }
 
@@ -753,7 +781,10 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
           return true
         }
         case 'enter': {
-          return await goIn({ world: action.id, ...(action.password ? { password: action.password } : {}) }, nameOf(action.id))
+          const went = await goIn({ world: action.id, ...(action.password ? { password: action.password } : {}) }, nameOf(action.id))
+          // Open to others already: only the answer to that had been lost, so nothing was left to do.
+          if (went && myWorlds.some(w => w.id === action.id && w.visibility !== 'private')) done(action.id)
+          return went
         }
         case 'join': {
           const parsed = parseOnlineJoinInput(action.invite)
@@ -778,6 +809,12 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
           return await goInNew(world, `Created "${world.name}".`)
         }
         case 'import': {
+          const rawPassword = typeof action.password === 'string' ? action.password : ''
+          const normalizedPassword = rawPassword.length > 0 ? normalizeOnlinePassword(rawPassword) : ''
+          if (rawPassword.length > 0 && normalizedPassword === null) {
+            notice = 'Use at most 128 characters for the password.'
+            return false
+          }
           busy = 'Importing local world…'
           emit()
           const loaded = await deps.loadLocalWorld(action.localId)
@@ -785,21 +822,181 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
             notice = 'Could not read that local world.'
             return false
           }
-          const world = await deps.api.importLocalWorld({
-            name: loaded.meta?.name || 'Imported World',
-            icon: loaded.meta?.icon,
-            snapshot: loaded.state,
-          })
+          const targetName = cleanOnlineText(action.options?.name ?? '', ONLINE_LIMITS.name)?.trim()
+            || loaded.meta?.name
+            || 'Imported World'
+          const targetVisibility: OnlineVisibility = action.options?.visibility ?? 'private'
+          const targetEdit = action.options?.anyoneCanEdit === true
+          const targetPvp = action.options?.pvpEnabled === true
+          const targetSpeak: OnlineSpeak | undefined = action.options?.speak
+          const targetVoice: OnlineVoice | undefined = action.options?.voice
+          const targetVisitorVoice: boolean | undefined = !targetVoice && typeof action.options?.visitorVoice === 'boolean'
+            ? action.options.visitorVoice
+            : undefined
+          const targetPassword = normalizedPassword || undefined
+
+          // 1. Always create strictly private first so the world is never reachable before its rules and password land.
+          // A try that stopped half way goes on with the copy it made. Without the server's own list nothing new is made.
+          const print = printOf(prepareImportSnapshot(loaded.state))
+          const begun = unfinishedCopyOf(action.localId) ?? unfinished.get(action.localId)
+          const asked = unansweredImportOf(action.localId)
+          if (begun || asked || !listed) myWorlds = [...await deps.api.listMyWorlds()]
+          let again = begun && myWorlds.find(w => w.id === begun.id)
+          if (!again && asked) {
+            const maybe = possibleCopies(action.localId, myWorlds)
+            again = maybe.find(w => w.id === action.copy)
+            if (!again && maybe.length && action.copy !== 'new') { notice = askWhichCopy; return false }
+          }
+          const sentPrint = again ? (begun && begun.id === again.id ? begun.print : asked?.print) ?? print : print
+          const changedSince = sentPrint !== print
+          let world: OnlineWorldMeta
+          if (again) world = again
+          else {
+            rememberUnansweredImport(action.localId, { name: targetName, print, before: myWorlds.map(w => w.id) })
+            try {
+              world = await deps.api.importLocalWorld({ name: targetName, icon: loaded.meta?.icon, snapshot: loaded.state })
+              // "Made" without saying which world: as good as no answer.
+              if (typeof world?.id !== 'string' || !world.id.trim()) throw new OnlineApiError(0, 'malformed', 'The server did not say which world it made.')
+            } catch (err) {
+              // No answer does not mean no copy: the note stays, and the next press looks before anybody makes a second one.
+              const noAnswer = !(err instanceof OnlineApiError) || err.status === 0 || err.status >= 500 || err.code === 'malformed'
+              if (!noAnswer) { rememberUnansweredImport(action.localId, null); throw err }
+              const mine = await deps.api.listMyWorlds().catch(() => null)
+              if (mine) myWorlds = [...mine]
+              if (!possibleCopies(action.localId, myWorlds).length) throw err
+              notice = askWhichCopy
+              return false
+            }
+          }
+          rememberUnansweredImport(action.localId, null)
+          const note = { id: world.id, print: sentPrint }
+          unfinished.set(action.localId, note)
           // Seed the new online world's local preview cache immediately from the source local world's capture (if any).
           seedOnlineWorldPreview(getViewerUserIdClient(), action.localId, world.id)
           myWorlds = [world, ...myWorlds.filter(w => w.id !== world.id)]
           fresh = world.id
           const chosen = [...action.models ?? []]
           const own = modelsToSend(loaded.state).length > 0
-          const noted = rememberLocalSource(world.id, { from: action.localId, models: chosen }) || !own
-          const models = await sendModels(world.id, loaded.state, chosen) || (own ? 'None of its models was sent.' : '')
+          const noted = rememberLocalSource(world.id, { from: action.localId, models: chosen, unfinished: note.print }) || !own
+
+          // 2. Apply permissions, text chat, voice, PvP, and password WHILE STILL PRIVATE. Never set visibility here.
+          const currentVoice = world.voice ?? legacyVoiceRule(world.speak ?? 'everyone', world.visitorVoice === true)
+          const privatePatch: OnlineWorldSettingsPatch = {}
+          if (targetEdit !== (world.anyoneCanEdit === true)) privatePatch.anyoneCanEdit = targetEdit
+          if (targetPvp !== (world.pvp === true)) privatePatch.pvp = targetPvp
+          if (targetSpeak && targetSpeak !== (world.speak ?? 'everyone')) privatePatch.speak = targetSpeak
+          if (targetVoice && (targetVoice !== currentVoice || privatePatch.speak !== undefined)) {
+            privatePatch.voice = targetVoice
+          }
+          if (typeof targetVisitorVoice === 'boolean' && targetVisitorVoice !== (world.visitorVoice === true)) {
+            privatePatch.visitorVoice = targetVisitorVoice
+          }
+          if (targetPassword) privatePatch.password = targetPassword
+          else if (again && world.hasPassword) privatePatch.password = null
+          if (again && world.name !== targetName) privatePatch.name = targetName
+          // Only when an earlier try got as far as opening it and the answer was lost: closed again while its rules change.
+          if (world.visibility !== 'private' && (world.visibility !== targetVisibility || Object.keys(privatePatch).length > 0)) privatePatch.visibility = 'private'
+
+          if (Object.keys(privatePatch).length > 0) {
+            busy = 'Saving Online World settings…'
+            emit()
+            try {
+              world = await deps.api.updateWorldSettings(world.id, privatePatch)
+              myWorlds = [world, ...myWorlds.filter(w => w.id !== world.id)]
+            } catch (err) {
+              const why = err instanceof OnlineApiError ? err.userMessage : 'Could not save its settings.'
+              notice = world.visibility === 'private'
+                ? `Created "${world.name}" as Private, but could not apply its settings (${why}) It stayed private — open Settings to finish.`
+                : `Could not apply the settings of "${world.name}" (${why}) It is still ${world.visibility === 'public' ? 'Public' : 'With link'} — open Settings to check.`
+              return false
+            }
+          }
+          // Verify the final server state confirms every requested rule — including voice even when it initially
+          // matched an inferred v5 default (a v5 server changing speak to 'nobody' also disables voice).
+          const confirmedVoice = world.voice ?? legacyVoiceRule(world.speak ?? 'everyone', world.visitorVoice === true)
+          const passwordMissing = Boolean(targetPassword) !== Boolean(world.hasPassword)
+          const editMismatch = (world.anyoneCanEdit === true) !== targetEdit
+          const pvpMismatch = (world.pvp === true) !== targetPvp
+          const speakMismatch = Boolean(targetSpeak !== undefined && world.speak !== targetSpeak)
+          const voiceRuleMismatch = Boolean(targetVoice !== undefined && confirmedVoice !== targetVoice)
+          const voiceMismatch = privatePatch.visitorVoice !== undefined && (world.visitorVoice === true) !== privatePatch.visitorVoice
+          if (passwordMissing || editMismatch || pvpMismatch || speakMismatch || voiceRuleMismatch || voiceMismatch) {
+            notice = `Created "${world.name}" as Private, but could not confirm all settings on the server. It stayed private — open Settings to check.`
+            return false
+          }
+
+          // 3. Upload ticked models WHILE STILL PRIVATE so visitors never land in a half-built world.
+          const sentModels = await sendModelsDetailed(world.id, loaded.state, chosen)
+          const models = sentModels.line || (own ? 'None of its models was sent.' : '')
           const later = noted ? '' : 'This PC could not note which world it came from (its browser storage is full or blocked), so its settings cannot send what is missing later.'
-          return await goInNew(world, [`Imported "${world.name}" as Private.`, models, later, staysHereLine(loaded.state)].filter(Boolean).join(' '))
+          const incompleteSelectedModels = sentModels.result.total > 0
+            && (sentModels.result.sent < sentModels.result.total || sentModels.result.refused.length > 0 || sentModels.result.paused)
+          if (targetVisibility !== 'private' && incompleteSelectedModels) {
+            notice = [
+              `Created "${world.name}" as Private, but not all selected models uploaded — it stayed private so visitors do not see a partial world.`,
+              models,
+              later,
+              'Open Settings to send missing models or open who can come in.',
+            ].filter(Boolean).join(' ')
+            return false
+          }
+
+          // 4. Open visibility LAST, only after rules, password, and selected models are in place.
+          if (targetVisibility !== world.visibility) {
+            const visLabel = targetVisibility === 'public' ? 'Public' : 'With link'
+            busy = targetVisibility === 'public' ? 'Opening world to Public…' : 'Opening world with link…'
+            emit()
+            try {
+              world = await deps.api.updateWorldSettings(world.id, { visibility: targetVisibility })
+              myWorlds = [world, ...myWorlds.filter(w => w.id !== world.id)]
+            } catch (err) {
+              const why = err instanceof OnlineApiError ? err.userMessage : 'Could not change its visibility.'
+              // Re-read authoritative settings before claiming whether it stayed private or actually opened.
+              let confirmed: OnlineWorldMeta | null = null
+              try {
+                const mine = await deps.api.listMyWorlds()
+                if (Array.isArray(mine)) {
+                  myWorlds = mine
+                  confirmed = mine.find(w => w.id === world.id) ?? null
+                }
+              } catch {
+                confirmed = null
+              }
+              if (confirmed) {
+                world = confirmed
+                myWorlds = [world, ...myWorlds.filter(w => w.id !== world.id)]
+                if (confirmed.visibility === targetVisibility) {
+                  notice = `The reply was lost, so we checked the server: "${world.name}" is now ${visLabel}. Press Enter to go there.`
+                  return false
+                }
+                if (confirmed.visibility === 'private') {
+                  notice = `Created "${world.name}" as Private, but could not open it to ${visLabel} (${why}) Confirmed it stayed private — open Settings to finish.`
+                  return false
+                }
+                const actualLabel = confirmed.visibility === 'public' ? 'Public' : 'With link'
+                notice = `The reply was lost, so we checked the server: "${world.name}" is currently ${actualLabel} — open Settings to check.`
+                return false
+              }
+              notice = `Created "${world.name}", but the reply to opening it (${visLabel}) was lost and its visibility could not be confirmed (${why}) Refresh and check Settings.`
+              return false
+            }
+            if (world.visibility !== targetVisibility) {
+              const actual = world.visibility === 'private'
+                ? 'Confirmed it stayed private'
+                : `It is currently ${world.visibility === 'public' ? 'Public' : 'With link'}`
+              notice = `Created "${world.name}", but could not confirm opening it to ${visLabel}. ${actual} — open Settings to check.`
+              return false
+            }
+          }
+
+          const head = world.visibility === 'private'
+            ? `Imported "${world.name}" as Private.`
+            : world.visibility === 'public'
+              ? `Put "${world.name}" online (Public).`
+              : `Put "${world.name}" online (With link).`
+          done(world.id)
+          const old = changedSince ? 'It is the copy from your first try: what you changed here since then is not in it.' : ''
+          return await goInNew(world, [head, old, models, later, staysHereLine(loaded.state)].filter(Boolean).join(' '))
         }
         case 'send-models': {
           busy = 'Reading your local world…'
@@ -815,7 +1012,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
           // A list of only the missing ones says nothing about the others: their ticks stay as they were.
           const { missing } = action
           const unseen = missing ? modelsToSend(loaded.state).filter(m => !m.placementIds.some(id => missing.includes(id))).map(m => m.path) : []
-          rememberLocalSource(action.id, { from: source.from, models: [...(source.models ?? []).filter(path => unseen.includes(path)), ...chosen] })
+          rememberLocalSource(action.id, { ...source, models: [...(source.models ?? []).filter(path => unseen.includes(path)), ...chosen] })
           if (missing) forgetSent(action.id, missing)
           notice = await sendModels(action.id, loaded.state, chosen, missing)
             || (modelsToSend(loaded.state).length ? 'No model is ticked, so nothing was sent.' : 'Your local world has no models of its own to send.')
@@ -829,11 +1026,19 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
             visibility: action.options.visibility,
             anyoneCanEdit: action.options.anyoneCanEdit,
             pvp: action.options.pvpEnabled,
-            ...(typeof action.options.visitorVoice === 'boolean' ? { visitorVoice: action.options.visitorVoice } : {}),
+            ...(action.options.voice ? { voice: action.options.voice } : {}),
+            ...(!action.options.voice && typeof action.options.visitorVoice === 'boolean' ? { visitorVoice: action.options.visitorVoice } : {}),
             ...(action.options.speak ? { speak: action.options.speak } : {}),
             ...(action.password !== undefined ? { password: action.password } : {}),
           })
           myWorlds = myWorlds.map(w => (w.id === world.id ? world : w))
+          // A server that does not know a rule answers yes and leaves it out: say so, never "saved".
+          const { voice, visitorVoice, speak } = action.options
+          if ((voice && world.voice !== voice) || (!voice && typeof visitorVoice === 'boolean' && speak && (world.visitorVoice === true) !== visitorVoice)) {
+            notice = 'The server did not take the rule for who can talk. The rest is saved. Reopen Settings to see what counts.'
+            return false
+          }
+          done(action.id) // finished by hand
           notice = 'World settings saved.'
           return true
         }
@@ -1089,6 +1294,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
       connected,
       listed,
       creator,
+      ...(voiceRule ? { voiceRule: true } : {}),
       setMissionsVisible: deps.setMissionsFence,
       busy,
       // Back in the local world the reason of a failed trip stays on the list until the next action, behind what was made before it.

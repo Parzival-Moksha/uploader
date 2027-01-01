@@ -16,6 +16,7 @@
 
 import * as THREE from 'three'
 import type { RoomWalls } from './room-camera'
+import { visibleStationPieces } from '../studio/station-decor'
 import { hasPaintedGroundTiles, TERRAIN_WORLD_SIZE, terrainCarries } from './terrain-brush'
 
 /** The highest a top can be above the feet and still be stepped onto, metres. */
@@ -150,7 +151,7 @@ export function solidFromMatrix(type: string, m: THREE.Matrix4): Solid | null {
   }
 }
 
-interface SceneLike { id: string; position: [number, number, number]; objects: Array<{ type: string; position: [number, number, number]; rotation?: [number, number, number]; scale: [number, number, number]; opacity?: number }> }
+interface SceneLike { id: string; name?: string; position: [number, number, number]; objects: Array<{ type: string; position: [number, number, number]; rotation?: [number, number, number]; scale: [number, number, number]; opacity?: number }> }
 type TransformLike = { position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number }
 
 const _sm = new THREE.Matrix4(), _pm = new THREE.Matrix4(), _wm = new THREE.Matrix4()
@@ -171,7 +172,7 @@ export function craftedSolids(scenes: readonly SceneLike[], transforms: Readonly
   for (const scene of scenes) {
     const t = transforms[scene.id]
     compose(_sm, t?.position || scene.position, t?.rotation, t?.scale)
-    for (const o of scene.objects || []) {
+    for (const o of visibleStationPieces(scene)) {
       if (o.type !== 'flag' && (!UNIT[o.type] || (typeof o.opacity === 'number' && o.opacity < 0.05))) continue
       if (!Array.isArray(o.position) || !Array.isArray(o.scale)) continue
       compose(_pm, o.position, o.rotation, o.scale)

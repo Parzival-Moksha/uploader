@@ -15,6 +15,7 @@ import { useSavedGraphicsPrefs } from '../../lib/use-graphics-prefs'
 import { capGraphicsPrefs, capsForLevel, getFlopLevel } from '../../lib/flop-saver'
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
+import { useQuestLiteActive } from '../../lib/quest-lite'
 import { useOasisStore } from '../../store/oasisStore'
 import type { ShadowMode } from '../../lib/graphics-prefs'
 import {
@@ -165,13 +166,15 @@ export const canvasShadows: { enabled: boolean; type: THREE.ShadowMapType } = { 
 
 export function SunShadows() {
   const chosen = useSavedGraphicsPrefs()
-  // Keep the sun's shader layout when its shadows turn off. A phone or a
-  // desktop starting with Shadows Off still starts without shadow programs.
+  const questLite = useQuestLiteActive()
+  const shadowsDisabled = PHONE_NO_SHADOWS || questLite
+  // Keep the sun's shader layout when its shadows turn off. A phone, Quest Lite,
+  // or a desktop starting with Shadows Off still starts without shadow programs.
   const [shadowLayoutUsed, setShadowLayoutUsed] = useState(false)
   useEffect(() => {
-    if (!PHONE_NO_SHADOWS && chosen.shadows !== 'off') setShadowLayoutUsed(true)
-  }, [chosen.shadows])
-  const keepShadowLayout = !PHONE_NO_SHADOWS && (chosen.shadows !== 'off' || shadowLayoutUsed)
+    if (!shadowsDisabled && chosen.shadows !== 'off') setShadowLayoutUsed(true)
+  }, [shadowsDisabled, chosen.shadows])
+  const keepShadowLayout = !shadowsDisabled && (chosen.shadows !== 'off' || shadowLayoutUsed)
   const gl = useThree(s => s.gl)
   const scene = useThree(s => s.scene)
   const state = useRef({

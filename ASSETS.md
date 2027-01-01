@@ -103,7 +103,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/ground/sbs1/` | 125 | Screaming Brain Studios, Tiny Texture Pack | CC0 1.0 |
 | `public/ground/sbs2/` | 160 | Screaming Brain Studios, Tiny Texture Pack 2 | CC0 1.0 |
 | `public/hdri/` | 39 | Poly Haven (polyhaven.com) and ambientCG night skies | CC0 1.0 |
-| `public/icons/` | 55 | the Oasis | Made for the Oasis; MIT with the code |
+| `public/icons/` | 61 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/lipsync/wlipsync/` | 4 | mrxz, wLipSync (browser runtime and starter profile) | MIT |
 | `public/media-library/audio/nightingale-evening.mp3` | 1 | Adam Clark, "Nightingale song May 2012" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis | CC0 1.0 (the edits too) |
 | `public/media-library/manifest.json` | 1 | the Oasis | MIT with the code (a list of the media the Oasis ships) |
@@ -160,9 +160,10 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/thumbs/` | 1128 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
 | `public/thumbs/worlds/` | 5 | the Oasis | Made by us: views rendered from the Oasis worlds below, including their own textures and skies. MIT with the code |
 | `public/ui/` | 268 | the Oasis | Made for the Oasis (generated art); MIT with the code |
-| `public/ui/keys-open/` | 32 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
+| `public/ui/keys-open/` | 39 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
 | `public/ui/rail/parchment-btn-` | 5 | the Oasis | Made for the Oasis (5 deckled antique parchment button strips generated with Google Imagen/Nano Banana on the owner's plan, Dec 2026); MIT with the code |
 | `public/ui/rail/parchment-sheet.webp` | 1 | the Oasis | Made for the Oasis (antique torn-edge parchment sheet generated with Google Imagen/Nano Banana on the owner's plan, Dec 2026); MIT with the code |
+| `public/ui/world-menu/` | 2 | the Oasis | Made for the Oasis (in-engine world previews for Forms and 3D Photos); MIT with the code |
 | `public/vendor/draco/` | 5 | Google Draco glTF decoder (unmodified, from three.js 0.162.0; its licence beside it) | Apache-2.0 |
 | `public/vendor/livekit-client-` | 2 | LiveKit client SDK for the browser (livekit-client 2.26.3, unmodified UMD build; its licence beside it) | Apache-2.0 |
 | `public/vendor/pdfjs/` | 4 | Mozilla pdf.js (pdfjs-dist 4.10.38, unmodified build files) | Apache-2.0 |

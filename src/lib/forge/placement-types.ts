@@ -1,3 +1,4 @@
+import type { CraftedScene } from '../conjure/types'
 import type { AgentWindowType, BrowserSurfaceMode } from '../agent-window-types'
 import type { AgentWindowRenderMode } from '../agent-window-renderers'
 import type { PortalAction, PortalGateVariant } from '../portal-gates'
@@ -73,6 +74,7 @@ export interface PlacementPending {
   path?: string
   defaultScale?: number
   sceneId?: string
+  craftedScene?: CraftedScene
   imageUrl?: string
   imagePlacement?: { scale: number; lift: number }
   /** A picture or video whose shape is still being read: its size is not final, so a click does not place it yet (media-area.ts). */

@@ -17,7 +17,7 @@ import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ONLINE_CODE_ALPHABET, ONLINE_LIMITS, type OnlineSpeak, type OnlineVisibility, type OnlineWorldMeta, type OnlineWorldPublicCard, type OnlineWorldRevision } from './collab-online-types.js'
+import { legacyVoiceRule, voiceRuleFromOlderPage, ONLINE_CODE_ALPHABET, ONLINE_LIMITS, ONLINE_VOICE, type OnlineSpeak, type OnlineVisibility, type OnlineVoice, type OnlineWorldMeta, type OnlineWorldPublicCard, type OnlineWorldRevision } from './collab-online-types.js'
 
 // ─── node:sqlite, loaded when a store opens (Node 22.13+; its ExperimentalWarning is not printed) ──────────────────────
 
@@ -124,6 +124,13 @@ const MIGRATIONS: readonly string[] = [
   `ALTER TABLE worlds ADD COLUMN visitor_voice INTEGER NOT NULL DEFAULT 0 CHECK (visitor_voice IN (0, 1));
    ALTER TABLE worlds ADD COLUMN guest_models INTEGER NOT NULL DEFAULT 1;
    ALTER TABLE world_assets ADD COLUMN brought_by TEXT;`,
+  `ALTER TABLE worlds ADD COLUMN voice TEXT NOT NULL DEFAULT 'installed' CHECK (voice IN ('everyone', 'installed', 'owner', 'nobody'));
+   UPDATE worlds SET voice = CASE
+     WHEN speak = 'nobody' THEN 'nobody'
+     WHEN speak = 'owner' THEN 'owner'
+     WHEN visitor_voice = 1 THEN 'everyone'
+     ELSE 'installed'
+   END;`,
 ]
 export const SCHEMA_VERSION = MIGRATIONS.length
 const BACKUPS_KEPT = 3
@@ -160,19 +167,25 @@ export interface WorldRow {
   /** Goes up with every change of visibility, code or password: whoever was let in under an older one asks again. */
   accessRev: number
   speak: OnlineSpeak
+  voice: OnlineVoice
   visitorVoice: boolean
 }
 
-const WORLD_COLUMNS = 'id, owner, name, icon, visibility, any_edit, pvp, password, code, bytes, created_at, updated_at, locked_until, access_rev, speak, visitor_voice'
+const WORLD_COLUMNS = 'id, owner, name, icon, visibility, any_edit, pvp, password, code, bytes, created_at, updated_at, locked_until, access_rev, speak, voice, visitor_voice'
 
 function toWorld(r: Record<string, unknown> | undefined): WorldRow | null {
   if (!r) return null
+  const speak = String(r.speak) as OnlineSpeak
+  const visitorVoice = Number(r.visitor_voice) === 1
+  const rawVoice = typeof r.voice === 'string' && (ONLINE_VOICE as readonly string[]).includes(r.voice)
+    ? (r.voice as OnlineVoice)
+    : legacyVoiceRule(speak, visitorVoice)
   return {
     id: String(r.id), owner: String(r.owner), name: String(r.name), icon: String(r.icon),
     visibility: String(r.visibility) as OnlineVisibility, anyoneCanEdit: Number(r.any_edit) === 1, pvp: Number(r.pvp) === 1,
     password: typeof r.password === 'string' ? r.password : null, code: String(r.code), bytes: Number(r.bytes),
     createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), lockedUntil: Number(r.locked_until),
-    accessRev: Number(r.access_rev), speak: String(r.speak) as OnlineSpeak, visitorVoice: Number(r.visitor_voice) === 1,
+    accessRev: Number(r.access_rev), speak, voice: rawVoice, visitorVoice,
   }
 }
 
@@ -190,7 +203,7 @@ export function newOnlineCode(): string {
 export function worldMeta(w: WorldRow, o: { mine: boolean; live: number; now?: number }): OnlineWorldMeta {
   const now = o.now ?? Date.now()
   return {
-    id: w.id, name: w.name, icon: w.icon, visibility: w.visibility, anyoneCanEdit: w.anyoneCanEdit, pvp: w.pvp, speak: w.speak, visitorVoice: w.visitorVoice,
+    id: w.id, name: w.name, icon: w.icon, visibility: w.visibility, anyoneCanEdit: w.anyoneCanEdit, pvp: w.pvp, speak: w.speak, voice: w.voice, visitorVoice: w.visitorVoice,
     hasPassword: Boolean(w.password), mine: o.mine, code: o.mine ? w.code : null, live: o.live,
     createdAt: w.createdAt, updatedAt: w.updatedAt, bytes: o.mine ? w.bytes : 0,
     guessingLocked: o.mine ? w.lockedUntil > now : false,
@@ -221,6 +234,7 @@ export interface WorldSettingsPatch {
   anyoneCanEdit?: boolean
   pvp?: boolean
   speak?: OnlineSpeak
+  voice?: OnlineVoice
   visitorVoice?: boolean
   password?: string | null
   rotateCode?: boolean
@@ -321,7 +335,7 @@ export class CollabStore {
       mine: p(`SELECT ${WORLD_COLUMNS} FROM worlds WHERE owner = ? ORDER BY updated_at DESC`),
       publicPage: p(`SELECT ${WORLD_COLUMNS} FROM worlds WHERE visibility = 'public' ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`),
       snapshot: p('SELECT snapshot FROM worlds WHERE id = ?'),
-      settings: p(`UPDATE worlds SET name = ?, icon = ?, visibility = ?, any_edit = ?, pvp = ?, password = ?, code = ?, speak = ?, visitor_voice = ?, access_rev = ?, updated_at = ? WHERE id = ?`),
+      settings: p(`UPDATE worlds SET name = ?, icon = ?, visibility = ?, any_edit = ?, pvp = ?, password = ?, code = ?, speak = ?, voice = ?, visitor_voice = ?, access_rev = ?, updated_at = ? WHERE id = ?`),
       save: p('UPDATE worlds SET snapshot = ?, bytes = ?, updated_at = ? WHERE id = ?'),
       lock: p('UPDATE worlds SET locked_until = ? WHERE id = ?'),
       deleteWorld: p('DELETE FROM worlds WHERE id = ?'),
@@ -434,10 +448,13 @@ export class CollabStore {
       const code = patch.rotateCode || patch.password !== undefined ? this.freeCode() : w.code
       const visibility = patch.visibility ?? w.visibility
       const accessRev = w.accessRev + (code !== w.code || visibility !== w.visibility ? 1 : 0)
+      const nextSpeak = patch.speak ?? w.speak
+      const nextVoice: OnlineVoice = patch.voice ?? voiceRuleFromOlderPage(w, patch)
+      const nextVisitorVoice = nextVoice === w.voice && patch.voice === undefined ? w.visitorVoice : nextVoice === 'everyone'
       this.q.settings.run(
         patch.name ?? w.name, patch.icon ?? w.icon, visibility,
         (patch.anyoneCanEdit ?? w.anyoneCanEdit) ? 1 : 0, (patch.pvp ?? w.pvp) ? 1 : 0,
-        patch.password !== undefined ? patch.password : w.password, code, patch.speak ?? w.speak, (patch.visitorVoice ?? w.visitorVoice) ? 1 : 0, accessRev, this.now(), id,
+        patch.password !== undefined ? patch.password : w.password, code, nextSpeak, nextVoice, nextVisitorVoice ? 1 : 0, accessRev, this.now(), id,
       )
       return toWorld(this.q.byId.get(id))
     })

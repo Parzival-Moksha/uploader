@@ -5,8 +5,8 @@
 // crafts that ship with the Oasis (public/crafted-starter/, scripts/crafted-starter/build.mjs), as a grid of thumbnails
 // with a column count (− / +, remembered). A library scene without a thumbnail gets one rendered once and cached
 // (useCraftedThumbnailGenerator, /crafted-thumbs); one whose saved thumbnail file is gone (made on another machine, or
-// cleaned out) is rendered again (repairMissingThumbnails). One tap on a tile places a copy in front of the player, where a
-// fresh craft stands (craft-spawn.ts); the ⓘ on a tile opens the preview: rotating, with triangles, size and data size.
+// cleaned out) is rendered again (repairMissingThumbnails). One tap on a tile starts placement with a reticle.
+// The ⓘ on a tile opens the preview: rotating, with triangles, size and data size.
 // × deletes a library scene; starter crafts have none.
 // Anorakdev's phone playtest brief (14 Dec): the tab showed the parts already standing in the world, most without a
 // picture (a visitor of the deployed Oasis has an empty library), their always-visible × took a palm tree out of the
@@ -22,7 +22,8 @@ import { CraftedPreviewPanel } from './ModelPreview'
 import { hasLocalCraftedThumb, localCraftedThumb, localCraftedThumbsVersion, subscribeLocalCraftedThumbs } from '../../lib/forge/crafted-thumb-local'
 import { derivePlayerCastSpawn } from '../../lib/player-avatar-runtime'
 import { CRAFT_SPAWN_DISTANCE, craftFrame, craftPositionClear } from '../../lib/forge/craft-spawn'
-import { isProbablyMobileDevice } from '../../lib/mobile-controls'
+import { getStarterCrafts, loadStarterCrafts, subscribeStarterCrafts } from '../../lib/forge/starter-crafts'
+export { STARTER_READ_MS, getStarterCrafts, loadStarterCrafts, resetStarterCraftsForTests } from '../../lib/forge/starter-crafts'
 
 const COLUMNS_KEY = 'oasis.craftedGallery.columns'
 const MIN_COLUMNS = 2
@@ -78,69 +79,11 @@ export async function repairMissingThumbnails(scenes: readonly CraftedScene[]): 
   return repaired
 }
 
-// ─── the starter crafts, read from public/crafted-starter/scenes.json the first time the gallery is open ───
-let starter: CraftedScene[] = []
-let starterLoaded = false
-let starterReading: Promise<void> | null = null
-const starterListeners = new Set<() => void>()
-/** How long one read of the starter crafts may take, body included, before the next opening may ask again. */
-export const STARTER_READ_MS = 10_000
-
-function acceptStarter(data: { scenes?: unknown } | null): void {
-  if (!Array.isArray(data?.scenes)) throw new Error('starter crafts: no scenes')
-  if (starterLoaded) return // an earlier read's late answer: the same file, already shown
-  starter = (data!.scenes as CraftedScene[]).filter(scene => typeof scene?.id === 'string' && Array.isArray(scene.objects)).map(scene => ({ ...scene, prompt: scene.prompt ?? '' }))
-  starterLoaded = true
-  starterListeners.forEach(listener => listener())
-}
-
-/**
- * Reads the starter crafts once a page. A read that fails (no answer, an error status such as a 503, a broken file) or
- * has not finished, body included, within STARTER_READ_MS is let go: the next opening asks again (Merge Kid on 1bd448f4
- * and 6b8e6e9b: a 200 whose body never came kept the gallery empty). A let-go read that still answers later fills it.
- */
-export function loadStarterCrafts(fetcher: typeof fetch = fetch, timeoutMs = STARTER_READ_MS): Promise<void> {
-  if (starterLoaded) return Promise.resolve()
-  if (starterReading) return starterReading
-  const controller = typeof AbortController === 'function' ? new AbortController() : null
-  const read = fetcher(`${OASIS_BASE}/crafted-starter/scenes.json`, controller ? { signal: controller.signal } : undefined)
-    .then(res => {
-      if (!res.ok) throw new Error(`starter crafts: ${res.status}`)
-      return res.json()
-    })
-    .then(acceptStarter)
-  read.catch(() => {}) // a let-go read's late failure is nobody's business
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<void>((_, reject) => {
-    timer = setTimeout(() => { controller?.abort(); reject(new Error('starter crafts: too slow')) }, timeoutMs)
-  })
-  const attempt: Promise<void> = Promise.race([read, timeout])
-    .catch(() => {})
-    .finally(() => {
-      clearTimeout(timer)
-      if (starterReading === attempt) starterReading = null
-    })
-  starterReading = attempt
-  return attempt
-}
-
-/** The starter crafts read so far (empty until a read has worked). */
-export function getStarterCrafts(): CraftedScene[] { return starter }
-
-/** Only for tests: forget the read starter crafts. */
-export function resetStarterCraftsForTests(): void {
-  starter = []
-  starterLoaded = false
-  starterReading = null
-}
-
 /** The starter crafts; read (or read again after a failure) only while `open`, so a closed Craft tab costs nothing. */
 export function useStarterCrafts(open = true): CraftedScene[] {
   useEffect(() => { if (open) void loadStarterCrafts() }, [open])
   return useSyncExternalStore(
-    listener => { starterListeners.add(listener); return () => { starterListeners.delete(listener) } },
-    () => starter,
-    () => starter,
+    subscribeStarterCrafts, getStarterCrafts, getStarterCrafts,
   )
 }
 
@@ -182,9 +125,14 @@ export function placeCraftedCopy(scene: CraftedScene, add: (scene: CraftedScene,
   return copy
 }
 
-export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', previewHeight = 320 }: { defaultColumns?: number; accentColor?: string; previewHeight?: number }) {
+export function aimCraft(scene: CraftedScene) {
+  useOasisStore.getState().enterPlacementMode({ type: 'crafted', sceneId: scene.id, name: scene.name, craftedScene: scene })
+  window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
+}
+
+export function CraftedGallery({ onPlaced, defaultColumns = 3, accentColor = '#3B82F6', previewHeight = 320 }: { onPlaced?: () => void; defaultColumns?: number; accentColor?: string; previewHeight?: number }) {
   const sceneLibrary = useOasisStore(s => s.sceneLibrary)
-  const addCraftedScene = useOasisStore(s => s.addCraftedScene)
+  const placed = useOasisStore(s => s.craftedScenes)
   const starterScenes = useStarterCrafts()
   const deleteFromLibrary = useOasisStore(s => s.deleteFromLibrary)
   const [preview, setPreview] = useState<CraftedScene | null>(null)
@@ -205,15 +153,14 @@ export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', pr
 
   const items = useMemo(() => galleryScenes(sceneLibrary, starterScenes), [sceneLibrary, starterScenes])
   useEffect(() => { void repairMissingThumbnails(items.filter(item => !item.starter).map(item => item.scene)) }, [items])
-  // One tap places it (the brief: direct 1-tap place). A phone then shows the world: the tab closes, as other spells do.
   const place = (scene: CraftedScene) => {
-    placeCraftedCopy(scene, addCraftedScene)
-    if (isProbablyMobileDevice()) window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
+    aimCraft(scene)
+    onPlaced?.()
   }
 
   if (preview) {
     return (
-      <div className="flex min-h-0 flex-col rounded-lg border border-white/10 bg-black/40" data-crafted-preview>
+      <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-current/20" data-crafted-preview>
         <CraftedPreviewPanel
           scene={preview}
           onBack={() => setPreview(null)}
@@ -235,6 +182,10 @@ export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', pr
     )
   }
 
+  const shelves = [
+    { title: 'Your Crafts', rows: items.filter(item => !item.starter) },
+    { title: 'Curated Starters', rows: items.filter(item => item.starter) },
+  ]
   return (
     <div className="space-y-1.5" data-crafted-gallery>
       <div className="flex items-center justify-between text-[9px] font-mono uppercase tracking-widest text-gray-500">
@@ -245,8 +196,11 @@ export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', pr
           <button type="button" aria-label="More columns" disabled={columns >= MAX_COLUMNS} onClick={() => writeColumns(columns + 1)} className="h-4 w-4 rounded border border-white/15 leading-none text-gray-300 hover:bg-white/10 disabled:opacity-30">+</button>
         </span>
       </div>
-      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-        {items.map(({ scene, starter: shipped }) => {
+      {shelves.map(({ title, rows }) => rows.length > 0 && (
+        <section key={title} data-craft-shelf={title}>
+          <h3 className="mb-2 mt-3 text-sm font-bold tracking-wide">{title}</h3>
+          <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+        {rows.map(({ scene, starter: shipped }) => {
           const version = thumbVersions.get(scene.id)
           // A thumbnail the server would not keep (the deployed Oasis) is kept by this page (crafted-thumb-local.ts).
           const local = localCraftedThumb(scene.id)
@@ -261,14 +215,17 @@ export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', pr
             accentColor={accentColor}
             subtitle={`${scene.objects.length} primitives`}
             compact={columns >= 4}
+            isInWorld={Boolean(onPlaced && placed.some(copy => copy.id === scene.id))}
             onClick={() => place(scene)}
             onInfo={() => setPreview(scene)}
-            onDelete={shipped ? undefined : () => deleteFromLibrary(scene.id)}
+            onDelete={shipped || onPlaced ? undefined : () => deleteFromLibrary(scene.id)}
             deleteTitle={`Delete ${scene.name} from the library`}
           />
           )
         })}
-      </div>
+          </div>
+        </section>
+      ))}
     </div>
   )
 }

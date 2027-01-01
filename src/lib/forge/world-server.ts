@@ -24,6 +24,7 @@ import type { NewWorldStart } from './new-world-start'
 import { generateWorldShortCode, isWorldShortCodeCollision, retireWorldNumber, readVisibilityRevision, visibilityRevisionKey, writeOriginalWorld, writeWorldVisibility } from '../world-short-codes'
 import { forgetToolSave } from '../mcp/world-events'
 import { deleteWorldAudiencePlan } from '../slide-audience-plan'
+import { deleteLocalWorldThumbnail } from './world-thumbnail-store'
 import { DEFAULT_WORLD_LIGHTS, type WorldLight } from '../conjure/types'
 import {
   DISCOVERABLE_VISIBILITIES,
@@ -981,6 +982,7 @@ export async function deleteWorld(id: string, userId?: string): Promise<void> {
     throw new WorldAccessError('Could not delete this world. Reload and try again.', 'world_delete_conflict', 409)
   }
   await deleteWorldAudiencePlan(id)
+  await deleteLocalWorldThumbnail(id)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

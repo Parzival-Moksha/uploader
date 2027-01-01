@@ -112,6 +112,7 @@ import { VillageLeaveEffect } from './VillageLeaveEffect'
 import { ClearView, useInTheWay } from './ClearView'
 import { useVillageArriving } from './summon-cast'
 import { bodiesInTheWay, getInTheWay, OWN_BODY, setInTheWay } from '@/lib/village/clear-view'
+import { registerSlideCoverSubject } from '@/lib/slide-cover-draw'
 import { SummonCastCircles } from './SummonCastCircles'
 import { ThreadFontScale, useAgentPanelTab } from './AgentPanelTabs'
 import { AgentMissionsPage } from './AgentMissionsPage'
@@ -1628,6 +1629,11 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   })
   const chairOn = chairOnForBody(activityId, [CHAIR_SIT.enter, CHAIR_SIT.loop, CHAIR_SIT.exit], walking)
   const avatarGroup = useRef<THREE.Group>(null)
+  useEffect(() => {
+    const group = follower.mover.current
+    if (!group) return
+    return registerSlideCoverSubject(`village:${agentId}`, group)
+  }, [agentId, follower.mover])
   const bodyTurn = `${agentId} ${avatarUrl}`
   useEffect(() => () => bodyTurns.leave(bodyTurn), [bodyTurn])
   // Whoever the player deals with never stands there as a stand-in, wherever it is: open or spoken to, speaking, on its

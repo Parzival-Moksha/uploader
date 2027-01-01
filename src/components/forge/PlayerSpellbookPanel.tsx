@@ -22,6 +22,7 @@ import { isHostedServerLockedSpell, spellPickAction } from '@/lib/spell-pick'
 import { getFirstQuests } from '@/lib/first-quests/state'
 import {
   HOSTED_LOCKED_SPELL_LINE,
+  ONLINE_COMBAT_OFF_LINE,
   SPELLBOOK_PAGE_ICON,
   SPELLBOOK_PAGE_IDS,
   SPELLBOOK_PAGE_SECTIONS,
@@ -1157,7 +1158,7 @@ export function PlayerSpellbookPanel({
                     className="pointer-events-none absolute right-1.5 top-1.5 rounded-md border border-amber-200/60 bg-black/80 px-1.5 py-1 text-[8px] font-black uppercase tracking-[0.12em] text-amber-100 shadow-[0_0_8px_rgba(0,0,0,0.6)]"
                     title={notYet || (hostedServerLocked ? HOSTED_LOCKED_SPELL_LINE : undefined) || definition.lockedSummary || 'Locked'}
                   >
-                    {notYet ? 'not yet' : '🔒'}
+                    {notYet ? (notYet === ONLINE_COMBAT_OFF_LINE ? 'off here' : 'not yet') : '🔒'}
                   </div>
                 )}
               </article>

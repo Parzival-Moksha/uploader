@@ -12,6 +12,7 @@ import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import type { EarsSetupState } from '../../lib/agent-engine-types'
 import { isBrowserDictationSupported } from '../../lib/voice/browser-dictation'
 import { forgetEarsProbe } from '../../lib/voice/dictation-route'
+import { refreshMachineVoiceDefaults } from '../../lib/voice/machine-voice-defaults'
 
 const POLL_MS = 3000
 
@@ -28,7 +29,10 @@ function poll(): void {
     .then(state => {
       const was = shared?.state
       shared = state
-      if (was === 'installing' && state.state === 'ready') forgetEarsProbe() // the next press uses the helper
+      if (was === 'installing' && state.state === 'ready') {
+        forgetEarsProbe()
+        void refreshMachineVoiceDefaults()
+      }
       listeners.forEach(listener => listener(shared))
       if (state.state !== 'installing') stop()
     })

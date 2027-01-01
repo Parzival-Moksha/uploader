@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { sceneEditorOwnsRay } from '@/lib/studio/studio-scene-pointer'
+import { boardPressRouted } from '@/lib/studio/board-press'
 import { useInputManager } from '@/lib/input-manager'
-import { subscribeStationPanelSession } from './station-panel-control'
+import { stationPanelOpen, subscribeStationPanelSession } from './station-panel-control'
 
 /** Route owned clicks before CameraController's native canvas listener can dismiss the input layer. */
-export function useStudioSceneEvents(editor: RefObject<THREE.Group>, cancelDrag: () => void) {
+export function useStudioSceneEvents(id: string, editor: RefObject<THREE.Group>, cancelDrag: () => void) {
   const gl = useThree(state => state.gl), get = useThree(state => state.get)
   const cancel = useRef(cancelDrag); cancel.current = cancelDrag
   const ownsRay = useCallback((ray: THREE.Ray) => {
@@ -20,6 +21,7 @@ export function useStudioSceneEvents(editor: RefObject<THREE.Group>, cancelDrag:
   useEffect(() => {
     const canvas = gl.domElement, raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2()
     const click = (event: MouseEvent) => {
+      if (boardPressRouted(event, id) || stationPanelOpen() !== id) return
       const state = get(), group = editor.current
       if (!group || !state.events.enabled || !state.events.handlers?.onClick) return
       const rect = canvas.getBoundingClientRect()
@@ -50,6 +52,6 @@ export function useStudioSceneEvents(editor: RefObject<THREE.Group>, cancelDrag:
       window.removeEventListener('blur', cancelled)
       unwatch(); unwatchInput()
     }
-  }, [editor, get, gl])
+  }, [id, editor, get, gl])
   return ownsRay
 }

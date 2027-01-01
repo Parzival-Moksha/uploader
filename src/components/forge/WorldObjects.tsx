@@ -55,6 +55,7 @@ import { useWorldWalkable } from '../../lib/ui-kit/image-pool'
 import { hideUndrawnSubtrees, skipMatrixPass } from '../../lib/forge/undrawn-subtrees'
 import { precompileObject } from '../../lib/forge/scene-warmup'
 import { AVATAR_FLAG, WORLD_SUN_FLAG } from './SunShadows'
+import { selectQuestLiteLights, useQuestLiteActive } from '../../lib/quest-lite'
 import { BackgroundStepper, isVrmBudgetEnabled, noteVrmMode, refreshVrmView, vrmUpdateMode, vrmViewOf, VRM_SPRING_RESET_M } from '../../lib/forge/vrm-update-budget'
 // drei useAnimations removed — manual AnimationMixer for proper SkeletonUtils support
 import { DragContext, SettingsContext } from '../scene-lib'
@@ -89,6 +90,7 @@ import { SpatialWebObject3D } from './SpatialWebObject3D'
 import { PaintStrokeMesh } from './PaintStrokeMesh'
 import { Text3DObjectMesh } from './Text3DObjectMesh'
 import { LiveStrokesLayer } from './LiveStrokesLayer'
+import { placementScene } from '../../lib/forge/starter-crafts'
 import type { PlacementPending } from '../../lib/forge/placement-types'
 import { isSizing } from '../../lib/forge/media-area'
 import { PlacementReticle } from './PlacementReticle'
@@ -97,7 +99,10 @@ import { SummoningCircle } from '../village/SummoningCircle'
 import { placePortalToNewWorld } from '../../lib/forge/portal-new-world'
 import { bindPlacementClicks, PlacementRaycaster, placementOnlyRaycast, placementPointOnRay } from '../../lib/forge/placement-surface'
 import { clickedGround } from '../../lib/forge/ground-click'
-import { touchTarget } from '../../lib/forge/touch-target'
+import { StudioBoard } from './StudioBoard'
+import { isFixedStudioBoard } from '@/lib/studio/fixed-board'
+import { isOldPacingPreview } from '@/lib/studio/station-decor'
+import { FIXED_BOARD, touchTarget } from '../../lib/forge/touch-target'
 import { ndcFromEvent } from '../../lib/cursor-aim'
 import { ModelLoadBoundary } from './ModelLoadBoundary'
 import { LettersNet, PlainLetters } from './LettersNet'
@@ -3266,8 +3271,7 @@ function GhostGLB({ path, scale }: { path: string; scale: number }) {
 
 /** ░▒▓ Ghost crafted scene — primitives rendered transparent ▓▒░ */
 function GhostCraftedScene({ sceneId }: { sceneId: string }) {
-  const sceneLibrary = useOasisStore(s => s.sceneLibrary)
-  const found = sceneLibrary.find(s => s.id === sceneId)
+  const found = useOasisStore(s => placementScene(s, sceneId))
   if (!found) return null
   return (
     <group>
@@ -3413,7 +3417,7 @@ function PlacementOverlay() {
       )
     } else if (placementPending.type === 'video' && placementPending.videoUrl) {
       placeVideoAt(placementPending.name, placementPending.videoUrl, pos, placementPending.imageFrameStyle, placementPending.imageFrameThickness, placementPending.mediaOpacity, placementPending.imagePlacement)
-    } else if (placementPending.type === 'library' && placementPending.sceneId) {
+    } else if ((placementPending.type === 'library' || placementPending.type === 'crafted') && placementPending.sceneId) {
       placeLibrarySceneAt(placementPending.sceneId, pos)
     } else if (placementPending.type === 'portal' && placementPending.portalVariant && placementPending.portalNewWorld) {
       void placePortalToNewWorld({ variant: placementPending.portalVariant, world: placementPending.portalNewWorld, position: pos })
@@ -3497,31 +3501,6 @@ function PlacementOverlay() {
           surfaceUrl: agentWindow.surfaceUrl,
         },
       })
-    } else if (placementPending.type === 'crafted' && placementPending.sceneId) {
-      // ░▒▓ Crafted multi-placement — clone the crafted scene at click position ▓▒░
-      // Search per-world craftedScenes first, then global sceneLibrary as fallback
-      // (Assets→Crafted tab now shows sceneLibrary, so scenes may not be in per-world yet)
-      const craftedScenes = useOasisStore.getState().craftedScenes
-      const library = useOasisStore.getState().sceneLibrary
-      const source = craftedScenes.find(s => s.id === placementPending.sceneId)
-        || library.find(s => s.id === placementPending.sceneId)
-      if (source) {
-        const clone = { ...source, id: `${source.id}-${Date.now()}`, position: pos }
-        useOasisStore.setState(state => ({
-          craftedScenes: [...state.craftedScenes, clone],
-          placementPending: null,
-        }))
-        try {
-          const inputManager = useInputManager.getState()
-          if (inputManager.inputState === 'placement') inputManager.returnToPrevious()
-        } catch {}
-        dispatch({ type: 'SPAWN_VFX', payload: { position: pos } })
-        worldMutationBus.broadcast({ kind: 'crafted_scene_added', payload: clone })
-        worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position: pos } })
-        setTimeout(() => dispatch({ type: 'SAVE_WORLD' }), 100)
-      } else {
-        cancelPlacement()
-      }
     } else {
       cancelPlacement()
     }
@@ -3721,7 +3700,7 @@ function renderLightIntensity(light: WorldLight): number {
   return Math.min(light.intensity, LIGHT_INTENSITY_MAX[light.type] ?? light.intensity)
 }
 
-function LightHelperOrb({ light }: { light: WorldLight }) {
+function LightHelperOrb({ light, suppressEmission = false }: { light: WorldLight; suppressEmission?: boolean }) {
   const orbRef = useRef<THREE.Mesh>(null)
   const ringRef = useRef<THREE.Mesh>(null)
   const [hovered, setHovered] = useState(false)
@@ -3758,11 +3737,11 @@ function LightHelperOrb({ light }: { light: WorldLight }) {
         setHovered(false)
       }}
     >
-      {/* The actual Three.js light */}
-      {light.type === 'point' && (
+      {/* The actual Three.js light — Quest Lite keeps the builder handle while skipping point/spot illumination */}
+      {!suppressEmission && light.type === 'point' && (
         <pointLight color={light.color} intensity={intensity} />
       )}
-      {light.type === 'spot' && (() => {
+      {!suppressEmission && light.type === 'spot' && (() => {
         const tgt = light.target || [0, -1, 0]
         // Target in LOCAL space (group already positioned at light.position)
         return (
@@ -4084,6 +4063,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       const hits = raycaster.intersectObjects(scene.children, true)
       for (const hit of hits) {
         const target = touchTarget(hit.object)
+        if (target === FIXED_BOARD) return
         if (!target) continue
         if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
           document.activeElement.blur()
@@ -4215,7 +4195,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       {catalogAssets.map(ca => {
         // A Studio picture a Make Video result covers (the Shorts wall's art, the first thumbnail sample) is hidden
         // while that result is there (Architect, 4 Dec; lib/studio/result-places.ts).
-        if (hiddenByResults.has(ca.id)) return null
+        if (hiddenByResults.has(ca.id) || isOldPacingPreview(ca)) return null
         const t = transforms[ca.id]
         const catalogDefinition = resolveCatalogAssetDefinition(ca.catalogId)
         const resolvedGlbPath = ca.imageUrl || ca.videoUrl || ca.audioUrl
@@ -4281,6 +4261,14 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       {/* Spatial web primitives - buttons, sliders, selectors, text, and outputs */}
       {spatialWebObjects.map(object => {
         const t = transforms[object.id]
+        const content = (
+          <CatalogModelErrorBoundary path={object.id} name={object.label}>
+            <Suspense fallback={null}>
+              <SpatialWebObject3D object={object} interactionHint={nearestSpatialWebObjectId === object.id} />
+            </Suspense>
+          </CatalogModelErrorBoundary>
+        )
+        if (isFixedStudioBoard(object)) return <StudioBoard key={object.id} object={object}>{content}</StudioBoard>
         return (
           <SelectableWrapper
             key={object.id}
@@ -4293,12 +4281,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
             initialRotation={t?.rotation || object.rotation}
             initialScale={t?.scale ?? object.scale}
           >
-            {/* Its own boundaries (a plate's font still loading hides only that plate; Debugger, 1 Dec) */}
-            <CatalogModelErrorBoundary path={object.id} name={object.label}>
-              <Suspense fallback={null}>
-                <SpatialWebObject3D object={object} interactionHint={nearestSpatialWebObjectId === object.id} />
-              </Suspense>
-            </CatalogModelErrorBoundary>
+            {content}
           </SelectableWrapper>
         )
       })}
@@ -4482,6 +4465,7 @@ function WorldLightsSection({ selectedObjectId, selectObject, transformMode }: {
 }) {
   const worldLights = useOasisStore(s => s.worldLights)
   const setWorldLightTransform = useOasisStore(s => s.setWorldLightTransform)
+  const questLite = useQuestLiteActive()
 
   const handleLightTransformChange = useCallback((id: string, position: [number, number, number], _rotation: [number, number, number], _scale: [number, number, number]) => {
     setWorldLightTransform(id, position)
@@ -4493,10 +4477,11 @@ function WorldLightsSection({ selectedObjectId, selectObject, transformMode }: {
   // Scene lights (ambient/hemisphere/directional) are non-positional — just render the light
   const positionalLights = worldLights.filter(l => l.type === 'point' || l.type === 'spot')
   const sceneLights = worldLights.filter(l => l.type === 'ambient' || l.type === 'hemisphere' || l.type === 'directional')
+  const questLitePlan = questLite ? selectQuestLiteLights(worldLights) : null
 
   return (
     <>
-      {/* ░▒▓ Positional lights — point/spot: 3D orbs you can click + move ▓▒░ */}
+      {/* ░▒▓ Positional lights — point/spot: 3D orbs you can click + move (Quest Lite preserves handles without light emission) ▓▒░ */}
       {positionalLights.map(light => (
         <SelectableWrapper
           key={light.id}
@@ -4507,24 +4492,42 @@ function WorldLightsSection({ selectedObjectId, selectObject, transformMode }: {
           onTransformChange={handleLightTransformChange}
           initialPosition={light.position}
         >
-          <LightHelperOrb light={light} />
+          <LightHelperOrb light={light} suppressEmission={questLite} />
         </SelectableWrapper>
       ))}
-      {/* ░▒▓ Scene lights — ambient/hemisphere/directional: no orb, just the light ▓▒░ */}
-      {sceneLights.map(light => (
-        <group key={light.id}>
-          {light.visible !== false && light.type === 'ambient' && (
-            <ambientLight color={light.color} intensity={renderLightIntensity(light)} />
+      {/* ░▒▓ Scene lights — Quest Lite keeps 1 directional + 1 readable hemisphere; Standard renders all ▓▒░ */}
+      {questLitePlan ? (
+        <>
+          <hemisphereLight
+            key={questLitePlan.hemisphere.id}
+            args={[questLitePlan.hemisphere.color, questLitePlan.hemisphere.groundColor, questLitePlan.hemisphere.intensity]}
+          />
+          {questLitePlan.directional && (
+            <directionalLight
+              key={questLitePlan.directional.id}
+              position={questLitePlan.directional.position}
+              color={questLitePlan.directional.color}
+              intensity={renderLightIntensity(questLitePlan.directional)}
+              userData={{ [WORLD_SUN_FLAG]: questLitePlan.directional.position }}
+            />
           )}
-          {light.visible !== false && light.type === 'hemisphere' && (
-            <hemisphereLight args={[light.color, light.groundColor || '#3a5f0b', renderLightIntensity(light)]} />
-          )}
-          {light.visible !== false && light.type === 'directional' && (
-            // userData: SunShadows casts the world's shadows from this light (and needs its stored position).
-            <directionalLight position={light.position} color={light.color} intensity={renderLightIntensity(light)} userData={{ [WORLD_SUN_FLAG]: light.position }} />
-          )}
-        </group>
-      ))}
+        </>
+      ) : (
+        sceneLights.map(light => (
+          <group key={light.id}>
+            {light.visible !== false && light.type === 'ambient' && (
+              <ambientLight color={light.color} intensity={renderLightIntensity(light)} />
+            )}
+            {light.visible !== false && light.type === 'hemisphere' && (
+              <hemisphereLight args={[light.color, light.groundColor || '#3a5f0b', renderLightIntensity(light)]} />
+            )}
+            {light.visible !== false && light.type === 'directional' && (
+              // userData: SunShadows casts the world's shadows from this light (and needs its stored position).
+              <directionalLight position={light.position} color={light.color} intensity={renderLightIntensity(light)} userData={{ [WORLD_SUN_FLAG]: light.position }} />
+            )}
+          </group>
+        ))
+      )}
     </>
   )
 }

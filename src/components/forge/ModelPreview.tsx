@@ -768,8 +768,26 @@ export function CraftedPreviewPanel({ scene, onBack, onPlace, accentColor = '#3B
     setAutoRotate(true)
   }, [scene.id])
 
+  // Both the resizable spell window and the palette have an outer scroller.
+  // Bring the whole preview into it, then scroll only the details between the bars.
+  const panel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const node = panel.current
+    const outer = node?.closest<HTMLElement>('.kit-panel-body')
+    if (!node || !outer) return
+    const fit = () => {
+      node.style.maxHeight = Math.max(130, outer.clientHeight - 32) + 'px'
+      const dy = node.getBoundingClientRect().top - outer.getBoundingClientRect().top
+      outer.scrollTop += dy - 14
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(outer)
+    return () => observer.disconnect()
+  }, [scene.id])
+
   return (
-    <div className="flex flex-col flex-1 min-h-0">
+    <div ref={panel} data-craft-info className="flex h-[min(64dvh,520px)] min-h-0 flex-col overflow-hidden">
       {/* ░▒▓ Nav bar — back + name + crafted badge ▓▒░ */}
       <div className="flex items-center gap-2 px-2 py-1.5 border-b border-white/5 flex-shrink-0"
         style={{ background: 'rgba(20, 20, 20, 0.4)' }}
@@ -785,7 +803,7 @@ export function CraftedPreviewPanel({ scene, onBack, onPlace, accentColor = '#3B
             background: `${accentColor}15`,
             border: `1px solid ${accentColor}30`,
           }}
-          title="Back"
+          title="Back" aria-label="Back"
         >
           &#8592;
         </button>
@@ -797,8 +815,9 @@ export function CraftedPreviewPanel({ scene, onBack, onPlace, accentColor = '#3B
         </span>
       </div>
 
+      <div data-craft-details className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:thin]" style={{ touchAction: 'pan-y' }}>
       {/* ░▒▓█ THE VIEWPORT ░▒▓█ */}
-      <div className="relative flex-shrink-0 w-full" style={{ aspectRatio: '1 / 1', maxHeight: canvasHeight || 400 }}>
+      <div className="relative flex-shrink-0 w-full" style={{ aspectRatio: '1 / 1', maxHeight: `min(32dvh, ${canvasHeight}px)` }}>
         {!modelReady && <PreviewLoadingSpinner color={accentColor} />}
         <Canvas
           style={{ width: '100%', height: '100%', borderRadius: 0 }}
@@ -882,16 +901,16 @@ export function CraftedPreviewPanel({ scene, onBack, onPlace, accentColor = '#3B
       {scene.prompt && (
         <div className="px-2 py-1.5 border-t border-white/5" style={{ background: 'rgba(20, 20, 20, 0.4)' }}>
           <div className="text-[9px] text-gray-500 uppercase tracking-widest font-mono mb-0.5">Prompt</div>
-          <div className="text-[10px] text-gray-400 font-mono leading-relaxed">
+          <div className="text-[12px] [overflow-wrap:anywhere] whitespace-pre-wrap leading-relaxed">
             {/* Strip iterative context prefix from legacy crafted scenes */}
             {scene.prompt.includes('User wants: ') ? scene.prompt.split('User wants: ').pop() : scene.prompt}
           </div>
         </div>
       )}
 
-      {/* ░▒▓█ PLACE IN WORLD — drops a copy of this crafted scene; big and always in view ░▒▓█ */}
+      </div>
       {onPlace && (
-        <div className="sticky bottom-0 z-10 mt-auto flex-shrink-0 px-2 pb-2 pt-4" style={{ background: 'linear-gradient(180deg, rgba(8,8,12,0) 0%, rgba(8,8,12,0.94) 40%)' }}>
+        <div className="shrink-0 border-t border-current/20 p-2">
           <KitButton variant="primary" className="w-full !py-3 !text-[16px]" data-place-in-world onClick={() => onPlace(scene)}>
             ▶ Place in world
           </KitButton>

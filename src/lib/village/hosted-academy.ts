@@ -7,6 +7,7 @@ import catalog from './academy-public-catalog.json'
 import { ACADEMY_SAMPLE_KEYS } from './academy-sample'
 import type { KeyState } from './keychain'
 import {
+  RETIRED_SKILLS,
   academyAgentsIn,
   academyNextStep,
   inAgentPath,
@@ -60,6 +61,7 @@ export function buildHostedTraineeView(
   for (const skill of content.skills) {
     if (tried.has(skill.id)) skills[skill.id] = { state: 'verified' }
   }
+  for (const id of RETIRED_SKILLS.keys()) if (tried.has(id)) skills[id] = { state: 'verified' }
   return traineeView(content, 'visitor', {
     name: 'You',
     training: true,
@@ -159,7 +161,7 @@ export interface HostedSheetGeometry {
 export function hostedSheetGeometry(viewportWidth: number, viewportHeight: number): HostedSheetGeometry {
   const margin = 12
   if (viewportWidth < 700) {
-    const height = Math.round(Math.min(viewportHeight * 0.58, Math.max(240, viewportHeight - 120)))
+    const height = Math.round(Math.max(240, viewportHeight * 0.86)) // two parts to read on a phone
     return { side: 'bottom', width: Math.max(240, viewportWidth - margin * 2), height, margin }
   }
   const width = Math.round(Math.min(520, Math.max(360, viewportWidth * 0.36)))

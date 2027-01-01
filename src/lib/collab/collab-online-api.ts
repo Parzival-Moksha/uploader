@@ -258,7 +258,7 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
     } catch {
       throw new OnlineApiError(0, 'network', 'Could not finish connecting to Online Oasis.')
     }
-    const sessJson = await sessRes.json().catch(() => null) as { session?: string; exp?: number; creator?: boolean; visitorLink?: boolean; error?: string } | null
+    const sessJson = await sessRes.json().catch(() => null) as { session?: string; exp?: number; creator?: boolean; visitorLink?: boolean; voiceRule?: boolean; error?: string } | null
     if (!sessRes.ok || !sessJson?.session || typeof sessJson.exp !== 'number') {
       throw new OnlineApiError(sessRes.status, sessJson?.error || 'denied', safeErrorMessage(sessRes.status, sessJson?.error))
     }
@@ -268,6 +268,7 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
       exp: sessJson.exp,
       creator: sessJson.creator === true,
       ...(sessJson.visitorLink === true ? { visitorLink: true } : {}),
+      ...(sessJson.voiceRule === true ? { voiceRule: true } : {}),
       origin,
     }
     cached = info

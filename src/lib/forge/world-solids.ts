@@ -7,6 +7,7 @@ import { CameraPlacements, cameraWrapperRevision, RoomWalls } from './room-camer
 import { WalkSurfaces } from './model-surfaces'
 import { walkModel, walkRevision } from './walk-model'
 import { SolidIndex, craftedSolids, type Solid } from './solids'
+import { boardSlabs } from '../studio/board-surfaces'
 import { hasPaintedGroundTiles } from './terrain-brush'
 
 /** How far up from a model's base its footprint reaches, metres. */
@@ -285,6 +286,7 @@ export function worldSolidIndex(input: WorldSolidsInput, now = Date.now(), cache
     for (const piece of room.solids) solids.push(piece)
   }
   for (const box of modelBoxes) solids.push(box)
+  solids.push(...boardSlabs(input.scene))
   // Hiding the last authored pad does not turn a void into the starter grid.
   const hasAuthoredFloors = pending || Boolean(surfaces) || modelBoxes.some(s => !s.blockingOnly)
     || crafted.some(room => room.solids.some(s => !s.blockingOnly))

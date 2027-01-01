@@ -1,6 +1,7 @@
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
+import { isQuestLiteActive } from '@/lib/quest-lite'
 import { createBoltBatch } from '../bolt-batch'
 import type { Beams } from './beam'
 import { arcSound } from './beam-sound'
@@ -60,9 +61,9 @@ function makeArc() {
     batch.quad(spark < 0 ? 0 : 1, middle, axis, side, length * .53, width, spark, style, alpha)
   }
 
-  function draw(beams: Beams, camera: THREE.Camera, light: THREE.PointLight, full: boolean) {
+  function draw(beams: Beams, camera: THREE.Camera, light: THREE.PointLight | null, full: boolean) {
     if (!warm) { warm = true; if (!beams.size) return }
-    light.intensity = 0
+    if (light) light.intensity = 0
     if (!beams.size) { batch.flush(); sound(0); return }
     const t = performance.now() * .001
     camera.getWorldPosition(eye)
@@ -121,8 +122,10 @@ function makeArc() {
       const near = eye.distanceToSquared(tip)
       if (near < nearest) {
         nearest = near
-        light.position.copy(tip).addScaledVector(bolt, -.32)
-        light.intensity = 6.5 + 2.4*Math.sin(t*84)
+        if (light) {
+          light.position.copy(tip).addScaledVector(bolt, -.32)
+          light.intensity = 6.5 + 2.4*Math.sin(t*84)
+        }
       }
       batch.quad(2, tip, right, up, .86, .86, 0, .18, 1)
       for (let k = 0; k < (full ? 24 : 9); k++) {
@@ -154,9 +157,10 @@ export function LightningView({ beams, full }: { beams: Beams; full: boolean }) 
       arc.dispose()
     }
   }, [arc])
-  useFrame(({ camera }) => { if (light.current) arc.draw(beams, camera, light.current, full) })
+  const questLite = isQuestLiteActive()
+  useFrame(({ camera }) => { if (questLite || light.current) arc.draw(beams, camera, light.current, full) })
   return <>
     <primitive object={arc.mesh} />
-    <pointLight ref={light} color="#7abaff" intensity={0} distance={3.6} decay={2} />
+    {!questLite && <pointLight ref={light} color="#7abaff" intensity={0} distance={3.6} decay={2} />}
   </>
 }

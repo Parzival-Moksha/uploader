@@ -2,33 +2,29 @@
 // ░▒▓ A Studio station drawn in the world with NO HTML (Anorak 8 Dec, the owner's fifth ask: "it's HTML, so it's not gonna
 // work ... can we not solve it any other way?") ▓▒░
 // The panel is one mesh: the same canvas painting as the far plate (StationFarPlate3D's paintFarPlate), sharper (PX_LIVE),
-// unmuted and with its plaque when he is near. While painting, every button records where it is (PlateHit); a click, a
-// tap or the VR ray lands on the plane, its uv gives the panel pixel, and the hit there acts. Hovering outlines it. The
-// keys are the live panel's (E frees the mouse and gives it back, F the quick change, the arrows step, P hears). It is
-// depth-tested like every mesh, so walls hide it; from afar and near it is the same object, so there is one format.
-// Stations listed in SCENE_STATIONS use this instead of the HtmlInScene panel (Pacing first; Boards does the rest after
-// his look).
-
+// with a material tint at a distance. Each control records a PlateHit for its UV.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import type { SpatialWebObject } from '@/lib/spatial-web'
-import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybindings'
-import { STATION_ACCENTS, STUDIO_IDS, stationById, stationExplain, stationStatus, stationStatusLine } from '@/lib/studio/studio-ids'
+import { controlCode, keyShort } from '@/lib/controls/keybindings'
+import { STATION_ACCENTS, STUDIO_IDS, stationById, stationValue, stationExplain, stationStatus, stationStatusLine } from '@/lib/studio/studio-ids'
 import { useFeedStudioKeys, useStudioStationKeyName, useStudioStationLocked, useStudioStationWhy } from '@/lib/studio/use-studio'
 import { useStationFocused } from '@/lib/studio/use-station-focus'
+import { registerPanelAim } from '@/lib/studio/station-focus'
 import {
-  PANEL_LOCAL, PANEL_PX_PER_M, PANEL_TILT_RAD, PANEL_WIDTH_PX, keyStep, levelSteps, msLine, msOf, msStep, readPanel, stepCount, stepRange,
+  PANEL_LOCAL, PANEL_PX_PER_M, PANEL_TILT_RAD, PANEL_WIDTH_PX, msLine, msOf, msStep, readPanel, stepCount, stepRange,
   withMode, writePanel, type PanelKind, type PanelMode, type PanelState,
 } from '@/lib/studio/station-panel'
-import { C, PX_LIVE, paintFarPlate, plateHeight, type FarPlateModel, type PlateHit } from './StationFarPlate3D'
-import { hasPreview, previewPlan } from '@/lib/studio/station-preview'
-import { playStationPreview, stationPreviewLabel, stationPreviewPlaying, stopStationPreview, subscribeStationPreview, toggleStationPreview } from '@/lib/studio/station-preview-player'
+import { C, PX_LIVE, edgeBand, paintFarPlate, plateHeight, type FarPlateModel, type PlateHit } from './StationFarPlate3D'
+import { effectPreview, hasPreview, previewPlan } from '@/lib/studio/station-preview'
+import { musicProgress, seekMusic, playStationPreview, stationPreviewLabel, stationPreviewPlaying, stopStationPreview, subscribeStationPreview, toggleStationPreview } from '@/lib/studio/station-preview-player'
 import { STATION_PANEL_LAYER, closeStationPanel, playerPress, quickChangePanel, setPanelValue, stationPanelOpen, useStationPanelOpen } from './station-panel-control'
 import { useOasisStore } from '@/store/oasisStore'
-import { useStudioSceneEvents } from './studio-scene-events'
+import { BoardHover, useBoardFace } from './StudioBoard'
 import { useStudioSceneFont } from './studio-scene-font'
 import { sceneEditorOwnsRay } from '@/lib/studio/studio-scene-pointer'
+import { boardPressRouted } from '@/lib/studio/board-press'
 import { useInputManager } from '@/lib/input-manager'
 import { SHOW_SWITCH_ID, showColor, showLabel, showOf } from '@/lib/studio/shows'
 
@@ -36,7 +32,7 @@ import { SHOW_SWITCH_ID, showColor, showLabel, showOf } from '@/lib/studio/shows
 export const SCENE_STATIONS: ReadonlySet<string> = new Set(['pacing'])
 
 /** The lit edge's width outside the plate, in metres (as the far plate's). */
-const EDGE_M = 0.035
+const EDGE_M = 0.014
 
 /** What a hit id does to the setting: the next state, and whether the pick should sound (a chip, a bar). Null: not a
  *  setting (the HEAR button), or an id this panel does not know. Pure, so the test can walk every button. */
@@ -54,7 +50,36 @@ export function hitAction(id: string, kind: PanelKind, s: PanelState, details: r
 /** A station's painter: paintFarPlate's signature and result (the content's end y in panel px). Fills o.hits with its PlateHits. */
 export type StationPainter = typeof paintFarPlate
 
-const noDrag = () => {}
+export const STATION_SCALE = 1.5
+const noPick = () => {}
+
+export function seekFraction(hit: PlateHit, u: number): number {
+  return Math.max(0, Math.min(1, (u * PANEL_WIDTH_PX - hit.x) / hit.w))
+}
+
+/** The moving parts sit over the static track. Neither takes a ray or repaints the board. */
+function Playhead({ id, height, hits }: { id: string; height: number; hits: { current: PlateHit[] } }) {
+  const fill = useRef<THREE.Mesh>(null), thumb = useRef<THREE.Mesh>(null)
+  useFrame(() => {
+    const bar = hits.current.find(hit => hit.id === 'seek')
+    if (!fill.current || !thumb.current || !bar) return
+    const pos = musicProgress(id) * bar.w
+    const x = bar.x - PANEL_WIDTH_PX / 2, y = height / 2 - bar.y - bar.h / 2
+    fill.current.position.set(x + pos / 2, y, 1)
+    fill.current.scale.x = pos
+    thumb.current.position.set(x + pos, y, 1.3)
+  })
+  return <group scale={1 / PANEL_PX_PER_M}>
+    <mesh ref={fill} raycast={noPick}>
+      <planeGeometry args={[1, 10]} />
+      <meshBasicMaterial color="#54e9ad" toneMapped={false} />
+    </mesh>
+    <mesh ref={thumb} raycast={noPick}>
+      <circleGeometry args={[9, 24]} />
+      <meshBasicMaterial color="#fff4cc" toneMapped={false} />
+    </mesh>
+  </group>
+}
 
 /** The plate's canvas size in pixels for a plate height. Each size gets its own canvas and its own CanvasTexture (Debugger,
  *  9 Dec): three's WebGL2 path gives a texture fixed-size storage on its first upload, and a texture resized in place kept the
@@ -64,9 +89,9 @@ export function plateCanvasSize(heightPx: number): [number, number] {
   return [PANEL_WIDTH_PX * PX_LIVE, heightPx * PX_LIVE]
 }
 
-/** A click on the plate is taken before the world's dismiss only while this station's own panel holds the input on top. */
+/** Walking controls take clicks directly. An open modal still owns its input. */
 export function plateTakesClick(id: string, canClick: boolean, openId: string | null, layers: readonly string[]): boolean {
-  return canClick && openId === id && layers[layers.length - 1] === STATION_PANEL_LAYER
+  return canClick && (layers.length === 0 && openId === null || openId === id && layers[layers.length - 1] === STATION_PANEL_LAYER)
 }
 
 export function StationScenePanel3D({ object, kind, canClickInteract, paint = paintFarPlate }: { object: SpatialWebObject; kind: PanelKind; canClickInteract: boolean; paint?: StationPainter }) {
@@ -82,17 +107,20 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
   const locked = useStudioStationLocked(object.id)
   const why = useStudioStationWhy(object.id)
   const keyName = useStudioStationKeyName(object.id)
-  const s = readPanel(kind, object.value, details)
+  const s = useMemo(() => readPanel(kind, station?.noAuto ? stationValue(station, object.value) : object.value, details),
+    [kind, station, object.value, details])
   const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
   const unscale = scale > 0 ? 1 / scale : 1
   const useKey = keyShort(controlCode('use'))
   const turnKey = keyShort(controlCode('focus'))
   const show = useOasisStore(st => st.spatialWebObjects.find(o => o.id === SHOW_SWITCH_ID)?.value)
-  const styleValue = useOasisStore(st => st.spatialWebObjects.find(o => o.id === 'studio-style')?.value)
+  const styleValue = useOasisStore(st => key === 'music' ? st.spatialWebObjects.find(o => o.id === 'studio-style')?.value : undefined)
   const previews = hasPreview(key) && status === 'works'
   const conversation = useOasisStore(st => key === 'diarization' && st.spatialWebObjects.some(o => o.id === STUDIO_IDS.shrine)
     && st.agentEngine.order.some(id => st.agentEngine.agents[id]?.owned))
-  const playing = useSyncExternalStore(subscribeStationPreview, () => stationPreviewPlaying() === object.id, () => false)
+  const previewLabel = useSyncExternalStore(subscribeStationPreview,
+    () => stationPreviewPlaying() === object.id ? stationPreviewLabel() : null, () => null)
+  const playing = previewLabel !== null
 
   // Setting it: the live panel's rules (StationPanel3D): a value only when it changes; a pick that sounds plays it.
   const latest = useRef(object.value)
@@ -105,43 +133,29 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
   const setAndHear = (next: PanelState, start: boolean) => {
     const plan = previews ? previewPlan(key, next, styleValue) : null
     const isPlaying = stationPreviewPlaying() === object.id
-    if (start && isPlaying && plan && stationPreviewLabel() === plan.label) { stopStationPreview(); return }
+    if (start && isPlaying && plan && stationPreviewLabel() === plan.label) {
+      // Pinning the currently automatic track changes its setting, not its playback position.
+      if (writePanel(kind, next) !== latest.current) set(next)
+      else stopStationPreview()
+      return
+    }
     set(next)
     if (plan && (start || isPlaying)) playStationPreview(object.id, plan)
     else if (isPlaying) stopStationPreview()
   }
-  const setAndHearRef = useRef(setAndHear)
-  setAndHearRef.current = setAndHear
-
-  // While it has the mouse: E or Esc gives it back; the arrows step it; F the quick change; P hears it.
-  useEffect(() => {
-    if (!open) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.repeat && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-      const cur = () => readPanel(kind, latest.current, details)
-      let handled = true
-      if (event.key === 'Escape' || matchesControl(event.code, 'use')) closeStationPanel()
-      else if (matchesControl(event.code, 'focus')) quickChangePanel(object.id)
-      else if (event.key === 'ArrowUp') setAndHearRef.current(keyStep(kind, cur(), 'up', details, noAuto), false)
-      else if (event.key === 'ArrowDown') setAndHearRef.current(keyStep(kind, cur(), 'down', details, noAuto), false)
-      else if (event.key === 'ArrowRight') setAndHearRef.current(keyStep(kind, cur(), 'right', details, noAuto), false)
-      else if (event.key === 'ArrowLeft') setAndHearRef.current(keyStep(kind, cur(), 'left', details, noAuto), false)
-      else if (event.code === 'KeyP' && previews) toggleStationPreview(object.id, previewPlan(key, cur(), styleValue))
-      else handled = false
-      if (handled) { event.preventDefault(); event.stopImmediatePropagation() }
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, kind, object.id])
-  useEffect(() => () => { if (stationPanelOpen() === object.id) closeStationPanel() }, [object.id])
   useEffect(() => () => { if (stationPreviewPlaying() === object.id) stopStationPreview() }, [object.id])
+  // Only react to a changed setting. With RMB held, the press is a pointermove. React can
+  // commit the audio store's notification before it commits that press's setting.
+  const selectedClip = previews ? previewPlan(key, s, styleValue)?.label : undefined
+  useEffect(() => {
+    if (previews && stationPreviewPlaying() === object.id && stationPreviewLabel() !== selectedClip) stopStationPreview()
+  }, [previews, selectedClip, object.id])
 
   // The painting: the far plate's model, near or not, with its hits; its height follows what it paints.
   const model = useMemo<FarPlateModel>(() => ({
     stationKey: key,
-    title: object.label || station?.label || '',
-    accent,
+    title: key === 'pacing' || key === 'sfx' ? station!.label : object.label || station?.label || '',
+    accent: s.mode === 'off' ? '#9ca3af' : accent,
     kind,
     state: s,
     details,
@@ -152,33 +166,19 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
     why: why || '',
     needsKey: keyName || undefined,
     explain: stationExplain(key),
-    tag: show !== undefined ? { label: showLabel(showOf(show)), color: showColor(showOf(show)) } : null,
+    tag: show !== undefined && show !== 'studio-intro' ? { label: showLabel(showOf(show)), color: showColor(showOf(show)) } : null,
     ms: station?.ms ? { value: `${msOf(s, station.ms)} ms`, line: msLine(s, station.ms) } : null,
     playing,
+    previewLabel,
+    styleValue,
     conversation,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [key, object.label, object.value, station, accent, kind, details, locked, why, keyName, show, playing, status, conversation])
-  const [hover, setHover] = useState<string | null>(null)
+  }), [key, object.label, s, station, accent, kind, details, noAuto, locked, why, keyName, show, playing, previewLabel, styleValue, status, conversation])
+  const [hover, setHover] = useState<PlateHit | undefined>()
   const [heightPx, setHeightPx] = useState(560)
   const hits = useRef<PlateHit[]>([])
-  // Its clicks reach the plate before CameraController's canvas listener pops the panel's layer (Merge Kid, 9 Dec: the
-  // plate closed on its first click). Boards' hook, shared with the Rules editor; nothing to drag here, so no cancel.
-  // The hook reads its group at the click, and this one hands it the plate only while THIS station's panel holds the
-  // input on top (Merge Kid's second hold): with no panel open the world and Fiber see the click as before (the lock,
-  // the press), and with another panel or layer on top a click on the plate still dismisses it.
   const plate = useRef<THREE.Group>(null)
-  // Clicks on the plate: always while its own panel is open (E freed the mouse for it, as the HTML panel's buttons did), and
-  // otherwise only where the world lets meshes take clicks (RP1, read-only). Before 9 Dec the open panel ignored every click in
-  // normal play (canClickInteract alone), so only the keys worked: the walking click run 3/4 found no hover and no press.
-  const clickable = canClickInteract || open
-  const canClick = useRef(clickable)
-  canClick.current = clickable
-  const claim = useMemo(() => ({
-    get current() {
-      return plateTakesClick(object.id, canClick.current, stationPanelOpen(), useInputManager.getState()._uiLayerStack) ? plate.current : null
-    },
-  }), [object.id])
-  useStudioSceneEvents(claim, noDrag)
+  const face = useRef<THREE.Mesh>(null)
+  const clickable = canClickInteract || open || !stationPanelOpen()
   const scene = useThree(st => st.scene), getThree = useThree(st => st.get)
   /** A scene object in front of the plate keeps its click (the hook's own test, on the plate whether claimed or not). */
   const ownsRay = (ray: THREE.Ray) => {
@@ -205,6 +205,7 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
   // words and its height are Inter's, not a fallback's.
   const fontReady = useStudioSceneFont()
   const lit = near || open
+  // The plaque is painted once into the base. Distance and hover change only the meshes.
   // A layout effect: painted before the frame that uploads it.
   useLayoutEffect(() => {
     if (!canvas || !texture) return
@@ -213,14 +214,14 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     const found: PlateHit[] = []
-    const end = paint(ctx, model, heightPx, { near: lit, hover, hits: found, open, px: PX_LIVE, keys: { use: useKey, focus: turnKey } })
+    const end = paint(ctx, model, heightPx, { near: true, hits: found, px: PX_LIVE, keys: { use: useKey, focus: turnKey } })
     hits.current = found
     const want = plateHeight(end)
     if (Math.abs(want - heightPx) > 1) { setHeightPx(want); return }   // painted again at its own height
     texture.needsUpdate = true
-  }, [model, heightPx, lit, hover, open, canvas, texture, useKey, turnKey, paint, fontReady])
+  }, [model, heightPx, canvas, texture, useKey, turnKey, paint, fontReady])
 
-  // The edge in its colour while E and F act on it, pulsing while its preview plays.
+  // The edge in its colour while in reach, pulsing while its preview plays.
   const edgeMaterial = useRef<THREE.MeshBasicMaterial>(null)
   useFrame(({ clock }) => {
     const m = edgeMaterial.current
@@ -229,72 +230,80 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
     if (m.opacity !== opacity) m.opacity = opacity
   })
   const w = PANEL_WIDTH_PX / PANEL_PX_PER_M, h = heightPx / PANEL_PX_PER_M
-  const band = useMemo(() => {
-    const shape = new THREE.Shape()
-    const W2 = w / 2 + EDGE_M, H2 = h / 2 + EDGE_M
-    shape.moveTo(-W2, -H2); shape.lineTo(W2, -H2); shape.lineTo(W2, H2); shape.lineTo(-W2, H2); shape.lineTo(-W2, -H2)
-    const hole = new THREE.Path()
-    hole.moveTo(-w / 2, -h / 2); hole.lineTo(-w / 2, h / 2); hole.lineTo(w / 2, h / 2); hole.lineTo(w / 2, -h / 2); hole.lineTo(-w / 2, -h / 2)
-    shape.holes.push(hole)
-    return new THREE.ShapeGeometry(shape)
-  }, [w, h])
+  const band = useMemo(() => edgeBand(w, h, EDGE_M), [w, h])
   useEffect(() => () => { band.dispose() }, [band])
 
   /** The hit under a pointer on the plane (its uv -> panel pixels). */
-  const hitAt = (event: ThreeEvent<PointerEvent | MouseEvent>): PlateHit | null => {
-    const uv = event.uv
-    if (!uv) return null
+  const hitAt = (uv: THREE.Vector2 | undefined) => {
+    if (!uv) return
     const x = uv.x * PANEL_WIDTH_PX, y = (1 - uv.y) * heightPx
-    return hits.current.find(t => x >= t.x && x <= t.x + t.w && y >= t.y && y <= t.y + t.h) ?? null
+    return hits.current.find(t => x >= t.x && x <= t.x + t.w && y >= t.y && y <= t.y + t.h)
   }
-  /** At the moment of the press, not as last rendered (Merge Kid, 9 Dec: with a layer above Pacing, an unclaimed click pops both
-   *  layers in CameraController and can reach Fiber before React commits the close): in normal play the press counts only while
-   *  Pacing's own panel holds the input on top right now. */
-  const pressable = () => canClickInteract || plateTakesClick(object.id, true, stationPanelOpen(), useInputManager.getState()._uiLayerStack)
-  const press = (event: ThreeEvent<MouseEvent>) => {
-    if (!pressable() || !ownsRay(event.ray)) return
-    event.stopPropagation()
-    const t = hitAt(event)
+  const actAt = (uv: THREE.Vector2 | undefined) => {
+    const t = hitAt(uv)
     if (!t) return
+    if (t.id === 'keychain') { quickChangePanel(object.id); return }
     if (t.id === 'conversation' && conversation) {
       closeStationPanel()
       window.dispatchEvent(new Event('oasis:studio-conversation'))
       return
     }
-    if (t.id === 'hear') { if (playing) stopStationPreview(); else toggleStationPreview(object.id, previewPlan(key, s, styleValue)); return }
-    if (keyName && status === 'works') { quickChangePanel(object.id); return }   // NEEDS A KEY: F's keychain
+    if (t.id === 'seek' && uv) { seekMusic(object.id, previewPlan(key, s, styleValue), seekFraction(t, uv.x)); return }
+    if (t.id.startsWith('effect:')) { toggleStationPreview(object.id, effectPreview(t.id.slice(7))); return }
+    if (t.id === 'hear') {
+      // Stop belongs to the audio already playing, even while the rendered selection is catching up.
+      if (stationPreviewPlaying() === object.id) stopStationPreview()
+      else playStationPreview(object.id, previewPlan(key, s, styleValue))
+      return
+    }
     const act = hitAction(t.id, kind, s, details, station?.ms)
     if (act) setAndHear(act.next, act.start && previews)
   }
+  useBoardFace(face, hit => actAt(hit.uv), texture ? heightPx : undefined)
+  useLayoutEffect(() => {
+    const mesh = face.current
+    if (!mesh) return
+    // The F/glow poll checks just the two face triangles. Presses keep the separate full visibility check.
+    const ray = new THREE.Raycaster()
+    return registerPanelAim(object.id, (origin, dx, dy, dz) => {
+      for (let node: THREE.Object3D | null = mesh; node; node = node.parent) if (!node.visible) return
+      ray.ray.origin.fromArray(origin)
+      ray.ray.direction.set(dx, dy, dz)
+      return ray.intersectObject(mesh, false)[0]?.distance
+    })
+  }, [object.id, texture])
+  // Touch and VR reach the mesh through Fiber. A desktop press has already consumed its click.
+  const press = (event: ThreeEvent<MouseEvent>) => {
+    if (boardPressRouted(event.nativeEvent)) return
+    if (!plateTakesClick(object.id, true, stationPanelOpen(), useInputManager.getState()._uiLayerStack) || !ownsRay(event.ray)) return
+    event.stopPropagation()
+    actAt(event.uv)
+  }
   const move = (event: ThreeEvent<PointerEvent>) => {
     if (!clickable) return
-    const id = hitAt(event)?.id ?? null
-    if (id !== hover) setHover(id)
-    if (typeof document !== 'undefined') document.body.style.cursor = id ? 'pointer' : ''
+    const hit = hitAt(event.uv)
+    setHover(hit)
+    document.body.style.cursor = hit ? 'pointer' : ''
   }
-  const leave = () => { if (hover) setHover(null); if (typeof document !== 'undefined') document.body.style.cursor = '' }
-  useEffect(() => () => { if (typeof document !== 'undefined') document.body.style.cursor = '' }, [])
-  // Closed (E, Esc, a click on the world) with the pointer still over a button: the highlight and the hand go with it, not
-  // only at the next pointer-out (Merge Kid, 9 Dec).
-  useEffect(() => {
-    if (clickable) return
-    setHover(null)
-    if (typeof document !== 'undefined' && document.body.style.cursor === 'pointer') document.body.style.cursor = ''
-  }, [clickable])
+  const leave = () => { setHover(undefined); document.body.style.cursor = '' }
+  useEffect(() => () => { document.body.style.cursor = '' }, [])
 
   if (!texture) return null
   return (
     <group scale={[unscale, unscale, unscale]}>
-      <group position={[PANEL_LOCAL.x, PANEL_LOCAL.y - object.position[1], PANEL_LOCAL.z]} rotation={[-PANEL_TILT_RAD, 0, 0]}>
+      <group position={[PANEL_LOCAL.x, Math.max(PANEL_LOCAL.y, h * STATION_SCALE / 2 + 0.14) - object.position[1], PANEL_LOCAL.z]}
+        scale={STATION_SCALE} rotation={[-PANEL_TILT_RAD, 0, 0]}>
         {/* The clickable face alone is the plate the click claim and the press test look for (Merge Kid, 9 Dec): a ray from
             behind meets the back first, which is not in it, so a click from behind stays the world's. */}
         <group ref={plate}>
-          <mesh onClick={press} onPointerMove={move} onPointerOut={leave} userData={{ studioPanel: object.id }}>
+          <mesh ref={face} onClick={press} onPointerMove={move} onPointerOut={leave} userData={{ studioPanel: object.id }}>
             <planeGeometry args={[w, h]} />
-            <meshBasicMaterial map={texture} transparent toneMapped={false} side={THREE.FrontSide} />
+            <meshBasicMaterial color={lit ? '#ffffff' : '#cfcbc2'} map={texture} transparent toneMapped={false} side={THREE.FrontSide} />
           </mesh>
+          {hover && hits.current.includes(hover) && <BoardHover hit={hover} height={heightPx} />}
+          {key === 'music' && playing && <Playhead id={object.id} height={heightPx} hits={hits} />}
           <mesh visible={lit || playing} geometry={band} position={[0, 0, 0.002]}>
-            <meshBasicMaterial ref={edgeMaterial} color={accent} transparent toneMapped={false} side={THREE.FrontSide} />
+            <meshBasicMaterial ref={edgeMaterial} color={model.accent} transparent toneMapped={false} side={THREE.FrontSide} />
           </mesh>
         </group>
         {/* The back (the look sheet, Architect 9 Dec): a 3 cm walnut slab behind the face, four brass rivets, no words. */}
@@ -311,9 +320,4 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
       </group>
     </group>
   )
-}
-
-/** The level steps a Pacing-like panel offers, for the test: off, then its steps. */
-export function levelIds(details: readonly string[]): string[] {
-  return ['level:off', ...levelSteps(details).map(x => `level:${x}`)]
 }

@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
   try {
-    return NextResponse.json(await keychainSnapshot({ fresh: request.nextUrl.searchParams.get('fresh') === '1' }), { headers: NO_STORE })
+    return NextResponse.json(await keychainSnapshot({ preview: true, fresh: request.nextUrl.searchParams.get('fresh') === '1' }), { headers: NO_STORE })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message.slice(0, 200) : 'keychain failed' }, { status: 500 })
   }

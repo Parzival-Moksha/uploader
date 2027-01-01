@@ -80,12 +80,12 @@ export class Journal {
     return { at: typeof p.run.aliveAt === 'number' ? p.run.aliveAt : p.run.startedAt, planned: false, reason: null };
   }
 
-  save() {
+  save({ flush = false } = {}) {
     if (!this.file) return;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.data));
+      fs.writeFileSync(tmp, JSON.stringify(this.data), { flush });
       fs.renameSync(tmp, this.file);
       this.failed = null;
     } catch (e) {
@@ -173,19 +173,40 @@ export class Journal {
   // ---------------------------------------------------------------- telegram (telegram.js)
   /** An update taken from the bot, kept until it is handled: the bot never gives it out twice. */
   telegramTook(update) {
-    if (this.data.telegram.inbox.some((u) => u.update_id === update.update_id)) return;
-    this.data.telegram.inbox.push({ ...update, tries: 0 });
-    this.save();
+    if (!this.data.telegram.inbox.some((u) => this.isTelegramUpdate(u, update.update_id, update.outsideReceiver))) {
+      this.data.telegram.inbox.push({ ...update, tries: 0 });
+    }
+    this.save({ flush: true });
+    return !this.failed;
   }
 
-  telegramHandled(updateId) {
-    const left = this.data.telegram.inbox.filter((u) => u.update_id !== updateId);
+  isTelegramUpdate(update, id, receiver) {
+    return update.update_id === id
+      && update.outsideReceiver?.bot === receiver?.bot
+      && update.outsideReceiver?.chat === receiver?.chat;
+  }
+
+  telegramHandled(updateId, receiver) {
+    const left = this.data.telegram.inbox.filter((u) => !this.isTelegramUpdate(u, updateId, receiver));
     if (left.length === this.data.telegram.inbox.length) return;
     this.data.telegram.inbox = left;
     this.save();
   }
 
   /** Updates the last run took but never finished handling, oldest first; each call counts a try. */
+  /** Keep receipts for updates that could replay from either the current journal or the last disk write. */
+  telegramRetainedIds() {
+    const ids = new Set(this.data.telegram.inbox.map((u) => u.update_id));
+    if (!this.file) return ids;
+    let disk;
+    try { disk = JSON.parse(fs.readFileSync(this.file, 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') return ids; throw error; }
+    for (const update of disk.telegram.inbox) ids.add(update.update_id);
+    return ids;
+  }
+
+  telegramPending() { return this.data.telegram.inbox.map((u) => ({ ...u })); }
+
   telegramLeft() {
     const list = this.data.telegram.inbox.map((u) => ({ ...u }));
     for (const u of this.data.telegram.inbox) u.tries = (u.tries || 0) + 1;

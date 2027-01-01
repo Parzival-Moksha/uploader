@@ -16,6 +16,8 @@ export interface KeptRecording {
   lastChunkAt: number
   mime: string
   priority?: 'now' | 'later'
+  /** Keep recovered audio on this machine if Local was chosen or the original choice was still pending. */
+  localOnly?: boolean
   /** recording: it was still being recorded when the page went (interrupted); unsent: stopped, not sent yet. */
   state: KeptState
   durationMs: number
@@ -138,19 +140,19 @@ export function keepBegin(r: KeptRecording): Promise<void> {
   })
 }
 
-export function keepChunk(id: string, seq: number, data: Blob, at: number): Promise<void> {
+export function keepChunk(id: string, seq: number, data: Blob, at: number, localOnly: boolean): Promise<void> {
   return inOrder(id, async () => {
     const db = await openDb()
     const tx = db.transaction([RECORDINGS, CHUNKS], 'readwrite')
     tx.objectStore(CHUNKS).put({ id, seq, data, at })
     const store = tx.objectStore(RECORDINGS)
     const get = store.get(id)
-    get.onsuccess = () => { if (get.result) store.put({ ...get.result, lastChunkAt: at }) }
+    get.onsuccess = () => { if (get.result) store.put({ ...get.result, lastChunkAt: at, localOnly }) }
     await done(tx)
   })
 }
 
-export function keepUpdate(id: string, patch: Partial<Pick<KeptRecording, 'state' | 'durationMs' | 'missionTranscript' | 'missionStartedAt' | 'missionDraftRecovery'>>): Promise<void> {
+export function keepUpdate(id: string, patch: Partial<Pick<KeptRecording, 'state' | 'durationMs' | 'localOnly' | 'missionTranscript' | 'missionStartedAt' | 'missionDraftRecovery'>>): Promise<void> {
   return inOrder(id, async () => {
     const db = await openDb()
     const tx = db.transaction(RECORDINGS, 'readwrite')

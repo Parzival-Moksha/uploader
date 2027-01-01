@@ -7,7 +7,7 @@ import { create } from 'zustand'
 import { slideDeckSlides, worldSettled } from './presentation-mode'
 import { departureMotion, type MotionKind } from './slide-doorway'
 import { resolveMotion } from './powerpoint-presets'
-import { finishFlight, stepDeck, DECK_AT_REST, type DeckStep } from './slide-doorway'
+import { cancelFlight, finishFlight, stepDeck, DECK_AT_REST, type DeckStep } from './slide-doorway'
 import { placeFor, placeMode } from './slide-place'
 import { useOasisStore } from '@/store/oasisStore'
 
@@ -31,6 +31,7 @@ interface SlideShow {
   reset: (worldKey: string) => void
   step: (direction: 1 | -1, count: number, seconds: number, now: number) => void
   finish: (gen: number) => void
+  cancel: (gen: number) => void
   setSky: (skyId: string | null) => void
   setVeil: (veil: number) => void
 }
@@ -50,6 +51,7 @@ export const useSlideShow = create<SlideShow>(set => ({
     return { deck: stepDeck(state.deck, count, direction, seconds, kind, now) }
   }),
   finish: gen => set(state => ({ deck: finishFlight(state.deck, gen), veil: 0 })),
+  cancel: gen => set(state => ({ deck: cancelFlight(state.deck, gen), veil: 0 })),
   setSky: skyId => set(state => (state.skyId === skyId ? state : { skyId })),
   setVeil: veil => set(state => (state.veil === veil ? state : { veil })),
 }))

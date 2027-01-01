@@ -7,7 +7,8 @@
 
 'use client'
 
-import { useState, useRef, useCallback, useEffect } from 'react'
+import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { isFixedStudioBoard } from '@/lib/studio/fixed-board'
 import { createPortal } from 'react-dom'
 import { useConjure } from '../../hooks/useConjure'
 import { useOasisStore } from '../../store/oasisStore'
@@ -27,6 +28,7 @@ import { awardXp } from '../../hooks/useXp'
 import { ModelPreviewPanel, CraftedPreviewPanel } from './ModelPreview'
 import { generateSingleCraftedThumbnail, useCraftedThumbnailGenerator, useCatalogThumbnailGenerator, usePortalThumbnailGenerator } from '../../hooks/useThumbnailGenerator'
 import { usePricing, getConjurePriceKey } from '../../hooks/usePricing'
+import { CRAFT_INTERRUPT_HEADER, craftStreamEnd, craftStopLine } from '../../lib/craft-limits'
 import { extractPartialCraftData } from '../../lib/craft-stream'
 import { beginCraft } from '../../lib/craft-activity'
 import { addToSceneLibrary, getSceneLibrary } from '../../lib/forge/scene-library'
@@ -63,7 +65,7 @@ import { MusicBody } from './spelltabs/bodies/MusicBody'
 import { VideoBody } from './spelltabs/bodies/VideoBody'
 import { functionalThumbnail, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
 import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
-import { CRAFT_MODEL_OPTIONS } from '../../lib/craft-models'
+import { CRAFT_MODEL_OPTIONS, craftChoices, isSubscription } from '../../lib/craft-models'
 import { REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, spellTileSrc, type SpellId } from '../../lib/spellbook'
 import { useFeatureKey } from '../../lib/feature-keys-client'
 import { isLocalOasisPage } from '../../lib/oasis-profile'
@@ -1407,7 +1409,8 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
   const placedCatalogAssets = useOasisStore(s => s.placedCatalogAssets)
   const portalGates = useOasisStore(s => s.portalGates)
   const removePortalGate = useOasisStore(s => s.removePortalGate)
-  const spatialWebObjects = useOasisStore(s => s.spatialWebObjects)
+  const functionalObjects = useOasisStore(s => s.spatialWebObjects)
+  const spatialWebObjects = useMemo(() => functionalObjects.filter(object => !isFixedStudioBoard(object)), [functionalObjects])
   const removeSpatialWebObject = useOasisStore(s => s.removeSpatialWebObject)
   const removeCatalogAsset = useOasisStore(s => s.removeCatalogAsset)
   const placedAgentWindows = useOasisStore(s => s.placedAgentWindows)
@@ -1664,7 +1667,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
     try {
       const res = await fetch(`${OASIS_BASE}/api/craft/stream`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', [CRAFT_INTERRUPT_HEADER]: 'rs' },
         body: JSON.stringify({ prompt: iterativePrompt, model: craftModel }),
       })
 
@@ -1687,12 +1690,14 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
       const decoder = new TextDecoder()
       let accumulated = ''
       let lastObjectCount = 0
+      let interrupted = false
 
       while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
+        let chunk: ReadableStreamReadResult<Uint8Array>
+        try { chunk = await reader.read() } catch { interrupted = true; break }
+        if (chunk.done) break
 
-        accumulated += decoder.decode(value, { stream: true })
+        accumulated += decoder.decode(chunk.value, { stream: true })
 
         // Extract complete objects from the partial JSON stream
         const partial = extractPartialCraftData(accumulated)
@@ -1710,7 +1715,9 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
       }
 
       // ░▒▓ FINALIZE — stream complete, do the post-craft housekeeping ▓▒░
-      const finalParsed = extractPartialCraftData(accumulated)
+      const end = craftStreamEnd(accumulated)
+      interrupted ||= end.interrupted
+      const finalParsed = extractPartialCraftData(end.text)
       const finalScene: CraftedScene = {
         id: sceneId,
         name: finalParsed.name || 'Unnamed Scene',
@@ -1723,8 +1730,11 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
       if (finalParsed.objects.length === 0) {
         // LLM returned garbage — remove the placeholder
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
-        throw new Error('LLM returned no valid objects')
+        throw new Error(interrupted ? 'The build was interrupted before the first piece arrived.' : 'LLM returned no valid objects')
       }
+
+      if (end.timedOut) showNotice(craftStopLine('time'), 'info')
+      else if (interrupted) setError('The build was interrupted. The pieces built so far were kept.')
 
       // Final update with cleaned data
       updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects, position: finalScene.position })
@@ -2157,6 +2167,9 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
               style={{ backgroundImage: 'none' }}
               title="LLM model for crafting + terrain"
             >
+              {craftChoices.filter(m => m.id === craftModel && !CRAFT_MODEL_OPTIONS.includes(m)).map(m => (
+                <option key={m.id} value={m.id}>{m.label} · {isSubscription(m.provider) ? 'Subscription' : 'API'}</option>
+              ))}
               {CRAFT_MODEL_OPTIONS.map(model => (
                 <option key={model.id} value={model.id}>{model.label}</option>
               ))}

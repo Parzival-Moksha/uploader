@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { KitButton, KitCard, KitChip, KitTextField, KitToggle } from '@/components/ui-kit'
 import type { OnlineControls, OnlineWorld, Visibility, WorldOptions } from './online-ui'
-import { ONLINE_SPEAK, type OnlineSpeak } from '@/lib/collab/collab-online-types'
+import { ONLINE_SPEAK, ONLINE_VOICE, type OnlineSpeak, type OnlineVoice } from '@/lib/collab/collab-online-types'
 import {
   cleanText,
   deleteConfirmInputLabel,
@@ -18,6 +18,12 @@ import { useCollabSession } from '@/lib/collab/collab-session'
 import { withoutModel } from '@/lib/collab/online-world-upload'
 import { useOasisStore } from '@/store/oasisStore'
 
+const visibilityLabel: Record<Visibility, string> = {
+  private: 'Private',
+  unlisted: 'With link',
+  public: 'Public',
+}
+
 const visibilityHint: Record<Visibility, string> = {
   private: 'Only you and guests you invite can enter.',
   unlisted: 'Anyone with the code or link can find this world.',
@@ -26,9 +32,173 @@ const visibilityHint: Record<Visibility, string> = {
 
 const speakLabel: Record<OnlineSpeak, string> = { everyone: 'Everyone', owner: 'Only me', nobody: 'Nobody' }
 const speakHint: Record<OnlineSpeak, string> = {
+  everyone: 'Everyone in this world can write in text chat.',
+  owner: 'Only you and your agents can write in text chat.',
+  nobody: 'Nobody can write in text chat here, including you.',
+}
+
+/** A server without a voice rule of its own: this one rule decides who writes and who speaks. */
+const speakForBothHint: Record<OnlineSpeak, string> = {
   everyone: 'Everyone can write. The visitor setting below controls who can speak.',
   owner: 'Only you and your agents can write. Only you can speak.',
   nobody: 'Nobody can write or speak here, including you.',
+}
+
+const voiceLabel: Record<OnlineVoice, string> = {
+  everyone: 'Everyone',
+  installed: 'People with the Oasis installed',
+  owner: 'Only me',
+  nobody: 'Nobody',
+}
+const voiceHint: Record<OnlineVoice, string> = {
+  everyone: 'Everyone in this world can talk by voice. Everybody who can come in can always listen.',
+  installed: 'People with the Oasis installed can talk by voice. Everybody who can come in can always listen.',
+  owner: 'Only you can talk by voice. Everybody who can come in can always listen.',
+  nobody: 'Nobody can talk by voice here, including you. Everybody who can come in can always listen.',
+}
+
+export interface OnlineWorldSettingsFieldsProps {
+  name: string
+  onNameChange: (next: string) => void
+  visibility: Visibility
+  onVisibilityChange: (next: Visibility) => void
+  anyoneCanEdit: boolean
+  onAnyoneCanEditChange: (next: boolean) => void
+  pvpEnabled: boolean
+  onPvpEnabledChange: (next: boolean) => void
+  speak?: OnlineSpeak
+  onSpeakChange: (next: OnlineSpeak) => void
+  /** Missing when the server has one rule for text and voice together. */
+  voice?: OnlineVoice
+  onVoiceChange: (next: OnlineVoice) => void
+  visitorVoice: boolean
+  onVisitorVoiceChange: (next: boolean) => void
+  /** Existing online world being edited; omit when creating or putting a local world online. */
+  editingWorld?: Pick<OnlineWorld, 'hasPassword'>
+  removePassword?: boolean
+  onRemovePasswordChange?: (next: boolean) => void
+  passwordInvalid: boolean
+  passwordHintText: string
+  onPasswordChange: (raw: string) => void
+}
+
+/** Shared online world settings fields used by both OnlineWorldSettings and ImportLocalWorldMenu. */
+export function OnlineWorldSettingsFields({
+  name,
+  onNameChange,
+  visibility,
+  onVisibilityChange,
+  anyoneCanEdit,
+  onAnyoneCanEditChange,
+  pvpEnabled,
+  onPvpEnabledChange,
+  speak,
+  onSpeakChange,
+  voice,
+  onVoiceChange,
+  visitorVoice,
+  onVisitorVoiceChange,
+  editingWorld,
+  removePassword = false,
+  onRemovePasswordChange,
+  passwordInvalid,
+  passwordHintText,
+  onPasswordChange,
+}: OnlineWorldSettingsFieldsProps) {
+  const speakTitle = voice ? 'Text chat — who can write?' : 'Who may write and speak here'
+  return (
+    <>
+      <div className="online-pair">
+        <KitTextField label="World name" maxLength={64} value={name} onChange={e => onNameChange(e.target.value)} required />
+        {!removePassword && (
+          <KitTextField
+            label={editingWorld?.hasPassword ? 'Replace password' : 'Room password (optional)'}
+            type="password"
+            autoComplete="new-password"
+            placeholder={editingWorld?.hasPassword ? 'Leave blank to keep it' : 'No password'}
+            aria-invalid={passwordInvalid}
+            onChange={e => onPasswordChange(e.target.value)}
+            hint={passwordHintText || undefined}
+          />
+        )}
+      </div>
+      {passwordInvalid && <div role="alert">Use at most 128 characters for the password.</div>}
+      {editingWorld && <p className="kit-hint">Changing or removing the password also makes a new code. Links with the old code stop working.</p>}
+      {editingWorld?.hasPassword && onRemovePasswordChange && (
+        <KitToggle
+          name="Remove password"
+          label="Remove password"
+          checked={removePassword}
+          onChange={onRemovePasswordChange}
+        />
+      )}
+      <div className="online-section space-y-1">
+        <h4 className="kit-label">Who can come in</h4>
+        <div className="online-actions" role="group" aria-label="Who can come in">
+          {(['private', 'unlisted', 'public'] as const).map(v => (
+            <KitChip key={v} pressed={visibility === v} onClick={() => onVisibilityChange(v)}>
+              {visibilityLabel[v]}
+            </KitChip>
+          ))}
+        </div>
+        <div className="kit-hint">{visibilityHint[visibility]}</div>
+      </div>
+      <div className="online-section space-y-2">
+        <h4 className="kit-label">Player permissions</h4>
+        <div className="online-pair">
+          <KitToggle
+            checked={anyoneCanEdit}
+            onChange={onAnyoneCanEditChange}
+            name="Anyone can edit"
+            label="Anyone can edit"
+            hint={anyoneCanEdit ? 'Visitors can change this world.' : 'Only you can build here.'}
+          />
+          <KitToggle
+            checked={pvpEnabled}
+            onChange={onPvpEnabledChange}
+            name="Fighting (PvP)"
+            label="Fighting (PvP)"
+            hint={pvpEnabled ? 'Players can fight. Knocked down for six seconds, nothing is lost.' : 'Combat spells are off here.'}
+          />
+        </div>
+      </div>
+      {speak && (
+        <div className="online-section space-y-1" data-online-speak={speak}>
+          <h4 className="kit-label">{speakTitle}</h4>
+          <div className="online-actions" role="group" aria-label={speakTitle}>
+            {ONLINE_SPEAK.map(who => (
+              <KitChip key={who} pressed={speak === who} onClick={() => onSpeakChange(who)}>
+                {speakLabel[who]}
+              </KitChip>
+            ))}
+          </div>
+          <div className="kit-hint">{(voice ? speakHint : speakForBothHint)[speak]}</div>
+          {!voice && (
+            <KitToggle
+              name="Visitors may talk"
+              label="Visitors may talk"
+              checked={visitorVoice}
+              onChange={onVisitorVoiceChange}
+              hint="When voice is on, people with the installed Oasis may speak; visitors in a browser only listen until you switch this on."
+            />
+          )}
+        </div>
+      )}
+      {voice && (
+        <div className="online-section space-y-1" data-online-voice={voice}>
+          <h4 className="kit-label">Voice — who can talk?</h4>
+          <div className="online-actions" role="group" aria-label="Voice — who can talk?">
+            {ONLINE_VOICE.map(who => (
+              <KitChip key={who} pressed={voice === who} onClick={() => onVoiceChange(who)}>
+                {voiceLabel[who]}
+              </KitChip>
+            ))}
+          </div>
+          <div className="kit-hint">{voiceHint[voice]}</div>
+        </div>
+      )}
+    </>
+  )
 }
 
 export function OnlineWorldSettings({ world, worlds = [], controls, close, focusDelete }: {
@@ -42,8 +212,9 @@ export function OnlineWorldSettings({ world, worlds = [], controls, close, focus
   const [visibility, setVisibility] = useState<Visibility>(world?.visibility ?? 'private')
   const [anyoneCanEdit, setEdit] = useState(world?.anyoneCanEdit ?? false)
   const [pvpEnabled, setPvp] = useState(world?.pvpEnabled ?? false)
-  const [visitorVoice, setVisitorVoice] = useState(world?.visitorVoice === true)
   const [speak, setSpeak] = useState(world?.speak)
+  const [voice, setVoice] = useState<OnlineVoice | undefined>(world?.voice)
+  const [visitorVoice, setVisitorVoice] = useState(world?.visitorVoice === true)
   const [remove, setRemove] = useState(false)
   const [invalid, mark] = useState(false)
   const [hint, setHint] = useState(passwordHint(''))
@@ -51,7 +222,8 @@ export function OnlineWorldSettings({ world, worlds = [], controls, close, focus
   if (world && !world.owned) return null
   if (world && original && (original.name !== world.name || original.visibility !== world.visibility ||
     original.hasPassword !== world.hasPassword || original.pvpEnabled !== world.pvpEnabled ||
-    original.anyoneCanEdit !== world.anyoneCanEdit || original.speak !== world.speak || !!original.visitorVoice !== !!world.visitorVoice)) {
+    original.anyoneCanEdit !== world.anyoneCanEdit || original.speak !== world.speak ||
+    original.voice !== world.voice || !!original.visitorVoice !== !!world.visitorVoice)) {
     return (
       <KitCard role="status" className="space-y-2">
         <p>These settings changed while the panel was open. Reopen Settings to see the latest values.</p>
@@ -64,7 +236,15 @@ export function OnlineWorldSettings({ world, worlds = [], controls, close, focus
       <form autoComplete="off" className="space-y-3" onSubmit={async event => {
         event.preventDefault()
         if (controls.busy) return
-        const options: WorldOptions = { name, visibility, anyoneCanEdit, pvpEnabled, speak, visitorVoice }
+        const options: WorldOptions = {
+          name,
+          visibility,
+          anyoneCanEdit,
+          pvpEnabled,
+          speak,
+          voice,
+          visitorVoice: voice ? voice === 'everyone' : visitorVoice,
+        }
         const field = event.currentTarget.querySelector<HTMLInputElement>('input[type=password]')
         if (field && roomPassword(field.value) === null) { mark(true); field.focus(); return }
         const action = worldCommand(options, world, field?.value ?? '', remove)
@@ -77,42 +257,28 @@ export function OnlineWorldSettings({ world, worlds = [], controls, close, focus
       }}>
         <h3 className="kit-label">{world ? 'World settings' : 'New Online World'}</h3>
         <fieldset disabled={controls.busy} className="min-w-0 space-y-3">
-          <div className="online-pair">
-            <KitTextField label="World name" maxLength={64} value={name} onChange={e => setName(e.target.value)} required />
-            {!remove && <KitTextField label={world?.hasPassword ? 'Replace password' : 'Room password (optional)'}
-              type="password" autoComplete="new-password" placeholder={world?.hasPassword ? 'Leave blank to keep it' : 'No password'}
-              aria-invalid={invalid} onChange={e => { mark(false); setHint(passwordHint(e.target.value)) }} hint={hint} />}
-          </div>
-          {invalid && <div role="alert">Use at most 128 characters for the password.</div>}
-          {world && <p className="kit-hint">Changing or removing the password also makes a new code. Links with the old code stop working.</p>}
-          {world?.hasPassword && <KitToggle name="Remove password" label="Remove password" checked={remove}
-            onChange={next => { mark(false); setHint(passwordHint('')); setRemove(next) }} />}
-          <div className="online-section space-y-1">
-            <h4 className="kit-label">Visibility</h4>
-            <div className="online-actions" role="group" aria-label="Visibility">
-              {(['private', 'unlisted', 'public'] as const).map(v =>
-                <KitChip key={v} pressed={visibility === v} onClick={() => setVisibility(v)}>{v[0].toUpperCase() + v.slice(1)}</KitChip>)}
-            </div>
-            <div className="kit-hint">{visibilityHint[visibility]}</div>
-          </div>
-          <div className="online-section">
-            <h4 className="kit-label">Player permissions</h4>
-            <div className="online-pair">
-              <KitToggle checked={anyoneCanEdit} onChange={setEdit} name="Anyone can edit" label="Anyone can edit"
-                hint={anyoneCanEdit ? 'Visitors can change this world.' : 'Only you can build here.'} />
-              <KitToggle checked={pvpEnabled} onChange={setPvp} name="PvP" label="PvP"
-                hint={pvpEnabled ? 'Players can fight each other.' : 'Players can’t hurt each other.'} />
-            </div>
-            {speak && <div className="space-y-1" data-online-speak={speak}>
-              <h4 className="kit-label">Who may write and speak here</h4>
-              <div className="online-actions" role="group" aria-label="Who may write and speak here">
-                {ONLINE_SPEAK.map(who => <KitChip key={who} pressed={speak === who} onClick={() => setSpeak(who)}>{speakLabel[who]}</KitChip>)}
-              </div>
-              <div className="kit-hint">{speakHint[speak]}</div>
-              <KitToggle name="Visitors may talk" label="Visitors may talk" checked={visitorVoice} onChange={setVisitorVoice}
-                hint="When voice is on, people with the installed Oasis may speak; visitors in a browser only listen until you switch this on." />
-            </div>}
-          </div>
+          <OnlineWorldSettingsFields
+            name={name}
+            onNameChange={setName}
+            visibility={visibility}
+            onVisibilityChange={setVisibility}
+            anyoneCanEdit={anyoneCanEdit}
+            onAnyoneCanEditChange={setEdit}
+            pvpEnabled={pvpEnabled}
+            onPvpEnabledChange={setPvp}
+            speak={speak}
+            onSpeakChange={setSpeak}
+            voice={voice}
+            onVoiceChange={setVoice}
+            visitorVoice={visitorVoice}
+            onVisitorVoiceChange={setVisitorVoice}
+            editingWorld={world}
+            removePassword={remove}
+            onRemovePasswordChange={next => { mark(false); setHint(passwordHint('')); setRemove(next) }}
+            passwordInvalid={invalid}
+            passwordHintText={hint}
+            onPasswordChange={raw => { mark(false); setHint(passwordHint(raw)) }}
+          />
           <div className="flex flex-wrap gap-2">
             <KitButton type="submit" variant="primary" disabled={!cleanText(name, 64).trim()}>{world ? 'Save changes' : 'Create world'}</KitButton>
             <KitButton onClick={close}>Cancel</KitButton>

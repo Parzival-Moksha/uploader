@@ -19,6 +19,7 @@ import {
 } from '@/lib/spatial-web'
 import { SettingsContext } from '@/components/scene-lib'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { isQuestLiteActive } from '@/lib/quest-lite'
 import { CLICK_FIRST } from '@/lib/click-first'
 import { beginSliderDrag, endSliderDragFor, isSliderDragOwner, sliderProgressFromRay, sliderSnap } from '@/lib/spatial-slider'
 import { LettersNet, PlainLetters } from './LettersNet'
@@ -485,7 +486,7 @@ function GoogleFormsAltar({
           metalness={0.18}
         />
       </mesh>
-      <pointLight color={hasWorld ? '#86efac' : accent} intensity={busy || hasWorld ? 2.1 : 0.85} distance={5} position={[0, 0.95, 0.75]} />
+      {!isQuestLiteActive() && <pointLight color={hasWorld ? '#86efac' : accent} intensity={busy || hasWorld ? 2.1 : 0.85} distance={5} position={[0, 0.95, 0.75]} />}
 
       {busy && (
         <>
@@ -619,7 +620,7 @@ function SpellbookPickup3D({
           <ringGeometry args={[0.22, 0.28, 48]} />
           <meshBasicMaterial color={accent} transparent opacity={awakened ? 0.92 : 0.58} side={THREE.DoubleSide} />
         </mesh>
-        <pointLight color={accent} intensity={awakened ? 2.2 : canClickInteract ? 1.35 : 0.65} distance={5} position={[0, 0.55, 0.35]} />
+        {!isQuestLiteActive() && <pointLight color={accent} intensity={awakened ? 2.2 : canClickInteract ? 1.35 : 0.65} distance={5} position={[0, 0.55, 0.35]} />}
       </group>
 
       <EmbossedText position={[0, 1.42, 0.48]} fontSize={0.14} maxChars={18} maxLines={2} color="#fff7ed" sideColor="#3b1020">
@@ -932,7 +933,7 @@ export function SpatialWebObject3D({
           <ringGeometry args={isFormSubmit ? [0.49, 0.56, 64] : [0.52, 0.58, 64]} />
           <meshBasicMaterial color={buttonColor} transparent opacity={isSubmittedButton ? 0.28 : canRunDirectMeshInteraction ? 0.78 : 0.4} />
         </mesh>
-        <pointLight color={buttonColor} intensity={isSubmittedButton ? 0.18 : canRunDirectMeshInteraction ? 1.2 : 0.45} distance={4} position={[0, 0.55, 0]} />
+        {!isQuestLiteActive() && <pointLight color={buttonColor} intensity={isSubmittedButton ? 0.18 : canRunDirectMeshInteraction ? 1.2 : 0.45} distance={4} position={[0, 0.55, 0]} />}
         <SubmitConfetti trigger={object.submittedAt} accent={accent} />
         <EmbossedText
           position={[0, isSubmittedButton ? 0.4 : 0.68, 0.36]}

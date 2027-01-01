@@ -483,6 +483,7 @@ export class AcademyMapEngine {
   private canvas: HTMLCanvasElement
   private handlers: MapEngineHandlers
   private raf = 0
+  private active = true
   private disposed = false
   private startedAt = performance.now()
   private lastFrame = performance.now()
@@ -560,6 +561,21 @@ export class AcademyMapEngine {
     canvas.addEventListener('wheel', this.onWheel, { passive: false })
     canvas.addEventListener('dblclick', this.onDoubleClick)
     this.raf = requestAnimationFrame(this.tick)
+  }
+
+  setActive(active: boolean): void {
+    if (this.disposed || this.active === active) return
+    this.active = active
+    if (active) {
+      this.lastFrame = performance.now()
+      this.wake(200)
+      this.raf = requestAnimationFrame(this.tick)
+    } else {
+      cancelAnimationFrame(this.raf)
+      this.pointers.clear()
+      this.drag = this.pinch = null
+      this.velocity = { x: 0, y: 0 }
+    }
   }
 
   dispose(): void {
@@ -1473,7 +1489,7 @@ export class AcademyMapEngine {
   // ── the frame ──
 
   private tick = (now: number): void => {
-    if (this.disposed) return
+    if (this.disposed || !this.active) return
     this.raf = requestAnimationFrame(this.tick)
     this.frame += 1
     // At rest only the slow pulses move: every second frame is plenty for them.

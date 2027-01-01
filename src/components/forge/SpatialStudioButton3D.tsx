@@ -7,17 +7,22 @@
 // Sizes are in world metres: the object's own scale is divided out. Faces local +z.
 
 import { Text } from '@react-three/drei'
-import { useFrame, type ThreeEvent } from '@react-three/fiber'
-import { useEffect, useMemo, useRef } from 'react'
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import type { SpatialWebObject } from '@/lib/spatial-web'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { insideButtonReach } from '@/lib/studio/drum'
 import { StudioPlate } from './StudioPlate'
 import { StudioRecordingShrine3D } from './StudioRecordingShrine3D'
+import { sceneEditorOwnsRay } from '@/lib/studio/studio-scene-pointer'
+import { boardPressRouted } from '@/lib/studio/board-press'
+import { useBoardFace } from './StudioBoard'
 import { StudioRulesPanel3D } from './StudioRulesPanel3D'
 import { STUDIO_RECORDING_TOP, STUDIO_RULES_OFFSET } from '@/lib/studio/studio-editor-target'
 
+const Recording = memo(StudioRecordingShrine3D)
+const Rules = memo(StudioRulesPanel3D)
 const FONT = '/fonts/inter-latin-700.woff'
 const ONE_SIDED = { side: THREE.FrontSide } as unknown as Record<string, never>
 const BRASS = '#c9a463'
@@ -34,7 +39,7 @@ export function isStudioButton(object: SpatialWebObject): boolean {
   return object.type === 'button' && Boolean(object.action?.type && BUTTONS[object.action.type])
 }
 
-export function SpatialStudioButton3D({ object, canClickInteract, runInteraction, interactionHint, keyLabel }: {
+export function SpatialStudioButton3D({ object, runInteraction, interactionHint, keyLabel }: {
   object: SpatialWebObject
   canClickInteract: boolean
   runInteraction: () => void
@@ -74,16 +79,22 @@ export function SpatialStudioButton3D({ object, canClickInteract, runInteraction
       dome.current.position.y = since < 0.2 ? -0.03 * Math.sin(Math.PI * t) * (1 - 0.3 * t) : 0
     }
     if (ringMat.current) ringMat.current.color.copy(since < 0.12 ? cream : brass)
-    // The key above the plate while he stands within its reach (there F and E are this button's, as at a station).
+    // The quick action key appears while the player stands within reach.
     if (keyHint.current) {
       const pose = getPlayerAvatarPose()
       keyHint.current.visible = Boolean(pose && insideButtonReach(pose.position, object.position))
     }
   })
 
+  const get = useThree(state => state.get)
+  useBoardFace(dome, () => runInteraction(), DOME_R, false)
   const press = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation()
-    if (canClickInteract) runInteraction()
+    if (!dome.current || event.button !== 0 || boardPressRouted(event.nativeEvent)) return
+    const ray = new THREE.Raycaster()
+    ray.ray.copy(event.ray)
+    ray.layers.mask = get().raycaster.layers.mask
+    if (sceneEditorOwnsRay(get().scene, dome.current, ray)) runInteraction()
   }
   const line = object.description || ''
 
@@ -110,10 +121,10 @@ export function SpatialStudioButton3D({ object, canClickInteract, runInteraction
         </group>
         {/* its name on a small plate just behind it, the button's line under the name */}
         {shrine ? <>
-          <group position={[0, 0.82, -DOME_R - 0.12]}><StudioRecordingShrine3D object={object} /></group>
-          <group position={STUDIO_RULES_OFFSET}><StudioRulesPanel3D /></group>
+          <group position={[0, 0.82, -DOME_R - 0.12]}><Recording object={object} /></group>
+          <group position={STUDIO_RULES_OFFSET}><Rules /></group>
         </> : <group position={[0, 0.34, -DOME_R - 0.12]}>
-          <StudioPlate width={0.9} height={0.32} accent={kind.color} title={object.label || ''} hot={interactionHint} pressedAt={object.lastInteractionAt ?? null}>
+          <StudioPlate fixedBoard width={0.9} height={0.32} accent={kind.color} title={object.label || ''} hot={interactionHint} pressedAt={object.lastInteractionAt ?? null}>
             {line ? (
               <Text font={FONT} {...ONE_SIDED} position={[0, 0, 0.002]} fontSize={0.03} maxWidth={0.72} textAlign="center" color={object.errorMessage ? '#fca5a5' : DETAIL} anchorX="center" anchorY="middle">
                 {line.length > 70 ? `${line.slice(0, 67)}…` : line}

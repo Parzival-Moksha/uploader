@@ -33,6 +33,48 @@ export function captureOnlineWorldId(session: OnlineVisit): string | null {
   return session.onlineWorld?.id || null
 }
 
+const NEW_WORLD_PICTURE_EVENT = 'oasis:new-world-picture'
+/** A world that is still arriving has this long to get ready; after that the request is off. */
+export const NEW_WORLD_PICTURE_WAIT_MS = 8000
+export interface PictureAsk { id: number; worldId: string; until: number }
+let lastAsk = 0
+
+/** Asks for a new picture of this world, as the player sees it now. The number is how the answer is known: see `savedAsk`. */
+export function askForWorldPicture(worldId: string): number {
+  const id = ++lastAsk
+  window.dispatchEvent(new CustomEvent<PictureAsk>(NEW_WORLD_PICTURE_EVENT, { detail: { id, worldId, until: Date.now() + NEW_WORLD_PICTURE_WAIT_MS } }))
+  return id
+}
+export function onWorldPictureAsked(heard: (ask: PictureAsk) => void): () => void {
+  const listen = (event: Event) => heard((event as CustomEvent<PictureAsk>).detail)
+  window.addEventListener(NEW_WORLD_PICTURE_EVENT, listen)
+  return () => window.removeEventListener(NEW_WORLD_PICTURE_EVENT, listen)
+}
+/** A request counts for the world it named, never for the one before or after it. */
+export const askIsFor = (ask: PictureAsk | null, worldId: string | null, now = Date.now()) => !!ask && ask.worldId === worldId && now < ask.until
+
+const saving = new Map<string, Promise<void>>()
+/** Saves of one world's picture go out one after another, in the order they were taken: an older one never lands last. */
+export function savePictureInTurn(worldId: string, save: () => Promise<void>): Promise<void> {
+  const before = saving.get(worldId)
+  const mine = (before ? before.then(save) : save()).catch(() => {})
+  saving.set(worldId, mine)
+  void mine.then(() => { if (saving.get(worldId) === mine) saving.delete(worldId) })
+  return mine
+}
+
+/**
+ * A world keeps the picture it has; going in and out never replaces it. `file` is the one on this PC's disk:
+ * true it is there, false it is not, null there can be none (hosted, online, not the owner's) or nobody could say.
+ * 'save': the browser has one and the disk does not, so that same picture goes to the disk.
+ */
+export function pictureNeed(has: { asked: boolean; file: boolean | null; cover: boolean; capture: boolean }): 'take' | 'save' | 'keep' {
+  if (has.asked) return 'take'
+  if (has.file || has.cover) return 'keep'
+  if (has.capture) return has.file === false ? 'save' : 'keep'
+  return 'take'
+}
+
 export function cropPreview(width: number, height: number): [number, number, number, number] {
   const w = Math.min(width, height * 16 / 9)
   const h = Math.min(height, width * 9 / 16)
@@ -73,6 +115,8 @@ function storageFor(key: string) {
 export function createWorldPreviewCache(limit = 128) {
   const previews = new Map<string, string>()
   const listeners = new Set<() => void>()
+  const fileVersions = new Map<string, number>()
+  const savedAsks = new Map<string, number>()
   function remember(key: string, value: string) {
     previews.delete(key)
     previews.set(key, value)
@@ -82,6 +126,15 @@ export function createWorldPreviewCache(limit = 128) {
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
+    },
+    /** How often this page saved a picture file of a local world. */
+    fileVersion(worldId: string) { return fileVersions.get(worldId) ?? 0 },
+    /** The request whose picture was saved last: the large view waits for its own, not for an automatic or older one. */
+    savedAsk(worldId: string) { return savedAsks.get(worldId) ?? 0 },
+    fileSaved(worldId: string, askId = 0) {
+      if (askId) savedAsks.set(worldId, askId)
+      fileVersions.set(worldId, Math.max(Date.now(), (fileVersions.get(worldId) ?? 0) + 1))
+      listeners.forEach(listener => listener())
     },
     get(key: string) {
       const known = previews.get(key)

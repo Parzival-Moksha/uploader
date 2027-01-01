@@ -16,6 +16,8 @@ export type ShadowRefresh = 'auto' | 'frame' | '60' | '30'
 export type FlopSaverMode = 'auto' | 'all' | 'saver'
 /** VR picture: 'faster' (framebuffer scale 0.6, about 44% fewer pixels than sharper), 'sharper' (0.8, the default) or 'full' (1.0, about 56% more pixels than sharper); vr-perf.ts. */
 export type VrSharpness = 'full' | 'sharper' | 'faster'
+/** Quest Lite profile (src/lib/quest-lite.ts): auto (standalone Quest Browser), forced Quest Lite, or Standard. */
+export type QuestLiteMode = 'auto' | 'lite' | 'standard'
 
 export interface GraphicsPrefs {
   /** Ground texel density against the original look: 1 (as before), 2 or 4 times sharper. */
@@ -40,12 +42,14 @@ export interface GraphicsPrefs {
   frameCap: FrameCap
   /** VR picture: sharper or faster (src/lib/vr-perf.ts vrFramebufferScale); takes effect at the next Enter VR. */
   vrSharpness: VrSharpness
+  /** Standalone Quest rendering profile (auto / lite / standard); decided once before mounting the Canvas. */
+  questLite: QuestLiteMode
   /** Folding sections, pills and menus roll open and shut (Roll, details); off: they change at once. The flop saver turns it off from tier 3. */
   smoothUi: boolean
 }
 
 export const GRAPHICS_PREFS_DEFAULT: GraphicsPrefs = {
-  groundSharpness: 2, shadows: 'avatars', shadowQuality: 'high', shadowSoftness: 0.5, shadowStrength: 0.5, shadowRefresh: 'auto', flopSaver: 'auto', restAfter: 3, viewDistance: VIEW_DISTANCE_DEFAULT, frameCap: FRAME_CAP_DEFAULT, vrSharpness: 'sharper', smoothUi: true,
+  groundSharpness: 2, shadows: 'avatars', shadowQuality: 'high', shadowSoftness: 0.5, shadowStrength: 0.5, shadowRefresh: 'auto', flopSaver: 'auto', restAfter: 3, viewDistance: VIEW_DISTANCE_DEFAULT, frameCap: FRAME_CAP_DEFAULT, vrSharpness: 'sharper', questLite: 'auto', smoothUi: true,
 }
 
 function unit(value: unknown, fallback: number): number {
@@ -59,6 +63,7 @@ const STORAGE_KEY = 'oasis-graphics-prefs'
 // only counts once the visitor has chosen shadows themselves (this flag, set by the shadows setting alone).
 const HOSTED = isHostedBuild()
 const SHADOWS_CHOSEN_KEY = 'oasis-shadows-chosen'
+const VR_SHARPNESS_CHOSEN_KEY = 'oasis-vr-sharpness-chosen'
 /** The prefs as this Oasis starts them: on the hosted Oasis without sun shadows. */
 export function startingGraphicsPrefs(hosted = HOSTED): GraphicsPrefs {
   return hosted ? { ...GRAPHICS_PREFS_DEFAULT, shadows: 'off' } : GRAPHICS_PREFS_DEFAULT
@@ -67,8 +72,15 @@ export function startingGraphicsPrefs(hosted = HOSTED): GraphicsPrefs {
 export function withHostedShadowDefault(prefs: GraphicsPrefs, chosen: boolean, hosted = HOSTED): GraphicsPrefs {
   return hosted && !chosen ? { ...prefs, shadows: 'off' } : prefs
 }
+/** In Quest Lite, VR picture defaults to Faster (0.60) until the visitor manually chooses Sharper or Full. */
+export function withQuestLiteVrSharpnessDefault(prefs: GraphicsPrefs, chosen: boolean, questLite: boolean): GraphicsPrefs {
+  return questLite && !chosen ? { ...prefs, vrSharpness: 'faster' } : prefs
+}
 function shadowsChosen(): boolean {
   try { return window.localStorage.getItem(SHADOWS_CHOSEN_KEY) === '1' } catch { return false }
+}
+export function vrSharpnessChosen(): boolean {
+  try { return window.localStorage.getItem(VR_SHARPNESS_CHOSEN_KEY) === '1' } catch { return false }
 }
 
 /** Whatever was saved, made valid: unknown values fall back to the defaults. */
@@ -83,8 +95,10 @@ export function normalizeGraphicsPrefs(raw: unknown): GraphicsPrefs {
   const view = value.viewDistance
   const cap = value.frameCap
   const vr = value.vrSharpness
+  const ql = value.questLite
   return {
     smoothUi: typeof value.smoothUi === 'boolean' ? value.smoothUi : GRAPHICS_PREFS_DEFAULT.smoothUi,
+    questLite: ql === 'auto' || ql === 'lite' || ql === 'standard' ? ql : GRAPHICS_PREFS_DEFAULT.questLite,
     vrSharpness: vr === 'sharper' || vr === 'faster' || vr === 'full' ? vr : GRAPHICS_PREFS_DEFAULT.vrSharpness,
     frameCap: (FRAME_CAPS as readonly unknown[]).includes(cap) ? cap as FrameCap : GRAPHICS_PREFS_DEFAULT.frameCap,
     viewDistance: (VIEW_DISTANCES as readonly unknown[]).includes(view) ? view as ViewDistance : GRAPHICS_PREFS_DEFAULT.viewDistance,
@@ -99,31 +113,75 @@ export function normalizeGraphicsPrefs(raw: unknown): GraphicsPrefs {
   }
 }
 
-function load(): GraphicsPrefs {
-  if (typeof window === 'undefined') return startingGraphicsPrefs()
+interface LoadedGraphicsPrefs {
+  saved: GraphicsPrefs
+  explicitVrSharpness: boolean
+}
+
+function load(): LoadedGraphicsPrefs {
+  if (typeof window === 'undefined') {
+    return { saved: startingGraphicsPrefs(), explicitVrSharpness: false }
+  }
   try {
-    const saved = window.localStorage.getItem(STORAGE_KEY)
-    return withHostedShadowDefault(normalizeGraphicsPrefs(saved ? JSON.parse(saved) : null), shadowsChosen())
+    const rawText = window.localStorage.getItem(STORAGE_KEY)
+    const raw = rawText ? JSON.parse(rawText) : null
+    const rawVr = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).vrSharpness : undefined
+    // Keep legacy explicit non-default choices ('full' / 'faster') even before VR_SHARPNESS_CHOSEN_KEY existed.
+    const explicitVrSharpness = vrSharpnessChosen() || rawVr === 'full' || rawVr === 'faster'
+    const saved = withHostedShadowDefault(normalizeGraphicsPrefs(raw), shadowsChosen())
+    return { saved, explicitVrSharpness }
   } catch {
-    return startingGraphicsPrefs()
+    return { saved: startingGraphicsPrefs(), explicitVrSharpness: false }
   }
 }
 
-let prefs: GraphicsPrefs | null = null
+let savedPrefs: GraphicsPrefs | null = null
+let effectivePrefs: GraphicsPrefs | null = null
+let explicitVrSharpness = false
+let questLiteBootActive = false
 const listeners = new Set<() => void>()
 
+function ensureLoaded(): void {
+  if (savedPrefs && effectivePrefs) return
+  const loaded = load()
+  savedPrefs = loaded.saved
+  explicitVrSharpness = loaded.explicitVrSharpness
+  effectivePrefs = withQuestLiteVrSharpnessDefault(savedPrefs, explicitVrSharpness, questLiteBootActive)
+}
+
 export function getGraphicsPrefs(): GraphicsPrefs {
-  if (!prefs) prefs = load()
-  return prefs
+  ensureLoaded()
+  return effectivePrefs!
+}
+
+/** Called once by quest-lite.ts when Quest Lite activates at boot so VR defaults to Faster (0.60) unless manually chosen. */
+export function applyQuestLiteDefaultVrSharpness(active: boolean): void {
+  questLiteBootActive = active
+  ensureLoaded()
+  const nextEffective = withQuestLiteVrSharpnessDefault(savedPrefs!, explicitVrSharpness, questLiteBootActive)
+  if (nextEffective.vrSharpness === effectivePrefs!.vrSharpness) return
+  effectivePrefs = nextEffective
+  listeners.forEach(listener => listener())
 }
 
 export function setGraphicsPref<K extends keyof GraphicsPrefs>(key: K, value: GraphicsPrefs[K]): void {
-  const next = normalizeGraphicsPrefs({ ...getGraphicsPrefs(), [key]: value })
-  if (next[key] === getGraphicsPrefs()[key]) return
-  prefs = next
+  ensureLoaded()
+  const prevSaved = savedPrefs!
+  const prevEffective = effectivePrefs!
+  // Always merge against the saved prefs (never the synthetic Quest Lite vrSharpness override) so changing
+  // another setting such as questLite -> standard does not persist an automatic 'faster' into storage.
+  const nextSaved = normalizeGraphicsPrefs({ ...prevSaved, [key]: value })
+  const nextExplicitVr = key === 'vrSharpness' ? true : explicitVrSharpness
+  const nextEffective = withQuestLiteVrSharpnessDefault(nextSaved, nextExplicitVr, questLiteBootActive)
+  const changed = nextSaved[key] !== prevSaved[key] || nextEffective[key] !== prevEffective[key] || (key === 'vrSharpness' && !explicitVrSharpness)
+  if (!changed) return
+  savedPrefs = nextSaved
+  explicitVrSharpness = nextExplicitVr
+  effectivePrefs = nextEffective
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextSaved))
     if (key === 'shadows') window.localStorage.setItem(SHADOWS_CHOSEN_KEY, '1')
+    if (key === 'vrSharpness') window.localStorage.setItem(VR_SHARPNESS_CHOSEN_KEY, '1')
   } catch { /* private mode: keep it for the session */ }
   listeners.forEach(listener => listener())
 }

@@ -100,6 +100,7 @@ Then type `/oasis` in a new session (the first time it downloads the release and
 
 - Agents can speak. By default they use your browser's built-in voices: free, no key.
 - You can talk instead of typing (T next to an agent): on this machine with the local helper above, or with your browser's speech recognition until it is ready.
+- **Voice messages** use the local helper once it’s ready if you have no ElevenLabs key. With a key, recordings go to ElevenLabs for transcription by default. You can choose either service under **Settings → Sound → Voice messages**.
 - Optional: an ElevenLabs voice with your own key (`ELEVENLABS_API_KEY` in `.env`). Then the text to be spoken goes to ElevenLabs under your account.
 
 ## VR (Meta Quest)
@@ -116,7 +117,7 @@ This is the packaged Oasis: the village, the agent engine, the Claude Code plugi
 
 - Your own body and every agent stand, idle, walk, jog, sprint, roll, talk with moving hands, cast, flinch and fall. These come from the Quaternius Universal Animation Library (CC0).
 - They do not dance, sit, wave or emote yet. The dances and some walks in the authors' own Oasis are Mixamo files, which Adobe does not allow to be passed on as files, so they are not in this package. A free set is being added.
-- With an ElevenLabs voice, an agent's mouth follows its words. With the browser's built-in voice it speaks, but the mouth does not move yet.
+- Agents move their mouths with both browser voices and ElevenLabs voices. For a browser voice, the Oasis estimates mouth shapes from the words and speaking speed.
 - 58 avatars: 56 CC0, each saying so in its own file, and two of ours, the founder's own bodies, free to wear inside the Oasis.
 
 ## Something broke?

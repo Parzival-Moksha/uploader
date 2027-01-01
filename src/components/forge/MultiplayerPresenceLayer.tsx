@@ -2,6 +2,7 @@
 
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { registerSlideCoverSubject } from '@/lib/slide-cover-draw'
 import * as THREE from 'three'
 
 import { getCameraSnapshot } from '@/lib/camera-bridge'
@@ -271,6 +272,11 @@ export function RemotePresenceAvatar({
   nameOnly?: boolean
 }) {
   const groupRef = useRef<THREE.Group>(null)
+  useEffect(() => {
+    const group = groupRef.current
+    if (!group) return
+    return registerSlideCoverSubject(`remote:${player.sessionId}`, group)
+  }, [player.sessionId])
   const hosted = useIsHostedOasis()
   useBodySolid(groupRef, !hosted && player.role !== 'visitor' && !player.isAgent)
   const bufferRef = useRef<RemoteSnapshot[]>([])

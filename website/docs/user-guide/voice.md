@@ -17,6 +17,10 @@ Which engine turns your voice into text, best first:
 
 **Settings → Sound → Voice typing** says which one types for you now, and can install the local helper with one click.
 
+## Recorded voice messages
+
+Without an ElevenLabs key, Voice Message transcribes recordings on your computer once the local helper is ready. With a key, it sends them to ElevenLabs by default. Choose a service in **Settings → Sound → Voice messages**. This setting is separate from voice typing.
+
 ## Agents talking back
 
-Each reply ends with one spoken line. Without a key it is said in your browser's own voice (free, nothing leaves the machine; the mouth does not move yet). With an ElevenLabs key, each agent has its own voice and its mouth follows the words. A reply plays when you open that agent, or at once if it is open.
+Each reply ends with one spoken line. Without a key, your browser speaks it for free. The Oasis uses the words and speaking speed to estimate the agent’s mouth shapes. With an ElevenLabs key, each agent has its own voice and its mouth follows the words. A reply plays when you open that agent, or at once if it is open.

@@ -18,6 +18,7 @@ import { fetchOasisToolFromBrowser, readOasisToolJson } from '@/lib/browser-oasi
 import { useOasisStore } from '@/store/oasisStore'
 import { useVoiceWindowLine } from '@/lib/village/voice-window-menu'
 import { agentGetUserMedia } from '@/lib/voice/mic-device'
+import { keepMicIfWanted } from '@/lib/voice/mic-still-wanted'
 import {
   REALTIME_AGENT_TYPE,
   REALTIME_MODELS,
@@ -696,6 +697,8 @@ export function RealtimePanel({
   const dragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null)
   const resizeRef = useRef<{ startX: number; startY: number; originW: number; originH: number } | null>(null)
   const connectAttemptRef = useRef(0)
+  /** The newest call started; a disconnect ends it without starting another. */
+  const runningAttemptRef = useRef(0)
   const peerReadyRef = useRef(false)
   const dataChannelReadyRef = useRef(false)
   const sessionWorldIdRef = useRef('')
@@ -1302,6 +1305,7 @@ export function RealtimePanel({
     markUiFocus()
     disconnect({ keepDetail: true })
     const attemptId = connectAttemptRef.current
+    runningAttemptRef.current = attemptId
     const sessionWorldId = activeWorldId
     const sessionWorldName = activeWorldName
     sessionWorldIdRef.current = sessionWorldId
@@ -1386,9 +1390,9 @@ export function RealtimePanel({
       }
 
       // The agent mic fence: refused in a Collab Room; a room coming into view ends the call.
+      // The panel closed while the browser asked: this mic goes off here, before anything else knows of it.
       const mediaStream = await agentGetUserMedia({ audio: true }, { onFenced: () => disconnect({ preserveState: true }) })
-      ensureActiveAttempt()
-      localStreamRef.current = mediaStream
+      if (!keepMicIfWanted(mediaStream, () => connectAttemptRef.current === attemptId, kept => { localStreamRef.current = kept })) throw new Error(CANCELLED_CONNECT)
       attachLocalMicLipSync(mediaStream)
       for (const track of mediaStream.getTracks()) {
         pc.addTrack(track, mediaStream)
@@ -1840,6 +1844,8 @@ export function RealtimePanel({
       setSessions(current => current.map(session => session.id === refreshedSession.id ? refreshedSession : session).sort((a, b) => b.updatedAt - a.updatedAt))
       setSessionSettings(refreshedSession.settings)
     } catch (error) {
+      // A newer call is up (this one's question was answered late): nothing of it is touched.
+      if (runningAttemptRef.current !== attemptId) return
       disconnect({ keepDetail: true })
       if (error instanceof Error && error.message === CANCELLED_CONNECT) {
         return

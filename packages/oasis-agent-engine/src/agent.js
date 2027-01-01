@@ -553,7 +553,15 @@ export class Agent {
     // Who pays for this process (api-key.js; cleanEnv decides the same way): its sign-in failure names the way out.
     { const child = cleanEnv(env); this.payer = child.ANTHROPIC_API_KEY || child.ANTHROPIC_AUTH_TOKEN ? 'key' : 'subscription'; }
     if (this.payer === 'key') this.hub.log(`[${this.name}] runs on the API key in the engine's environment`);
-    const proc = spawnClaude(args, { cwd: (this.building && this.building.cwd) || this.cwd, env, startFor: this.id });
+    let proc;
+    try {
+      proc = spawnClaude(args, { cwd: (this.building && this.building.cwd) || this.cwd, env, startFor: this.id });
+    } catch (e) { // as hermes.js: a start that fails is this agent's error, whoever asked for it
+      this.hub.log(`[${this.name}] Claude Code did not start: ${e.message}`);
+      this.setStatus(STATUS.ERROR, 'Claude Code did not start: send it a message');
+      this.emit('error', { message: `Claude Code did not start: ${e.message}` });
+      return;
+    }
     // Below normal (the hidden Daily Pill builder's BELOW_NORMAL_PRIORITY_CLASS): set before its first message, so every
     // process it starts inherits it.
     if (this.building?.lowPriority && proc.pid) { try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (e) { this.hub.log(`[${this.name}] build: below-normal priority not set (${e.message})`); } }

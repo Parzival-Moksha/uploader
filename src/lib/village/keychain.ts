@@ -6,14 +6,14 @@
 // Words matter (the owner was explicit): a Claude or ChatGPT login is an OAuth token a subscription gives
 // the CLI, not an API key. Subscriptions are gold, API keys blue.
 
-import type { AcademyKey, AcademyKeyKind, AcademySkill } from './village-academy'
+import { skillKeyIds, skillKeysHeld, type AcademyKey, type AcademyKeyKind, type AcademySkill } from './village-academy'
 import { featuresForKey } from '../feature-keys'
 
 export type KeyState = 'have' | 'missing' | 'unknown'
 
 /** Where a key was found. Never a value. */
 export interface KeyFound {
-  source: 'env-file' | 'environment' | 'login' | 'plugin' | 'marked'
+  source: 'env-file' | 'environment' | 'login' | 'plugin' | 'browser' | 'marked'
   /** What to show: "Claude CLI login (claude.ai, max)", "Claude plugin: vercel", "marked by you"... */
   label: string
   /** An `.env` file's path. */
@@ -26,9 +26,11 @@ export interface KeyRule {
   /** Variable names it is kept under. */
   env?: string[]
   /** A CLI that holds a login for it. */
-  login?: 'claude' | 'codex' | 'gh'
+  login?: 'claude' | 'codex' | 'gh' | 'vercel'
   /** An installed Claude plugin whose name matches. */
   plugin?: RegExp
+  /** A browser driver: its extension or MCP server is set up here (browser-drivers-server.ts). */
+  browser?: true
 }
 
 /**
@@ -42,7 +44,9 @@ export const KEY_RULES: Record<string, KeyRule> = {
   anthropic: { env: ['ANTHROPIC_API_KEY'] },
   openai: { env: ['OPENAI_API_KEY'] },
   openrouter: { env: ['OPENROUTER_API_KEY'] },
+  fal: { env: ['FAL_KEY', 'FAL_API_KEY'] },
   google: { env: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'] },
+  huggingface: { env: ['HF_TOKEN', 'HUGGINGFACE_API_KEY', 'HUGGING_FACE_HUB_TOKEN'] },
   xai: { env: ['XAI_API_KEY'] },
   elevenlabs: { env: ['ELEVENLABS_API_KEY'] },
   groq: { env: ['GROQ_API_KEY'] },
@@ -57,7 +61,7 @@ export const KEY_RULES: Record<string, KeyRule> = {
   agentmail: { env: ['AGENTMAIL_API_KEY'] },
   twilio: { env: ['TWILIO_AUTH_TOKEN'] },
   telnyx: { env: ['TELNYX_API_KEY'] },
-  vercel: { env: ['VERCEL_TOKEN'], plugin: /vercel/i },
+  vercel: { env: ['VERCEL_TOKEN'], login: 'vercel', plugin: /vercel/i },
   netlify: { env: ['NETLIFY_AUTH_TOKEN'], plugin: /netlify/i },
   supabase: { env: ['SUPABASE_ACCESS_TOKEN', 'SUPABASE_SERVICE_ROLE_KEY'], plugin: /supabase/i },
   resend: { env: ['RESEND_API_KEY'] },
@@ -65,6 +69,9 @@ export const KEY_RULES: Record<string, KeyRule> = {
   github: { env: ['GITHUB_TOKEN', 'GH_TOKEN'], login: 'gh', plugin: /github/i },
   pixabay: { env: ['PIXABAY_API_KEY'] },
   coverr: { env: ['COVERR_API_KEY'] },
+  'claude-extension': { browser: true },
+  playwright: { browser: true, plugin: /^playwright/i },
+  'chrome-devtools': { browser: true, plugin: /^chrome-devtools/i },
   // The two keys of the sample set (af_oasis ships three sample skills).
   'claude-plan': { login: 'claude' },
   'api-key': { env: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY'] },
@@ -163,9 +170,13 @@ export interface KeychainFacts {
     claude: { loggedIn: boolean; method: string; plan: string } | null
     codex: { loggedIn: boolean; method: string } | null
     gh: { loggedIn: boolean } | null
+    /** `vercel login` ran here. */
+    vercel?: { loggedIn: boolean } | null
   }
   /** Names of installed Claude plugins. */
   plugins: string[]
+  /** The browser drivers found here: the key's id, and where ("Claude in Chrome, in Chrome"). */
+  browsers?: Record<string, string>
   /** Keys the owner marked as held. */
   marks: Record<string, { at: number }>
 }
@@ -221,10 +232,12 @@ export function findKey(key: AcademyKey, facts: KeychainFacts): KeyFound[] {
   }
   if (login === 'codex' && facts.logins.codex?.loggedIn && /chatgpt/i.test(facts.logins.codex.method)) found.push({ source: 'login', label: 'Codex CLI login (ChatGPT)' })
   if (login === 'gh' && facts.logins.gh?.loggedIn) found.push({ source: 'login', label: 'GitHub CLI login' })
+  if (login === 'vercel' && facts.logins.vercel?.loggedIn) found.push({ source: 'login', label: 'Vercel CLI login' })
   if (rule?.plugin) {
     const plugin = facts.plugins.find(name => rule.plugin!.test(name))
     if (plugin) found.push({ source: 'plugin', label: `Claude plugin: ${plugin}` })
   }
+  if (rule?.browser && facts.browsers?.[key.id]) found.push({ source: 'browser', label: facts.browsers[key.id] })
   // A mark stands for a plan, an account or a machine; an API key is held when it is stored somewhere.
   if (facts.marks[key.id] && key.kind !== 'api') found.push({ source: 'marked', label: 'marked as held by you' })
   return found
@@ -236,13 +249,13 @@ export function keyState(key: AcademyKey, found: KeyFound[], facts: KeychainFact
   const rule = KEY_RULES[key.id]
   if (keyEnvNames(key).length) return 'missing'
   if (rule?.login && facts.logins[rule.login] !== null) return 'missing'
-  if (rule?.plugin) return 'missing'
+  if (rule?.plugin || rule?.browser) return 'missing'
   return 'unknown'
 }
 
-/** A skill is open when it needs no key, or holds any one of the keys it lists. */
-export function skillOpen(skill: Pick<AcademySkill, 'keys'>, held: Set<string>): boolean {
-  return skill.keys.length === 0 || skill.keys.some(id => held.has(id))
+/** A skill is open when it needs no key, holds any one of the keys it lists, or every part of a combo. */
+export function skillOpen(skill: Pick<AcademySkill, 'keys' | 'combos'>, held: Set<string>): boolean {
+  return skillKeysHeld(skill, id => held.has(id))
 }
 
 export function buildKeychain(keys: AcademyKey[], skills: AcademySkill[], facts: KeychainFacts): KeychainKeyView[] {
@@ -262,7 +275,7 @@ export function buildKeychain(keys: AcademyKey[], skills: AcademySkill[], facts:
     envNames: keyEnvNames(key),
     canMark: key.kind !== 'api',
     marked: Boolean(facts.marks[key.id]),
-    skills: skills.filter(skill => skill.keys.includes(key.id)).slice(0, 80).map(skill => ({ id: skill.id, name: skill.name, open: skillOpen(skill, held) })),
+    skills: skills.filter(skill => skillKeyIds(skill).includes(key.id)).slice(0, 80).map(skill => ({ id: skill.id, name: skill.name, open: skillOpen(skill, held) })),
     spells: featuresForKey(key.id),
   }))
 }

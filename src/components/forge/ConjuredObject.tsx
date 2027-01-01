@@ -20,6 +20,8 @@ import React, { useRef, useState, useMemo, useEffect, useCallback } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { useGLTF, Html } from '@react-three/drei'
 import * as THREE from 'three'
+import { BoardRaycaster } from '../../lib/studio/studio-scene-pointer'
+import { placementOnlyRaycast } from '../../lib/forge/placement-surface'
 import { registerWalkModel } from '../../lib/forge/walk-model'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import type { ConjuredAsset } from '../../lib/conjure/types'
@@ -105,9 +107,10 @@ export function ConjuredObjectSafe({ asset }: ConjuredObjectProps) {
   )
 }
 
-// ░▒▓ Noop raycast — assigned to all meshes in the GLB to prevent R3F
-//     from doing per-triangle intersection tests on 30MB models ▓▒░
-const NOOP_RAYCAST = () => {}
+// The box handles normal pointer events. Station presses need the actual silhouette for occlusion.
+function boardOcclusion(this: THREE.Mesh, ray: THREE.Raycaster, hits: THREE.Intersection[]) {
+  if (ray instanceof BoardRaycaster) placementOnlyRaycast.call(this, ray, hits)
+}
 
 // ░▒▓ Clip name patterns — how we detect idle vs walk vs combat clips ▓▒░
 const IDLE_PATTERNS = /idle|breathe?|stand|rest|pose|wait/i
@@ -143,7 +146,7 @@ export function ConjuredObject({ asset }: ConjuredObjectProps) {
     // Without sanitization these cause entire-frame blackouts at certain camera angles.
     clone.traverse((child) => {
       if (child instanceof THREE.Mesh || child instanceof THREE.SkinnedMesh) {
-        child.raycast = NOOP_RAYCAST
+        child.raycast = boardOcclusion
         // ░▒▓ Material sanitizer — prevent depth buffer corruption ▓▒░
         const mats = Array.isArray(child.material) ? child.material : [child.material]
         for (const mat of mats) {

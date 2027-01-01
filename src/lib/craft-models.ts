@@ -6,7 +6,9 @@
 // normalizeCraftModelId keeps its old meaning for the OpenRouter-only routes (terrain, vibecode, /api/craft):
 // a Claude Code choice falls back to the OpenRouter default there. The picker uses normalizeCraftChoice.
 
-export type CraftModelProvider = 'claude-code' | 'openrouter'
+export type Subscription = 'claude-code'
+export type DirectProvider = 'openai' | 'anthropic' | 'google' | 'xai'
+export type CraftModelProvider = Subscription | 'openrouter' | DirectProvider
 
 export interface CraftModelOption {
   id: string
@@ -14,6 +16,7 @@ export interface CraftModelOption {
   provider: CraftModelProvider
   /** Claude Code: the model the CLI runs. */
   cliModel?: string
+  apiModel?: string
 }
 
 export const CRAFT_MODEL_OPTIONS: readonly CraftModelOption[] = [
@@ -39,6 +42,19 @@ export const CRAFT_MODEL_OPTIONS: readonly CraftModelOption[] = [
   { id: 'minimax/minimax-m3.1-flash', label: 'MiniMax M3.1 Flash', provider: 'openrouter' },
   { id: 'openai/gpt-6-luna', label: 'GPT-6 Luna', provider: 'openrouter' },
 ]
+
+// The legacy Wizard and demo price list keep their OpenRouter-only ids.
+export const craftChoices: readonly CraftModelOption[] = [
+  ...CRAFT_MODEL_OPTIONS,
+  { id: 'direct-openai', label: 'OpenAI · GPT-6.3 Astra', provider: 'openai', apiModel: 'gpt-6.3-astra' },
+  { id: 'direct-anthropic', label: 'Anthropic · Sonnet 5.6', provider: 'anthropic', apiModel: 'claude-sonnet-5-6' },
+  { id: 'direct-google', label: 'Google · Gemini 4 Neon', provider: 'google', apiModel: 'gemini-4-neon' },
+  { id: 'direct-xai', label: 'xAI · Grok 4.7', provider: 'xai', apiModel: 'grok-4.7' },
+]
+
+export function isSubscription(provider: CraftModelProvider): provider is Subscription {
+  return provider === 'claude-code'
+}
 
 export type CraftModelId = string
 
@@ -90,7 +106,7 @@ export function normalizeCraftModelId(value: unknown): string {
 export function normalizeCraftChoice(value: unknown): string {
   const requested = clean(value)
   if (LEGACY_CLAUDE_CODE.has(requested)) return DEFAULT_CRAFT_CHOICE
-  return CRAFT_MODEL_OPTIONS.some(option => option.id === requested) ? requested : DEFAULT_CRAFT_CHOICE
+  return craftChoices.some(option => option.id === requested) ? requested : DEFAULT_CRAFT_CHOICE
 }
 
 /** The CLI model when this choice crafts through Claude Code, else null. */
@@ -101,7 +117,7 @@ export function claudeCodeCraftModel(value: unknown): string | null {
 }
 
 /** The ways to a model this machine has (src/lib/model-access.ts), as the craft list needs them. */
-export interface CraftAccess {
+export interface CraftAccess extends Partial<Record<DirectProvider, boolean>> {
   claudeCode: boolean
   openrouter: boolean
 }
@@ -111,13 +127,23 @@ export function craftModelAvailability(option: CraftModelOption, access: CraftAc
   if (option.provider === 'claude-code') {
     return access.claudeCode ? { available: true, why: '' } : { available: false, why: 'Needs Claude Code signed in on this machine' }
   }
+  if (option.provider !== 'openrouter') {
+    return access[option.provider] ? { available: true, why: '' } : { available: false, why: 'Add a key in Keychain' }
+  }
   return access.openrouter ? { available: true, why: '' } : { available: false, why: 'Needs an OpenRouter key (Keychain)' }
 }
 
 /** The choice to craft with: the one asked for when it can run here, else the first that can, else the one asked for. */
 export function usableCraftChoice(requested: unknown, access: CraftAccess): string {
   const wanted = normalizeCraftChoice(requested)
-  const option = CRAFT_MODEL_OPTIONS.find(entry => entry.id === wanted)
+  const option = craftChoices.find(entry => entry.id === wanted)
   if (option && craftModelAvailability(option, access).available) return wanted
-  return CRAFT_MODEL_OPTIONS.find(entry => craftModelAvailability(entry, access).available)?.id || wanted
+  return craftChoices.find(entry => craftModelAvailability(entry, access).available)?.id || wanted
+}
+
+export function craftPicker(access: CraftAccess) {
+  return craftChoices.filter(m => craftModelAvailability(m, access).available).map(({ id, label, provider }) => ({
+    id, label: provider === 'openrouter' ? 'OpenRouter · ' + label : label, provider,
+    tier: isSubscription(provider) ? 'Subscription' as const : 'API' as const, available: true, why: '',
+  }))
 }

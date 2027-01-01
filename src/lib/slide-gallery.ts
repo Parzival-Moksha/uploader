@@ -2,8 +2,8 @@
 // Pure: takes the slide pictures (already JPEGs with a size) and returns the pieces of a world. Two looks:
 //   'boards' - each slide is a framed board standing on legs on the ground, in daylight;
 //   'stars'  - the slides float over a small dark platform in a starry sky, each with a faint glow beneath.
-// The slides sit on a semicircle in front of the spawn, left to right in deck order. The PgUp/PgDn step-through
-// (store.navigateSlide) orders pictures by X, so the arc's X order is the deck order and the step-through just works.
+// The slides sit on the chosen layout. PgUp/PgDn (store.navigateSlide) follows the number in the slide id,
+// not the board's X, so an alley, a zigzag, and a wide circle stay in deck order.
 // An image placement's position is the BOTTOM CENTRE of the board (ImagePlaneRenderer lifts the plane by h/2).
 
 import type { CatalogPlacement, CraftedPrimitive, CraftedScene } from './conjure/types'

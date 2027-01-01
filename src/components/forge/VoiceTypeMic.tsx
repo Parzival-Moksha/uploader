@@ -115,7 +115,8 @@ export function VoiceTypeMic() {
       window.setTimeout(() => {
         const active = document.activeElement
         if (active && active === fieldRef.current) return
-        if (listeningRef.current) { stopWhyRef.current = 'left'; stopRef.current() }
+        if (listeningRef.current) stopWhyRef.current = 'left'
+        stopRef.current() // also a start whose microphone question is still up
         if (!(active && isVoiceTypeField(active as TextField))) setField(null)
       }, 0)
     }
@@ -137,6 +138,9 @@ export function VoiceTypeMic() {
     let last: Box | null = null
     const tick = () => {
       if (!field.isConnected) {
+        // Its panel closed: the browser sends no focusout for a field taken off the page, so the mic is stopped here.
+        if (listeningRef.current) stopWhyRef.current = 'left'
+        stopRef.current()
         setField(null)
         return
       }

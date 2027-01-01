@@ -140,7 +140,7 @@ function WhatIsThis({ onClose }: { onClose: () => void }) {
   return (
     <div className="mb-3 space-y-2" data-help-what>
       <p className="text-[14px] leading-snug">The Oasis is a world you build with words and spells, and a game that teaches you to build your own AI agents.</p>
-      <KitButton variant="primary" className="min-h-[44px] w-full" data-help-first-agent onClick={() => { onClose(); askHostedSkill('agent101'); openCharacter('skills') }}>{CLOSING.agent.label}</KitButton>
+      <KitButton variant="primary" className="min-h-[44px] w-full" data-help-first-agent onClick={() => { onClose(); askHostedSkill('spirit'); openCharacter('skills') }}>{CLOSING.agent.label}</KitButton>
     </div>
   )
 }

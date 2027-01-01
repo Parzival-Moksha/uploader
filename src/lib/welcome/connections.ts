@@ -67,8 +67,6 @@ export const MORE_KEYS: readonly KeyChoice[] = [
   { id: 'google', label: 'Google' },
   { id: 'xai', label: 'xAI' },
   { id: 'groq', label: 'Groq' },
-  { id: 'deepgram', label: 'Deepgram' },
-  { id: 'mistral', label: 'Mistral' },
   { id: 'stability', label: 'Stability' },
 ]
 

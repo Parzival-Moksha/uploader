@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useRef, useState } from 'react'
 import type { ListedModel } from '@/lib/collab/online-world-upload'
-import type { OnlineSpeak } from '@/lib/collab/collab-online-types'
+import type { OnlineSpeak, OnlineVoice } from '@/lib/collab/collab-online-types'
 
 export type Visibility = 'private' | 'unlisted' | 'public'
 export type MissionStatus = 'open' | 'in-progress' | 'done'
@@ -12,8 +12,10 @@ export interface WorldOptions {
   visibility: Visibility
   anyoneCanEdit: boolean
   pvpEnabled: boolean
-  /** Who may write in the world. Missing when the server has no such rule yet. */
+  /** Who may write in text chat. Missing when the server has no such rule yet. */
   speak?: OnlineSpeak
+  /** Who may talk by voice, apart from text chat. Missing when the server has one rule for both. */
+  voice?: OnlineVoice
   visitorVoice?: boolean
 }
 
@@ -26,6 +28,8 @@ export interface OnlineWorld extends WorldOptions {
   guessingLocked?: boolean
   /** Imported from a world on this PC: models missing in it can be sent from here. */
   canSendModels?: boolean
+  /** When it was made (ms), to tell two with the same name apart. */
+  madeAt?: number
   code?: string | null
   revisions?: readonly { rev: number; at: number; bytes: number }[]
 }
@@ -63,7 +67,7 @@ export type OnlineAction =
   | { type: 'restore-revision'; id: string; rev: number }
   | { type: 'delete-world'; id: string; expectedName?: string; expectedNeedsSuffix?: boolean }
   /** models: the files of this PC that may go, as the owner ticked them just now. Nothing else is sent, on neither. */
-  | { type: 'import'; localId: string; visibility: 'private'; models?: readonly string[] }
+  | { type: 'import'; localId: string; visibility?: 'private'; options?: WorldOptions; password?: string; models?: readonly string[]; /** After an import without an answer: the world that is its copy, or 'new'. */ copy?: string }
   /** missing: the placements that stand there without their model, when the list was of those only. */
   | { type: 'send-models'; id: string; models: readonly string[]; missing?: readonly string[] }
   | { type: 'add-mission'; title: string; notes: string }
@@ -89,6 +93,8 @@ export interface OnlineUI {
   /** False: signed in or not, the lists are still to come. */
   listed?: boolean
   creator: boolean
+  /** The server has a voice rule apart from text chat. Without it the sheets show the one rule for both. */
+  voiceRule?: boolean
   /** Synchronously fence agent perception before rendering any shared mission text. */
   setMissionsVisible: (visible: boolean) => void
   busy?: string
@@ -96,7 +102,7 @@ export interface OnlineUI {
   notice?: string
   /** Where the player is on the way to, until the world is in. */
   going?: string
-  /** Where the Go Online button leads. */
+  /** Where the Back online button leads. */
   to?: string
   /** What the last press of it still needs from the player: a password, or a world to put online. A new object each time. */
   asks?: { password: string } | { putOnline: true }

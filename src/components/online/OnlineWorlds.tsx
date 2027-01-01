@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { KitButton, KitCard, KitChip, KitTextField } from '@/components/ui-kit'
 import { Roll } from '@/components/ui-kit/Roll'
 import { WorldPicture } from '@/components/forge/WorldCard'
@@ -57,7 +57,7 @@ function Join({ controls, world, close }: { controls: OnlineControls; world?: On
               aria-invalid={invalid} onChange={() => setInvalid(false)} disabled={controls.busy} />}
           <KitTextField label={world ? 'Room password' : 'Room password (optional)'} type="password"
             required={!!world} autoComplete="off" disabled={controls.busy} onChange={() => markPassword(false)}
-            aria-invalid={badPassword} hint="Up to 128 characters" />
+            aria-invalid={badPassword} />
         </div>
         {invalid && <div role="alert">Use the six characters from the host or paste their full Oasis invite link.</div>}
         {badPassword && <div role="alert">Use at most 128 characters for the password.</div>}
@@ -73,22 +73,38 @@ function Join({ controls, world, close }: { controls: OnlineControls; world?: On
 type Drawer = 'join' | 'create' | 'import' | null
 
 /** The worlds, with the ways to more of them. Alone, or under the panel of the room the player stands in. */
-function Directory({ ui, choices, controls, inRoom = false }: { ui: OnlineUI; choices: readonly LocalChoice[]; controls: OnlineControls; inRoom?: boolean }) {
+function Directory({ ui, choices, controls, inRoom = false, putOnlineTick = 0, onConsumedPutOnline, onImportOpenChange }: {
+  ui: OnlineUI
+  choices: readonly LocalChoice[]
+  controls: OnlineControls
+  inRoom?: boolean
+  putOnlineTick?: number
+  onConsumedPutOnline?: () => void
+  onImportOpenChange?: (open: boolean) => void
+}) {
   // MultiplayerPresenceLayer cannot connect from a form or before a world is open.
   const canJoin = useOasisStore(s => !!(s.viewingWorldId || s.activeWorldId) && !isGoogleFormWorldObjects(s.spatialWebObjects))
   const here = useOasisStore(s => s.activeWorldId)
+  const isViewMode = useOasisStore(s => s.isViewMode)
+  const viewingWorldId = useOasisStore(s => s.viewingWorldId)
+  const viewingOtherWorld = Boolean(isViewMode && viewingWorldId && viewingWorldId !== here)
   const [tab, select] = useState<'mine' | 'public'>('mine')
   const [first, choose] = useState('')
   const [drawer, show] = useState<Drawer>(null)
   const [row, expand] = useState<{ id: string; settings: boolean; focusDelete?: number } | null>(null)
   const deleteJump = useRef(0)
   const worlds = onlineWorldsFor(ui.worlds, tab)
-  // Inside a room "this world" would be the room; the local one underneath is in the import list.
-  const putHere = !inRoom && ui.creator && choices.some(w => w.id === here)
+  // Inside a room or while viewing another world, "this world" is not the underlying local home (still reachable via explicit Import local world).
+  const putHere = !inRoom && !viewingOtherWorld && ui.creator && choices.some(w => w.id === here)
   // Just imported or made: where it is, and that nothing keeps others out yet.
   const fresh = ui.worlds.find(w => w.id === ui.fresh && w.owned && !w.hasPassword)
   const close = () => { show(null); expand(null) }
   const created = () => { close(); select('mine') }
+  const importOpen = Boolean(ui.creator && drawer === 'import')
+  useEffect(() => {
+    onImportOpenChange?.(importOpen)
+    return () => { onImportOpenChange?.(false) }
+  }, [importOpen, onImportOpenChange])
   // Go Online had one thing to ask first: it is open already, with no second press.
   const { asks } = ui
   useEffect(() => {
@@ -97,6 +113,17 @@ function Directory({ ui, choices, controls, inRoom = false }: { ui: OnlineUI; ch
     else if (putHere) { expand(null); choose(here!); show('import') }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each press
   }, [asks])
+  // "Put this world online" from the local world bar opens this sheet directly with this world preselected.
+  useEffect(() => {
+    if (!putOnlineTick) return
+    if (putHere && here) {
+      expand(null)
+      choose(here)
+      show('import')
+    }
+    onConsumedPutOnline?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per press
+  }, [putOnlineTick, putHere, here])
   function toggle(next: Drawer, localId = '') { choose(localId); expand(null); show(drawer === next ? null : next) }
   function open(w: OnlineWorld, settings: boolean, jumpDelete = false) {
     show(null)
@@ -120,15 +147,27 @@ function Directory({ ui, choices, controls, inRoom = false }: { ui: OnlineUI; ch
         <KitButton variant={inRoom || drawer || row || !canJoin ? 'plain' : 'primary'} aria-expanded={canJoin && drawer === 'join'} onClick={() => toggle('join')} disabled={!canJoin || controls.busy}>Join by code or link</KitButton>
         {ui.creator && <>
           <KitButton aria-expanded={drawer === 'create'} onClick={() => toggle('create')} disabled={controls.busy}>+ New Online World</KitButton>
-          <KitChip className="online-link" pressed={drawer === 'import'} onClick={() => toggle('import', here ?? '')} disabled={controls.busy}>Import local world</KitChip>
+          <KitChip className="online-link" pressed={drawer === 'import'} onClick={() => toggle('import', viewingOtherWorld ? '' : (here ?? ''))} disabled={controls.busy}>Import local world</KitChip>
         </>}
       </div>
       {canJoin ? !inRoom && <CardVisibility /> : <p className="online-description" role="status">Open a local world other than a form to join a room.</p>}
-      <Roll open={drawer !== null && (canJoin || drawer !== 'join')}>
+      <Roll open={drawer !== null && drawer !== 'import' && (canJoin || drawer !== 'join')}>
         {canJoin && drawer === 'join' && <Join controls={controls} close={close} />}
         {ui.creator && drawer === 'create' && <OnlineWorldSettings controls={controls} close={created} />}
-        {ui.creator && drawer === 'import' && <ImportLocalWorldMenu key={first} first={first} choices={choices} controls={controls} close={created} />}
       </Roll>
+      {/* Keep the Put Online sheet outside Roll's overflow-hidden so its action footer sticks cleanly to the bottom. */}
+      {importOpen && (
+        <ImportLocalWorldMenu
+          key={first}
+          first={first}
+          choices={choices}
+          worlds={ui.worlds}
+          activeRoomWorldId={ui.room?.worldId}
+          voiceRule={ui.voiceRule === true}
+          controls={controls}
+          close={created}
+        />
+      )}
       {fresh && !drawer && row?.id !== fresh.id && <div className="online-row" role="status" data-online-fresh="">
         <span className="online-description">“{cleanText(fresh.name, 64)}” is online, in the list under Mine. It has no password yet.</span>
         <KitButton disabled={controls.busy} onClick={() => { select('mine'); open(fresh, true) }}>Set a password</KitButton>
@@ -144,10 +183,8 @@ function Directory({ ui, choices, controls, inRoom = false }: { ui: OnlineUI; ch
       </div>
       {!worlds.length && <p className="online-description">{tab === 'public' ? 'No public worlds yet.' : ui.creator
         ? 'None of your worlds is online yet.' : 'Join by code or link, or look at the public worlds.'}</p>}
-      {tab === 'mine' && (putHere || !worlds.length) && <div className="online-actions" data-online-first="">
-        {putHere && drawer !== 'import' &&
-          <KitButton disabled={controls.busy} onClick={() => toggle('import', here!)}>Put this world online</KitButton>}
-        {!worlds.length && <KitButton disabled={controls.busy} onClick={() => { close(); select('public') }}>See public worlds</KitButton>}
+      {tab === 'mine' && !worlds.length && <div className="online-actions" data-online-first="">
+        <KitButton disabled={controls.busy} onClick={() => { close(); select('public') }}>See public worlds</KitButton>
       </div>}
       <div className="world-grid items-start">
         {worlds.map(w => {
@@ -270,10 +307,24 @@ function ActiveRoom({ ui, choices, controls, goLocal }: { ui: OnlineUI; choices:
   )
 }
 
+export interface PutOnlineAction {
+  canPutOnline: boolean
+  busy: boolean
+  onPutOnline: () => void
+}
+
+const PutOnlineContext = createContext<PutOnlineAction | null>(null)
+
+export function usePutThisWorldOnline(): PutOnlineAction | null {
+  return useContext(PutOnlineContext)
+}
+
 interface ScopeProps {
   choices: readonly LocalChoice[]
   online: boolean
   choose: (online: boolean) => void
+  /** When true, Option B's Current-World header renders the single Put this world online button via usePutThisWorldOnline(). */
+  putOnlineInHeader?: boolean
   children: ReactNode
 }
 
@@ -291,13 +342,19 @@ export function WorldMenuContents({ ui, ...props }: ScopeProps & { ui: OnlineUI 
 }
 
 /** Local controls unmount during the entire online visit, including the return transition. */
-function WorldScopes({ ui, choices, online, choose, children, active, onlineWorldIn, restoring }: ScopeProps & {
+function WorldScopes({ ui, choices, online, choose, putOnlineInHeader = false, children, active, onlineWorldIn, restoring }: ScopeProps & {
   ui: OnlineUI
   active: boolean
   onlineWorldIn: boolean
   restoring: boolean
 }) {
   const controls = useOnlineAction(ui)
+  const here = useOasisStore(s => s.activeWorldId)
+  const isViewMode = useOasisStore(s => s.isViewMode)
+  const viewingWorldId = useOasisStore(s => s.viewingWorldId)
+  const viewingOtherWorld = Boolean(isViewMode && viewingWorldId && viewingWorldId !== here)
+  const [putOnlineTick, setPutOnlineTick] = useState(0)
+  const [importSheetOpen, setImportSheetOpen] = useState(false)
   const top = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const scroll = top.current?.closest('[data-world-scroll]')
@@ -315,20 +372,63 @@ function WorldScopes({ ui, choices, online, choose, children, active, onlineWorl
       void controls.send({ type: 'go-online' })
     }
   })
+  const canPutOnline = !active && !viewingOtherWorld && (!ui.connected || ui.creator) && choices.some(w => w.id === here)
+  const hidePutOnline = online && (importSheetOpen || putOnlineTick > 0)
+  const onPutOnline = () => {
+    if (controls.busy || !canPutOnline) return
+    setPutOnlineTick(n => n + 1)
+    choose(true)
+  }
   const goLocal = async () => {
     if (await controls.send({ type: 'go-local' }) && top.current) choose(false)
+  }
+  const headerPutAction: PutOnlineAction = {
+    canPutOnline: canPutOnline && !hidePutOnline,
+    busy: controls.busy,
+    onPutOnline,
   }
   return (
     <div ref={top}>
       <style>{ONLINE_CSS}</style>
-      {!active && <ScopeSwitch worlds ui={ui} online={online} choose={next => { if (!controls.busy) choose(next) }} controls={controls} />}
+      {!active && (
+        <ScopeSwitch
+          worlds
+          ui={ui}
+          online={online}
+          choose={next => {
+            if (controls.busy) return
+            if (!next) {
+              setPutOnlineTick(0)
+              setImportSheetOpen(false)
+            }
+            choose(next)
+          }}
+          controls={controls}
+          canPutOnline={putOnlineInHeader ? false : canPutOnline}
+          hideActions={hidePutOnline}
+          onPutOnline={onPutOnline}
+        />
+      )}
       {active || online ? <div className="online-area" key={ui.generation + '/' + (ui.room && !opening ? ui.room.worldId : 'lobby')}>
         <OnlineNotice controls={controls} />
         {restoring ? <KitCard role="status">Returning to your local world…</KitCard>
           : opening ? <GoingThere ui={ui} controls={controls} goLocal={goLocal} />
           : active ? <ActiveRoom ui={ui} choices={choices} controls={controls} goLocal={goLocal} /> : ui.connected
-          ? <Directory ui={ui} choices={choices} controls={controls} /> : <OfflineNotice />}
-      </div> : children}
+          ? (
+            <Directory
+              ui={ui}
+              choices={choices}
+              controls={controls}
+              putOnlineTick={putOnlineTick}
+              onConsumedPutOnline={() => setPutOnlineTick(0)}
+              onImportOpenChange={setImportSheetOpen}
+            />
+          ) : <OfflineNotice />}
+      </div> : (
+        <PutOnlineContext.Provider value={headerPutAction}>
+          {children}
+        </PutOnlineContext.Provider>
+      )}
     </div>
   )
 }

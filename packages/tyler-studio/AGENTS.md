@@ -115,9 +115,7 @@ Do exactly this:
    2. <the words for thumbnail 2, paired with title 2>   ... as many lines as titles
 
    DESCRIPTION
-   <2-4 sentences in the speaker's own voice and language: what happens, why it matters; no links you weren't given>
-
-   <3-5 hashtags on one line, the last line of the description: what the video is about and who it is for, e.g. #AI #VideoEditing #Oasis>
+   <2-4 sentences in the speaker's own voice and language: what happens, why it matters; no links you weren't given, no hashtags>
 
    CHAPTERS
    0:00 <first topic>

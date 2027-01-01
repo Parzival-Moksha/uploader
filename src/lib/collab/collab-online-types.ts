@@ -3,7 +3,7 @@
  * plus client-only request payload shapes.
  */
 export * from '../../../packages/oasis-room-server/src/collab-online-types'
-import type { OnlineMissionStatus, OnlineSpeak, OnlineVisibility } from '../../../packages/oasis-room-server/src/collab-online-types'
+import type { OnlineMissionStatus, OnlineSpeak, OnlineVisibility, OnlineVoice } from '../../../packages/oasis-room-server/src/collab-online-types'
 
 export interface OnlineWorldCreateInput {
   name: string
@@ -28,6 +28,7 @@ export interface OnlineWorldSettingsPatch {
   anyoneCanEdit?: boolean
   pvp?: boolean
   speak?: OnlineSpeak
+  voice?: OnlineVoice
   visitorVoice?: boolean
   password?: string | null
   rotateCode?: true
@@ -58,5 +59,7 @@ export interface OnlineSessionInfo {
   creator: boolean
   /** The room server takes visitors by link. */
   visitorLink?: boolean
+  /** The room server has a voice rule of its own, apart from text chat. An older one has one rule for both. */
+  voiceRule?: boolean
   origin: string
 }

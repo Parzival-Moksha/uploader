@@ -13,6 +13,7 @@ import { flushPendingSaveWorld } from '@/lib/forge/world-persistence'
 import { hasActiveUILayer, getInputState } from '@/lib/input-manager'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { isQuestLiteActive } from '@/lib/quest-lite'
 import { WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
 
@@ -219,7 +220,7 @@ export function PortalZeroCanonicalButton() {
         <ringGeometry args={[0.5, 0.56, 64]} />
         <meshBasicMaterial color={buttonColor} transparent opacity={canInteract ? 0.78 : 0.34} />
       </mesh>
-      <pointLight color={buttonColor} intensity={canInteract ? 0.95 : 0.35} distance={4} position={[0, 0.8, 0]} />
+      {!isQuestLiteActive() && <pointLight color={buttonColor} intensity={canInteract ? 0.95 : 0.35} distance={4} position={[0, 0.8, 0]} />}
       <Html zIndexRange={WORLD_Z_RANGE} position={[0, 1.1, 0]} center transform distanceFactor={4.5} style={{ pointerEvents: 'none' }}>
         <div
           style={{

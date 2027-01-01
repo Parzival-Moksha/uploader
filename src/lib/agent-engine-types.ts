@@ -815,7 +815,19 @@ export interface RespondArgs {
   updatedInput?: unknown
 }
 
+export type HeldOutsideMessage = {
+  id: string
+  agent: string
+  at: number
+  channel: 'mail' | 'agent' | 'telegram'
+  sender: string
+  reason: string
+}
+export type HeldOutsidePage = { items: HeldOutsideMessage[]; next: string | null }
+
 export interface EngineCommandMap {
+  listHeldOutsideText: { args: { before?: string }; result: HeldOutsidePage }
+  readHeldOutsideText: { args: { messageId: string }; result: HeldOutsideMessage & { text: string } }
   listAgents: { args: Record<string, never>; result: EngineAgentSnapshot[] }
   /** Which runtimes this machine can summon, and the one line to tell the person for each one missing. */
   runtimes: { args: Record<string, never>; result: EngineRuntimeReport }

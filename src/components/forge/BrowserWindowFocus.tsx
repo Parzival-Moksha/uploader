@@ -23,7 +23,7 @@ import { useOasisStore } from '../../store/oasisStore'
 import { useInputManager } from '../../lib/input-manager'
 import { dispatch } from '../../lib/event-bus'
 import { getCameraSnapshot } from '../../lib/camera-bridge'
-import { getPlayerAvatarPose, requestPlayerTurnToSee } from '../../lib/player-avatar-runtime'
+import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { resolveAgentWindowRenderScale } from '../../lib/agent-avatar-utils'
 import { canFocusAgentWindowForViewer, type AgentWindow } from '../../lib/agent-window-types'
 import { getViewerUserIdClient } from '../../lib/viewer-identity-client'
@@ -46,13 +46,14 @@ import { useOneMode } from '../../lib/one-mode/use-one-mode'
 import { useIsHostedOasis } from '../../lib/oasis-mode-client'
 import { startStudioSkillNeedsFeed } from './studio-skill-needs-feed'
 import { STUDIO_PREVIEW_NEAR_M, STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, previewPlays, previewStation, stationById } from '../../lib/studio/studio-ids'
+import { isOldPacingPreview } from '../../lib/studio/station-decor'
 import { insideButtonReach } from '../../lib/studio/drum'
 import { aimedStation, pickStation, setStationAimed, setStationInFocus, stationFit, stationInFocus, stationSpot, STATION_FRONT_MIN_M, type StationSpot } from '../../lib/studio/station-focus'
 import { PANEL_LOCAL, panelKindFor } from '../../lib/studio/station-panel'
+import { isFixedStudioBoard } from '@/lib/studio/fixed-board'
 import { SHOW_SWITCH_ID } from '../../lib/studio/shows'
 import { STUDIO_RULES_EDITOR_ID, studioRulesTarget } from '../../lib/studio/studio-editor-target'
-import { openStationPanel, playerPress, quickChangePanel, stationPanelOpen, toggleStationPanel } from './station-panel-control'
-import { STATION_TURN_MS } from '../../lib/studio/station-turn'
+import { playerPress, quickChangePanel, toggleStationPanel } from './station-panel-control'
 
 function frameFor(id: string): HTMLIFrameElement | null {
   if (typeof document === 'undefined') return null
@@ -130,7 +131,7 @@ export function nearestFunctionalObject(actor: Vec3 | null = actorNow()): { id: 
   if (!actor) return null
   const store = useOasisStore.getState()
   // Not a Studio station: which one is his is station-focus's one choice (near, in front, facing), never the nearest.
-  const objects = store.spatialWebObjects.filter(o => !(o.type === 'select' && stationById(o.id)))
+  const objects = store.spatialWebObjects.filter(o => !isFixedStudioBoard(o))
   const nearest = findNearestSpatialWebObject(objects, actor, store.transforms, SPATIAL_WEB_INTERACTION_RADIUS)
   if (!nearest) return null
   const at = resolveSpatialWebObjectPosition(nearest, store.transforms[nearest.id])
@@ -281,7 +282,7 @@ function selectedObjectThing(id: string): Thing {
   return { kind: 'object', id, name }
 }
 
-/** What the keys act on now, as E acts today (onKeyDown below, then the village's keys). */
+/** What the keys act on now, as E acts today (onWorldFocusKeyDown below, then the village's keys). */
 function keysTargetNow() {
   const store = useOasisStore.getState()
   const input = useInputManager.getState()
@@ -340,7 +341,7 @@ function studioStationHere(actor: Vec3 | null): string | null {
   const focusedStation = stationInFocus()
   if (focusedStation && (s.spatialWebObjects.some(o => o.id === focusedStation) || focusedStation === STUDIO_RULES_EDITOR_ID && studioRulesTarget(s.spatialWebObjects, s.transforms))) return focusedStation
   let best: { id: string; d: number } | null = null
-  // The shrine and Make Video the same way, within their reach (Anorak 22:02): F and E press them, whatever is near.
+  // The shrine and Make Video also take F within reach.
   for (const o of s.spatialWebObjects) {
     if (o.type !== 'button' || (o.action?.type !== 'pick_clip' && o.action?.type !== 'studio_make_video')) continue
     const position = (s.transforms[o.id]?.position ?? o.position) as Vec3
@@ -397,7 +398,14 @@ function leaveWorldFocus(): void {
   dispatch({ type: 'UNFOCUS_IMAGE' })
 }
 
-function onKeyDown(event: KeyboardEvent): void {
+/** Walking Use must not open a station or fall through to a nearby agent. Flying keeps its movement key. */
+function stationKey(code: string, flying: boolean) {
+  if (matchesControl(code, 'use')) return flying ? null : 'consume'
+  if (matchesControl(code, 'focus')) return 'change'
+  return code === 'KeyI' ? 'info' : null
+}
+
+export function onWorldFocusKeyDown(event: KeyboardEvent): void {
   // The key that zoomed in zooms out: Enter on a picture or an agent window (Enter zoomed into it).
   const store = useOasisStore.getState()
   const focusedWindow = store.focusedAgentWindowId ? store.placedAgentWindows.find(w => w.id === store.focusedAgentWindowId) : null
@@ -425,26 +433,18 @@ function onKeyDown(event: KeyboardEvent): void {
   }
   // A Studio station he stands at (inside its floor ring) takes F, E (walking) and I before any villager, video or
   // window (the owner, 1 Dec 15:13: "if I hit E or F, it brings you [Anorak] into focus instead of flipping the board").
-  const stationAction = matchesControl(event.code, 'focus') || matchesControl(event.code, 'use') ? 'turn' : event.code === 'KeyI' ? 'info' : null
+  const inputNow = useInputManager.getState()
+  const stationAction = stationKey(event.code, inputNow.inputState === 'noclip')
   if (stationAction && !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !isTypingTarget(event.target)) {
-    const inputNow = useInputManager.getState()
-    const flyingE = matchesControl(event.code, 'use') && inputNow.inputState === 'noclip'
-    if (!flyingE && inputNow.can().enterFocuses && inputNow._uiLayerStack.length === 0 && !useOasisStore.getState().agentEngine.focusedAgentId) {
+    if (inputNow.can().enterFocuses && inputNow._uiLayerStack.length === 0 && !useOasisStore.getState().agentEngine.focusedAgentId) {
       const stationId = studioStationHere(actorNow())
       if (stationId) {
         event.preventDefault()
         event.stopImmediatePropagation()
+        if (stationAction === 'consume') return
         const skill = stationById(stationId)?.skill
-        // A panel (Shorts, Captions, Sound effects) or the show switch: E frees the mouse for it, F is the quick change.
         const panel = stationId === STUDIO_RULES_EDITOR_ID || stationId === SHOW_SWITCH_ID || panelKindFor(stationById(stationId)?.key) !== null
         if (stationAction === 'info') { if (skill) window.dispatchEvent(new CustomEvent('oasis:open-skill-sheet', { detail: { skillId: skill } })) }
-        else if (panel && matchesControl(event.code, 'use')) {
-          // Its panel off his screen (facing away in its ring): he and the view turn to it first, then it opens
-          // (station-turn.ts; the camera holds still once a panel has the mouse, so the turn comes before).
-          const turnMs = stationPanelOpen() !== stationId && requestPlayerTurnToSee(stationPanelPoint(stationId), STATION_TURN_MS) ? STATION_TURN_MS : 0
-          if (turnMs) window.setTimeout(() => { if (stationPanelOpen() !== stationId) openStationPanel(stationId) }, turnMs)
-          else toggleStationPanel(stationId)
-        }
         else if (stationId === STUDIO_RULES_EDITOR_ID) toggleStationPanel(stationId)
         else if (panel && stationId === SHOW_SWITCH_ID) { void useOasisStore.getState().interactSpatialWebObject(stationId, 'press'); playerPress() }
         else if (panel) quickChangePanel(stationId)
@@ -496,8 +496,8 @@ if (typeof window !== 'undefined') {
   const holder = window as unknown as Record<string, ((event: KeyboardEvent) => void) | undefined>
   const previous = holder[HOOK_KEY]
   if (previous) window.removeEventListener('keydown', previous, { capture: true })
-  holder[HOOK_KEY] = onKeyDown
-  window.addEventListener('keydown', onKeyDown, { capture: true })
+  holder[HOOK_KEY] = onWorldFocusKeyDown
+  window.addEventListener('keydown', onWorldFocusKeyDown, { capture: true })
 }
 
 /** While a browser window is focused: its page gets the keyboard, its own Esc, and the wheel. */
@@ -533,7 +533,7 @@ export function BrowserWindowFocus() {
     }
     // The mouse events that follow the press belong to it.
     const swallow = (event: MouseEvent) => {
-      if (performance.now() >= swallowUntil || isTouchInput(event)) return
+      if (event.button !== 0 || performance.now() >= swallowUntil || isTouchInput(event)) return
       event.preventDefault()
       event.stopImmediatePropagation()
     }
@@ -609,7 +609,7 @@ export function BrowserWindowFocus() {
   useEffect(() => {
     const tick = () => {
       const s = useOasisStore.getState()
-      const previews = s.placedCatalogAssets.filter(p => p.videoUrl && p.id.startsWith(STUDIO_PREVIEW_PREFIX))
+      const previews = s.placedCatalogAssets.filter(p => p.videoUrl && p.id.startsWith(STUDIO_PREVIEW_PREFIX) && !isOldPacingPreview(p))
       if (!previews.length) return
       const actor = actorNow()
       for (const p of previews) {

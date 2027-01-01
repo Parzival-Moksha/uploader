@@ -5,6 +5,7 @@
 //   POST  { trainee, name?, skill, state: 'none' | 'claimed' | 'verified', proof?, by? }   mark a skill
 //         { trainee, name?, training: true | false }                                      in or out of training
 //         { trainee, rekey }  the agent got its session id · { trainee, remove: true }    forget a trainee
+//         { everyone: true, skill, state: 'none' }   take a mark away from every trainee, in one write
 //         `trainee` is the agent's session id; a trainee's name works too.
 // Local requests only, like the agent routes: the page on this machine, and agents on it (curl).
 

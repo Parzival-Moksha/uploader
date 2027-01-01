@@ -1,12 +1,8 @@
 'use client'
 // ░▒▓ A Studio station as a panel drawn in the world (show worlds, step 2; Architect's look, his mock in
 // C:/7c_oasis/docs/missions/studio-panel-mock.html; the rules in lib/studio/station-panel.ts) ▓▒░
-// Every station and the show selector use Debugger's HtmlInScene wrapper (400 px a metre): the browser draws their
-// existing controls onto a depth-tested scene plane and routes clicks and typing to them. Walk up and face a station
-// (station-focus): its accent edge glows and the key badge rises; E frees the mouse, E or Esc gives it back; F is the
-// quick change. Its explainer fades in over a second as he comes near. From afar the station is its 3D plate showing
-// the setting; within about 6 m, in front and facing it, the interactive panel fades in and the plate goes
-// (StationPanelPair). Browser support, the graphics setting and drawing failures are handled by the shared wrapper.
+// StationPanelPair routes current stations to the painted mesh. The HTML fallback uses the same direct
+// controls and quick change key. Only typing takes keyboard focus.
 
 import { useFrame } from '@react-three/fiber'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type SyntheticEvent } from 'react'
@@ -14,7 +10,7 @@ import * as THREE from 'three'
 import type { SpatialWebObject } from '@/lib/spatial-web'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
 import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybindings'
-import { STATION_ACCENTS, stationById, stationExplain, stationStatus, stationStatusLine } from '@/lib/studio/studio-ids'
+import { STATION_ACCENTS, stationById, stationExplain, stationStatus, stationStatusLine, stationValue } from '@/lib/studio/studio-ids'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { useInputManager } from '@/lib/input-manager'
 import { useFeedStudioKeys, useStudioStationKeyName, useStudioStationLocked, useStudioStationWhy } from '@/lib/studio/use-studio'
@@ -205,11 +201,10 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
   // A key this person lacks (Architect, 6 Dec; Hipster's rule): NEEDS A KEY with the key's name, F opens the keychain.
   const keyName = useStudioStationKeyName(object.id)
   const worksHere = status === 'works' && !keyName
-  const s = readPanel(kind, object.value, details)
+  const s = readPanel(kind, station?.noAuto ? stationValue(station, object.value) : object.value, details)
   const explain = stationExplain(key)
   const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
   const unscale = scale > 0 ? 1 / scale : 1
-  const useKey = keyShort(controlCode('use'))
   const turnKey = keyShort(controlCode('focus'))
 
   // Music and Sound effects: hear the setting (lib/studio/station-preview.ts; the owner's Studio take, 5 Dec 11:13: 'it
@@ -328,11 +323,11 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
             data-studio-panel={object.id}
             onPointerDown={stop} onPointerUp={stop} onClick={stop} onWheel={stop} onMouseDown={stop} onContextMenu={stop}
           >
-            <div className="key">{open ? <><b>{useKey}</b> close</> : <><b>{useKey}</b> open</>}&nbsp;&nbsp;<b>{turnKey}</b> {noAuto ? 'off · on' : 'off · auto · on'}</div>
+            <div className="key"><b>{turnKey}</b> {noAuto ? 'off · on' : 'off · auto · on'}</div>
             <span className="rivet a" /><span className="rivet b" /><span className="rivet c" /><span className="rivet d" />
             <div className="face">
               <h1>{(object.label || station?.label || '').toUpperCase()}</h1>
-              {show !== undefined && <span className="tag" style={{ '--show': showColor(showOf(show)) } as CSSProperties}>{showLabel(showOf(show))}</span>}
+              {show !== undefined && show !== 'studio-intro' && <span className="tag" style={{ '--show': showColor(showOf(show)) } as CSSProperties}>{showLabel(showOf(show))}</span>}
               {/* The info shows itself: it fades in over a second as he comes near (the owner via Tyler, 2 Dec 14:25). */}
               {explain && <div className="plaque" style={{ opacity: near || open ? 1 : 0 }}>{explain}</div>}
               {locked && !keyName && <div className="needs">{why || 'Needs setup'} · click to learn</div>}
@@ -392,7 +387,7 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
                   )}
                   {station?.ms && <div className="line">{msLine(s, station.ms)}</div>}
                   <div className="modes" style={{ margin: '8px 0 0' }}>
-                    <button className={`auto ${s.mode === 'auto' ? 'on' : ''}`} onClick={() => setAndHear({ ...s, mode: 'auto' }, false)}>AUTO · Tyler decides</button>
+                    <button className={`auto ${s.mode === 'auto' ? 'on' : ''}`} onClick={() => setAndHear({ ...s, mode: 'auto' }, false)}>AUTO</button>
                   </div>
                 </>
               )}
@@ -405,10 +400,10 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
                   </button>
                 )
               })()}
-              {worksHere && line && kind !== 'level' && <div className="line">{line}</div>}
+              {worksHere && line && line !== 'Tyler decides' && line !== 'off' && kind !== 'level' && <div className="line">{line}</div>}
               <div className="foot">
                 <span>{status === 'works' && kind === 'level' ? (station?.ms ? 'a bar is a pause length: taller is longer' : 'a level is a bar: taller is louder') : 'click or tap'}</span>
-                <span>{open ? <><kbd>▲</kbd><kbd>▼</kbd><kbd>◀</kbd><kbd>▶</kbd> keys too</> : `${useKey} for the mouse`}</span>
+                <span>{turnKey} quick change</span>
               </div>
             </div>
           </div>
@@ -421,7 +416,7 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
 /**
  * The show switch at the door (show worlds, step 2; Architect's look: one plate across the runner's end, a gate you
  * walk through): the current show as the biggest word in the room, five chips in their colours. A click or a tap on a
- * chip, F for the next show, E for the mouse. When the Studio opens it loads all five shows and sets the stations to the
+ * chip, F for the next show. When the Studio opens it loads all five shows and sets the stations to the
  * current one (only what differs, quietly); a switch then is a state change with a ~300 ms sweep (Tyler 14:25).
  */
 export function ShowSwitch3D({ object }: { object: SpatialWebObject }) {
@@ -449,7 +444,6 @@ function ShowSwitchHtml({ object }: { object: SpatialWebObject }) {
   const current = showOf(object.value)
   const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
   const unscale = scale > 0 ? 1 / scale : 1
-  const useKey = keyShort(controlCode('use'))
   const turnKey = keyShort(controlCode('focus'))
 
   // The Studio opened: the five shows, and the stations set to the current one.
@@ -559,7 +553,7 @@ function ShowSwitchHtml({ object }: { object: SpatialWebObject }) {
             data-studio-panel={object.id}
             onPointerDown={stop} onPointerUp={stop} onClick={stop} onWheel={stop} onMouseDown={stop} onContextMenu={stop}
           >
-            <div className="key">{open ? <><b>{useKey}</b> close</> : <><b>{useKey}</b> open</>}&nbsp;&nbsp;<b>{turnKey}</b> next show</div>
+            <div className="key"><b>{turnKey}</b> next show</div>
             <span className="rivet a" /><span className="rivet b" /><span className="rivet c" /><span className="rivet d" />
             <div className="face">
               <h1>THE SHOW</h1>
@@ -594,7 +588,7 @@ function ShowSwitchHtml({ object }: { object: SpatialWebObject }) {
                     : <div className="unit" style={{ marginTop: 6 }}>starts as a copy of DEFAULT; set its stations after</div>}
                 </>
               )}
-              <div className="foot"><span>click or tap a show</span><span>{open ? <><kbd>◀</kbd><kbd>▶</kbd> keys too</> : `${useKey} for the mouse`}</span></div>
+              <div className="foot"><span>click or tap a show</span><span>{turnKey} next show</span></div>
             </div>
           </div>
         </HtmlInScene>
@@ -646,7 +640,7 @@ function StationPanelPairHtml({ object, kind, canClickInteract }: { object: Spat
     title: object.label || station?.label || '',
     accent,
     kind,
-    state: readPanel(kind, object.value, details),
+    state: readPanel(kind, station?.noAuto ? stationValue(station, object.value) : object.value, details),
     details,
     noAuto: Boolean(station?.noAuto),
     status: stationStatus(key),
@@ -655,7 +649,7 @@ function StationPanelPairHtml({ object, kind, canClickInteract }: { object: Spat
     why: why || '',
     needsKey: keyName || undefined,
     explain: stationExplain(key),
-    tag: show !== undefined ? { label: showLabel(showOf(show)), color: showColor(showOf(show)) } : null,
+    tag: show !== undefined && show !== 'studio-intro' ? { label: showLabel(showOf(show)), color: showColor(showOf(show)) } : null,
     ms: station?.ms ? { value: `${msOf(readPanel(kind, object.value, details), station.ms)} ms`, line: msLine(readPanel(kind, object.value, details), station.ms) } : null,
   }), [key, object.label, object.value, station, accent, kind, details, locked, why, keyName, show])
   const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1

@@ -5,7 +5,6 @@ import { readStudioRules, saveStudioRules, STUDIO_RULES_CHANGED, STUDIO_RULES_TE
 import { emptyStudioRulesDraft, loadStudioRulesDraft, savedStudioRulesDraft, studioRulesDirty } from '@/lib/studio/studio-rules-editor-state'
 import { studioPathLabel } from '@/lib/studio/studio-scene-display'
 import { STUDIO_RULES_EDITOR_ID } from '@/lib/studio/studio-editor-target'
-import { controlCode, keyShort } from '@/lib/controls/keybindings'
 import { StudioSceneEditor3D, type StudioSceneMessage } from './StudioSceneEditor3D'
 import { useStudioEditorInput } from './studio-editor-input'
 
@@ -82,5 +81,5 @@ export function StudioRulesPanel3D() {
       { key: 'voice', label: editor.voice.transcribing ? 'Transcribing...' : editor.voice.listening ? 'Stop recording' : 'Voice type', disabled: fieldDisabled || !editor.voice.supported || editor.voice.transcribing || editor.voice.warming, active: editor.voice.listening, press: () => { void editor.voice.toggle() } },
       { key: 'reload', label: dirty ? 'Reload file (discard edits)' : 'Reload file', disabled: loading || saving || voiceBusy, press: () => { void load(true) } },
       { key: 'close', label: 'Close', disabled: !editor.open, press: editor.close },
-    ]} footer={`Look at Rules: ${keyShort(controlCode('use'))} opens (${keyShort(controlCode('focus'))} while flying). Type, paste or voice type. Ctrl+S saves; Esc closes.`} />
+    ]} footer="Click the text to edit. Ctrl+S saves. Esc closes." />
 }

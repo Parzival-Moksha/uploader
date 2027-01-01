@@ -1,9 +1,9 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2027-01-01T03:25:18+01:00",
+ "generatedAt": "2027-01-01T15:00:58+01:00",
  "summary": {
-  "totalEntries": 195,
-  "thirdPartyProjects": 162,
+  "totalEntries": 196,
+  "thirdPartyProjects": 163,
   "attributionStrictlyRequired": 4,
   "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
  },
@@ -1107,6 +1107,7 @@
      "public/icons/crest/crest-3d-32.png",
      "public/icons/crest/crest-3d-48.png",
      "public/icons/crest/crest-3d-512.png",
+     "public/icons/crest/crest-3d-maskable-512.png",
      "public/icons/crest/crest-3d.ico",
      "public/icons/crest/crest-collab-16.png",
      "public/icons/crest/crest-collab-180.png",
@@ -1114,6 +1115,7 @@
      "public/icons/crest/crest-collab-32.png",
      "public/icons/crest/crest-collab-48.png",
      "public/icons/crest/crest-collab-512.png",
+     "public/icons/crest/crest-collab-maskable-512.png",
      "public/icons/crest/crest-collab.ico",
      "public/icons/crest/crest-demo-16.png",
      "public/icons/crest/crest-demo-180.png",
@@ -1121,18 +1123,16 @@
      "public/icons/crest/crest-demo-32.png",
      "public/icons/crest/crest-demo-48.png",
      "public/icons/crest/crest-demo-512.png",
+     "public/icons/crest/crest-demo-maskable-512.png",
      "public/icons/crest/crest-demo.ico",
      "public/icons/crest/crest-forms-16.png",
      "public/icons/crest/crest-forms-180.png",
      "public/icons/crest/crest-forms-192.png",
      "public/icons/crest/crest-forms-32.png",
      "public/icons/crest/crest-forms-48.png",
-     "public/icons/crest/crest-forms-512.png",
-     "public/icons/crest/crest-forms.ico",
-     "public/icons/crest/crest-local-16.png",
-     "public/icons/crest/crest-local-180.png"
+     "public/icons/crest/crest-forms-512.png"
     ],
-    "notes": "55 files"
+    "notes": "61 files"
    },
    {
     "id": "public-lipsync-wlipsync",
@@ -1287,7 +1287,10 @@
      "public/ui/keys-open/anthropic.svg",
      "public/ui/keys-open/appledev.svg",
      "public/ui/keys-open/card.svg",
+     "public/ui/keys-open/chrome-devtools.svg",
+     "public/ui/keys-open/claude-extension.svg",
      "public/ui/keys-open/claude.svg",
+     "public/ui/keys-open/claudecode.svg",
      "public/ui/keys-open/comet.svg",
      "public/ui/keys-open/deepgram.svg",
      "public/ui/keys-open/elevenlabs.svg",
@@ -1297,23 +1300,34 @@
      "public/ui/keys-open/google.svg",
      "public/ui/keys-open/googleplay.svg",
      "public/ui/keys-open/grok.svg",
+     "public/ui/keys-open/huggingface.svg",
      "public/ui/keys-open/icons.json",
      "public/ui/keys-open/instagram.svg",
      "public/ui/keys-open/mac.svg",
      "public/ui/keys-open/mistral.svg",
      "public/ui/keys-open/netlify.svg",
+     "public/ui/keys-open/opencode.svg",
      "public/ui/keys-open/openrouter.svg",
      "public/ui/keys-open/pi.svg",
+     "public/ui/keys-open/pidev.svg",
      "public/ui/keys-open/pixabay.svg",
-     "public/ui/keys-open/registrar.svg",
-     "public/ui/keys-open/resend.svg",
-     "public/ui/keys-open/stripe.svg",
-     "public/ui/keys-open/supabase.svg",
-     "public/ui/keys-open/telegram.svg",
-     "public/ui/keys-open/vercel.svg",
-     "public/ui/keys-open/vps.svg"
+     "public/ui/keys-open/playwright.svg"
     ],
-    "notes": "32 files"
+    "notes": "39 files"
+   },
+   {
+    "id": "public-ui-world-menu",
+    "title": "ui/world-menu",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis (in-engine world previews for Forms and 3D Photos); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/ui/world-menu/forms.webp",
+     "public/ui/world-menu/photos3d.webp"
+    ]
    },
    {
     "id": "public-vendor-draco",

@@ -65,7 +65,8 @@ export function skySphereMaterial(map: THREE.Texture, intensity = 1): THREE.Shad
 // before it ever committed has no cleanup of its own: Merge Kid, 14 Dec). Releasing the last hold of a picture
 // nobody wants, or withdrawing the want of one nobody holds, disposes it (three frees the GPU copy and uploads it
 // again if the same object is drawn later) and forgets it (its decoded picture goes too). A load superseded or
-// withdrawn while pending is dropped when it arrives.
+// withdrawn while pending is dropped when it arrives. A load that failed is remembered only while its sky is the one
+// wanted (React reads it again at once): left and picked again, it is loaded afresh (Academy's C102, 1 Jan 2027).
 
 type SkyPicture = { promise?: Promise<void>; texture?: THREE.Texture; error?: unknown; holds: number }
 
@@ -78,7 +79,7 @@ function drop(url: string, entry: SkyPicture) {
 }
 
 function dropUnwanted(keep?: string) {
-  for (const [url, e] of Array.from(pictures)) if (url !== wanted && url !== keep && e.holds === 0 && e.texture) drop(url, e)
+  for (const [url, e] of Array.from(pictures)) if (url !== wanted && url !== keep && e.holds === 0 && (e.texture || e.error !== undefined)) drop(url, e)
 }
 
 /** The sky picture the world wants now (null: a sky without one, or no sky); every other picture nobody holds goes. */
@@ -86,6 +87,9 @@ export function wantSkyPicture(url: string | null) {
   if (url === wanted) return
   wanted = url
   dropUnwanted()
+  // It failed after it was left (still on its way then, so not dropped): wanted anew, it gets a new try.
+  const before = url === null ? undefined : pictures.get(url)
+  if (url !== null && before && before.holds === 0 && before.error !== undefined) drop(url, before)
 }
 
 /** The sky that wanted url is gone: a finished picture nobody holds goes now; a held one goes on its release. */
@@ -104,12 +108,12 @@ export function readSkyPicture(url: string, load: (url: string) => Promise<THREE
         created.texture = texture
         if (created.holds === 0 && url !== wanted) drop(url, created) // superseded while it loaded
       },
-      error => { created.error = error },
+      error => { created.error = error ?? new Error(`The sky picture ${url} did not load`) },
     )
     pictures.set(url, created)
     entry = created
   }
-  if (entry.error) throw entry.error
+  if (entry.error !== undefined) throw entry.error
   if (!entry.texture) throw entry.promise
   return entry.texture
 }

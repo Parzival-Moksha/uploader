@@ -1,8 +1,7 @@
 'use client'
 
 // ░▒▓ VOICE MESSAGES — record one for an agent, play it back in the thread ▓▒░
-// The live mic (ElevenLabs or Moonshine) types while you talk; this records a message instead: the agent engine keeps
-// the recording, ElevenLabs Scribe transcribes it (better quality), and the agent gets the transcript.
+// The engine keeps the recording, transcribes it locally or with ElevenLabs Scribe and sends the text to the agent.
 // The thread shows a small player with the transcript under it.
 //   Click: start, click again: stop and send. Hold (over half a second): records until you let go.
 //   No real limit (a forgotten recording stops after three hours). Esc doesn't touch it (it used to throw the
@@ -23,7 +22,7 @@ import { agentEngineFileUrl, getAgentEngineClient } from '../../lib/agent-engine
 import { chainOf, keepBegin, keepBlob, keepChunk, keepForget, keptLine, keepList, keepUpdate, keptDuration, nextPerAgent } from '../../lib/voice-message-keep'
 import { joinOrSplit, joinTakes } from '../../lib/voice/join-takes'
 import { useOasisStore } from '../../store/oasisStore'
-import { getSavedVoiceMessageEngine, voiceMessagePicksReady } from '../../lib/voice/voice-message-engine'
+import { getVoiceMessageEngine, getVoiceMessageTranscriber, voiceMessagePicksReady } from '../../lib/voice/voice-message-engine'
 import { getSavedLocalModel } from '../../lib/voice/local-voice-models'
 import { AGENT_MIC_FENCED_LINE, AgentMicFencedError, getMicChoice, openMicrophone } from '../../lib/voice/mic-device'
 import { MESSAGE_AUDIO_BITS, messageMicConstraints, micLine, micUsed, sizeStep, type MicUsed } from '../../lib/voice/message-audio'
@@ -100,6 +99,9 @@ interface Recording {
   /** Its id in the keep (IndexedDB), and the next piece's number there. */
   keepId: string
   seq: number
+  localOnly?: boolean
+  /** A previously cloud-eligible draft cannot use Local until recovery will also use Local. */
+  needsLocalSave?: boolean
   /** Came back after a reload that cut it off while it was being recorded. */
   interrupted?: boolean
   /** Lets go of the lock that tells another tab this recording is alive. */
@@ -183,6 +185,31 @@ function forgetKept(agentId: string, r: Recording) {
   void Promise.all(ids.map(id => keepForget(id).catch(quiet))).then(() => restoreKept())
 }
 
+/** Once this recording uses Local, never send its audio to the cloud, even on a retry or after a reload.
+ *  A recording made during setup can still pick up Local when the helper becomes ready. */
+async function transcriberFor(r: Recording) {
+  const localOnly = r.localOnly || r.previous?.localOnly || getVoiceMessageEngine() === 'local'
+  if (r.localOnly === undefined) {
+    // New capture. The initial row already protects Local and each chunk carries the choice.
+    r.localOnly = localOnly
+    void keepUpdate(r.keepId, { localOnly }).catch(quiet)
+  } else if (!r.localOnly && localOnly) {
+    // A stopped draft may have no further audio or stop event to save this transition.
+    r.localOnly = true
+    r.needsLocalSave = true
+  }
+  if (r.needsLocalSave) {
+    const save = () => keepUpdate(r.keepId, { localOnly: true })
+    try {
+      await save().catch(save) // retry one interrupted transaction before any audio leaves the page
+    } catch {
+      throw new Error('Could not save the Local setting for this draft. Check browser storage and try again')
+    }
+    r.needsLocalSave = false
+  }
+  return r.localOnly ? 'local' : getVoiceMessageTranscriber()
+}
+
 export async function sendRecording(agentId: string, r: Recording) {
   if (!r.blob || r.phase === 'sending') return
   r.phase = 'sending'
@@ -199,7 +226,7 @@ export async function sendRecording(agentId: string, r: Recording) {
       if (missionFile) {
         if (!take.missionTranscript) {
           const audio = await blobToBase64(blob)
-          const got = await getAgentEngineClient().voiceNote(audio, blob.type, durationMs, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined, r.mic, MISSION_KEEP_AS)
+          const got = await getAgentEngineClient().voiceNote(audio, blob.type, durationMs, await transcriberFor(r), getSavedLocalModel('messages') ?? undefined, r.mic, MISSION_KEEP_AS)
           const words = String(got?.data?.transcript || '').trim()
           if (!words) throw new Error('Heard no words')
           take.missionTranscript = words
@@ -225,7 +252,7 @@ export async function sendRecording(agentId: string, r: Recording) {
         return
       }
       const audio = await blobToBase64(blob)
-      await getAgentEngineClient().voiceMessage(recipient, audio, blob.type, durationMs, r.priority, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined, r.mic)
+      await getAgentEngineClient().voiceMessage(recipient, audio, blob.type, durationMs, r.priority, await transcriberFor(r), getSavedLocalModel('messages') ?? undefined, r.mic)
     }
     // Continued: the takes joined in order into one recording, one message (lib/voice/join-takes.ts); too long to join
     // (about 65 minutes in all), each take its own message, in order, and a take sent is forgotten at once, so a send
@@ -284,10 +311,10 @@ const WARM_AGAIN_MS = 4 * 60_000
 
 /** The engine loads this computer's voice model while he talks, not after he presses send (the owner, 22 Dec: 20 to 30
  *  seconds of nothing). An older engine, or none: the message is heard as before. True: it hears the pieces too. */
-async function warmForMessage(): Promise<boolean> {
+async function warmForMessage(r: Recording): Promise<boolean> {
   try {
     await voiceMessagePicksReady()
-    const got = await getAgentEngineClient().warmVoiceMessage(getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined)
+    const got = await getAgentEngineClient().warmVoiceMessage(await transcriberFor(r), getSavedLocalModel('messages') ?? undefined)
     return got?.early === true
   } catch { return false /* it loads when the message arrives */ }
 }
@@ -297,12 +324,13 @@ async function warmForMessage(): Promise<boolean> {
  * he sends. One after the other; the first no (the cloud, the processor, an older engine) ends it. The message brings
  * the whole recording anyway, so nothing here can lose a word.
  */
-function earlyPieces(take: string, wanted: Promise<boolean>) {
+function earlyPieces(r: Recording, wanted: Promise<boolean>) {
+  const take = r.keepId
   let on = true
   let sent = 0
   let line: Promise<void> = wanted.then(yes => { on = on && yes })
-  const say = (piece: Parameters<ReturnType<typeof getAgentEngineClient>['voicePiece']>[0]) =>
-    getAgentEngineClient().voicePiece(piece, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined)
+  const say = async (piece: Parameters<ReturnType<typeof getAgentEngineClient>['voicePiece']>[0]) =>
+    getAgentEngineClient().voicePiece(piece, await transcriberFor(r), getSavedLocalModel('messages') ?? undefined)
   return {
     push(data: Blob) {
       if (!on) return
@@ -374,19 +402,21 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
   // deliver a panel take. sendTake calls stopSlot with keep=false before stopping it.
   if (owner === 'xr-panel') r.keep = true
   // Kept from its first second on (a reload, a crash or a closed tab doesn't lose it); a lock says it is alive here.
-  void keepBegin({ id: keepId, agentId, startedAt: r.startedAt, lastChunkAt: r.startedAt, mime: recorder.mimeType || r.mime || 'audio/webm', priority, state: 'recording', durationMs: 0, owner, ...(previous ? { continues: previous.keepId } : {}), ...(r.mic ? { mic: r.mic } : {}) })
+  // The recorder can produce audio before setup answers. Recovery stays local until a choice is saved.
+  // Keep the decision with the audio and stop state too, so no standalone metadata write is essential.
+  void keepBegin({ id: keepId, agentId, startedAt: r.startedAt, lastChunkAt: r.startedAt, mime: recorder.mimeType || r.mime || 'audio/webm', priority, state: 'recording', durationMs: 0, owner, localOnly: true, ...(previous ? { continues: previous.keepId } : {}), ...(r.mic ? { mic: r.mic } : {}) })
     .catch(() => showNotice('This browser would not keep the recording on disk: a reload while you record would lose it.', 'warn'))
   void navigator.locks?.request(LOCK_PREFIX + keepId, () => new Promise<void>(resolve => { r.releaseLock = resolve })).catch(quiet)
   // Its model loads now, and hears it meanwhile; a take recorded on from another is sent joined, so heard at the end.
   // In the headset (xr-grip, xr-panel) the model loads but hears it at the end, as before (Merge Kid's PAGE HOLD on
   // d0b62bd2): no pieces go while he talks there, whatever the engine answers.
-  const wanted = warmForMessage()
-  const early = parts || owner !== 'desktop' ? null : earlyPieces(keepId, wanted)
+  const wanted = warmForMessage(r)
+  const early = parts || owner !== 'desktop' ? null : earlyPieces(r, wanted)
   recorder.ondataavailable = event => {
     if (!event.data.size) return
     r.chunks.push(event.data)
     early?.push(event.data)
-    void keepChunk(keepId, r.seq++, event.data, Date.now()).catch(quiet)
+    void keepChunk(keepId, r.seq++, event.data, Date.now(), r.localOnly ?? true).catch(quiet)
     // The engine takes 70 MB a message (about 72 minutes at this quality): a notice past an hour, and before the limit
     // the take stops and is kept, so it can still be sent (Merge Goat on 250ab907).
     r.bytes = (r.bytes || 0) + event.data.size
@@ -413,7 +443,7 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     }
     r.blob = new Blob(r.chunks, { type: recorder.mimeType || r.mime || 'audio/webm' })
     // Stopped: kept as not sent until the engine has it (a reload mid-send still has it).
-    void keepUpdate(keepId, { state: 'unsent', durationMs: r.durationMs }).catch(quiet)
+    void keepUpdate(keepId, { state: 'unsent', durationMs: r.durationMs, localOnly: r.localOnly ?? true }).catch(quiet)
     if (r.keep) {
       r.phase = 'unsent'
       tel(take, 'recording', 'unsent', 'kept')
@@ -440,7 +470,7 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     // Talking is work, with no key pressed.
     if (mission) markWorkActivity()
     if (Date.now() - r.startedAt >= MAX_MS) stopSlot(slot, { keep: true })
-    if (Date.now() - warmedAt >= WARM_AGAIN_MS) { warmedAt = Date.now(); void warmForMessage() }
+    if (Date.now() - warmedAt >= WARM_AGAIN_MS) { warmedAt = Date.now(); void warmForMessage(r) }
     changed()
   }, 250)
   return { ok: true, take }
@@ -618,6 +648,7 @@ export function restoreKept(): Promise<void> {
       voiceStore.recordings.set(slot, {
         phase: 'unsent', recorder: null, stream: null, chunks: [], mime: blob.type || k.mime, startedAt: k.startedAt, durationMs,
         cancelled: false, priority: k.priority, blob, timer: 0, keep: true, keepId: k.id, seq: 0, interrupted: k.state === 'recording',
+        localOnly: k.localOnly ?? false,
         missionTranscript: k.missionTranscript, missionDraftRecovery: k.missionDraftRecovery,
         missionStart: Promise.resolve(k.missionStartedAt ?? null),
         slot, agentId: k.agentId, owner: k.owner as TakeOwner, ...(k.mic ? { mic: k.mic } : {}),
@@ -633,13 +664,15 @@ export function restoreKept(): Promise<void> {
       const interrupted = k.state === 'recording'
       // Recorded on (Continue): the takes before it come back with it, in order (one missing is left out).
       const parts: Take[] = []
-      for (const p of chainOf(kept, k).slice(0, -1)) {
+      const chain = chainOf(kept, k)
+      for (const p of chain.slice(0, -1)) {
         const b = await keepBlob(p).catch(() => null)
         if (b) parts.push({ keepId: p.id, blob: b, durationMs: keptDuration(p), startedAt: p.startedAt, missionTranscript: p.missionTranscript })
       }
       voiceStore.recordings.set(k.agentId, {
         phase: 'unsent', recorder: null, stream: null, chunks: [], mime: blob.type || k.mime, startedAt: k.startedAt, durationMs,
         cancelled: false, priority: k.priority, blob, timer: 0, keep: true, keepId: k.id, seq: 0, interrupted, ...(parts.length ? { parts } : {}), ...(k.mic ? { mic: k.mic } : {}),
+        localOnly: chain.some(part => part.localOnly),
         missionTranscript: k.missionTranscript, missionDraftRecovery: k.missionDraftRecovery,
         missionStart: Promise.resolve(k.missionStartedAt ?? null),
         slot: k.agentId, agentId: k.agentId, owner: 'desktop',

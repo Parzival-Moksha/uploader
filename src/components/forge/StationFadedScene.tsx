@@ -12,6 +12,7 @@ import { getAcademyState, hasAcademySkill, subscribeAcademy } from '@/components
 import { useOasisStore } from '@/store/oasisStore'
 import { STATION_CONTROLS, STATION_SKILLS, fadeSceneObjects, pressPulseScale, stationOpacity } from '@/lib/studio/station-skills'
 import { CraftedSceneRenderer } from './CraftedSceneRenderer'
+import { visibleStationPieces } from '@/lib/studio/station-decor'
 
 function readOpacity(name: string): number {
   return stationOpacity(name, getAcademyState().trainees.length > 0, hasAcademySkill)
@@ -47,7 +48,12 @@ export function StationFadedScene({ scene, onDelete }: { scene: CraftedScene; on
     setOpacity(readOpacity(scene.name))
     return subscribeAcademy(() => setOpacity(readOpacity(scene.name)))
   }, [isStation, scene.name])
-  const shown = useMemo(() => (opacity >= 1 ? scene : { ...scene, objects: fadeSceneObjects(scene.objects, opacity) }), [scene, opacity])
+  const shown = useMemo(() => {
+    const objects = visibleStationPieces(scene)
+    if (opacity < 1) return { ...scene, objects: fadeSceneObjects(objects, opacity) }
+    return objects === scene.objects ? scene : { ...scene, objects }
+  }, [scene, opacity])
+  if (!shown.objects.length) return null
   const drawn = <CraftedSceneRenderer scene={shown} onDelete={onDelete} />
   return controlId ? <PressPulse controlId={controlId}>{drawn}</PressPulse> : drawn
 }

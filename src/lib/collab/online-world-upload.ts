@@ -310,8 +310,11 @@ export async function listModels(
 const SOURCES = 'oasis-online-world-sources'
 const SENT = 'oasis-online-world-sent'
 
-/** `models`: the last ticks, where the list starts. Null (from an older page): none. */
-export interface LocalSource { from: string; models: string[] | null }
+/**
+ * `models`: the last ticks, where the list starts. Null (from an older page): none.
+ * `unfinished`: Put online has not reached its end with this copy; the print of what was sent (`printOf`).
+ */
+export interface LocalSource { from: string; models: string[] | null; unfinished?: string }
 /** Per file: its fingerprint, the placements it stands at online, and those that are no longer there. */
 export type Sent = Record<string, { sha: string; on: string[]; gone: string[] }>
 
@@ -336,6 +339,66 @@ export function localSourceOf(worldId: string): LocalSource | null {
   const all = kept<LocalSource>(SOURCES)
   const one = Object.hasOwn(all, worldId) ? all[worldId] : null
   return one && typeof one.from === 'string' && (one.models === null || Array.isArray(one.models)) ? one : null
+}
+/** Online world ids remembered on this PC as copies of `localId`, newest first. */
+export function onlineWorldIdsForLocal(localId: string): string[] {
+  if (!localId) return []
+  const all = kept<LocalSource>(SOURCES)
+  const ids: string[] = []
+  for (const [worldId, source] of Object.entries(all)) {
+    if (source && typeof source.from === 'string' && source.from === localId) {
+      ids.push(worldId)
+    }
+  }
+  return ids.reverse()
+}
+/** The newest copy of `localId` that Put online did not finish. The next press goes on with it. */
+export function unfinishedCopyOf(localId: string): { id: string; print: string } | null {
+  for (const id of onlineWorldIdsForLocal(localId)) {
+    const print = localSourceOf(id)?.unfinished
+    if (typeof print === 'string') return { id, print }
+  }
+  return null
+}
+const UNANSWERED = 'oasis-online-world-unanswered'
+/** An import that went out and got no answer: whether the server made the copy is not known. `before`: the worlds that were there. */
+export interface UnansweredImport { name: string; print: string; before: string[] }
+/** The same for a browser that keeps nothing: then only until the page is closed. */
+const unansweredHere = new Map<string, UnansweredImport>()
+export function unansweredImportOf(localId: string): UnansweredImport | null {
+  const all = kept<UnansweredImport>(UNANSWERED)
+  const one = (Object.hasOwn(all, localId) ? all[localId] : null) ?? unansweredHere.get(localId)
+  return one && typeof one.name === 'string' && typeof one.print === 'string' && Array.isArray(one.before) ? one : null
+}
+/** Written down before the import goes out, so a closed page does not forget it. Null: the outcome is known. */
+export function rememberUnansweredImport(localId: string, asked: UnansweredImport | null): void {
+  if (asked) unansweredHere.set(localId, asked)
+  else unansweredHere.delete(localId)
+  keep(UNANSWERED, localId, asked, 20)
+}
+/**
+ * The worlds that may be the copy of that import: here now, not before, and no known copy. The server gives a copy
+ * nothing to recognise it by, and another tab can have made a world meanwhile. So these are only for the owner to choose from.
+ */
+export function possibleCopies<W extends { id: string }>(localId: string, mine: readonly W[]): W[] {
+  const asked = unansweredImportOf(localId)
+  return asked ? mine.filter(w => !asked.before.includes(w.id) && !localSourceOf(w.id)) : []
+}
+/** This copy is done, by Put online or by its owner in the settings. Another press may make another copy. */
+export function finishedCopy(worldId: string): void {
+  const source = localSourceOf(worldId)
+  if (source?.unfinished !== undefined) keep<LocalSource>(SOURCES, worldId, { from: source.from, models: source.models }, 100)
+}
+/** Tells whether a world is still what was sent. No secret, only a short print. */
+export function printOf(snapshot: unknown): string {
+  const text = JSON.stringify(snapshot) ?? ''
+  let a = 0xdeadbeef, b = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    a = Math.imul(a ^ c, 2654435761)
+    b = Math.imul(b ^ c, 1597334677)
+  }
+  return `${text.length}-${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`
 }
 /**
  * Null forgets the world. A model that is off the list is forgotten too: back on it, it is checked and sent anew.

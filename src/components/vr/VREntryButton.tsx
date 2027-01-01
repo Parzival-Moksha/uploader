@@ -15,7 +15,10 @@ import { setGraphicsPref } from '@/lib/graphics-prefs'
 import { vrNextPicture, vrPictureLabel } from '@/lib/vr-perf'
 import { useSavedGraphicsPrefs } from '@/lib/use-graphics-prefs'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { isStandaloneQuestUserAgent, useQuestLiteActive } from '@/lib/quest-lite'
+import { useOasisStore } from '@/store/oasisStore'
 import { KitButton, KitChip, KitPanel } from '@/components/ui-kit'
+import { QuestOneTapCard, resolveQuestOneTapStage } from './QuestOneTapCard'
 
 /** A headset in line: the visor with its nose notch and the two straps. Takes the colour of the text around it. */
 export function VRHeadsetIcon({ size = 18 }: { size?: number }) {
@@ -34,12 +37,21 @@ export function VREntryButton() {
   const vr = useOasisVR()
   const hosted = useIsHostedOasis()
   const graphics = useSavedGraphicsPrefs()
+  const questLiteActive = useQuestLiteActive()
+  const worldReady = useOasisStore(s => s._worldReady)
   const [busy, setBusy] = useState(false)
   const [micMessage, setMicMessage] = useState('')
   const [browserEligible, setBrowserEligible] = useState(true)
+  const [isQuestBrowser, setIsQuestBrowser] = useState(false)
+  const [oneTapDismissed, setOneTapDismissed] = useState(false)
+  const [enteredOnce, setEnteredOnce] = useState(false)
   useEffect(() => {
     setBrowserEligible(vrBrowserCanUseHeadset({ userAgent: navigator.userAgent, mobile: isProbablyMobileDevice() }))
+    setIsQuestBrowser(isStandaloneQuestUserAgent(navigator.userAgent))
   }, [])
+  useEffect(() => {
+    if (vr.active) setEnteredOnce(true)
+  }, [vr.active])
   // On load only a small button (the owner, 28 Nov: no popup); the play-area line and the real start come after it.
   const [open, setOpen] = useState(false)
   // After an Upgrade pressed in VR the panel opens at once with a big Enter VR: one press and he is back in.
@@ -59,6 +71,35 @@ export function VREntryButton() {
     )
   }
   if (!browserEligible || (hosted && !vr.available)) return null
+  const oneTapStage = resolveQuestOneTapStage({
+    isQuestBrowser,
+    vrActive: vr.active,
+    vrAvailable: vr.available,
+    enterBound: Boolean(vr.enter),
+    worldReady,
+    dismissed: oneTapDismissed,
+    enteredOnce,
+  })
+  if (oneTapStage !== 'hidden' && !open) {
+    return (
+      <QuestOneTapCard
+        stage={oneTapStage}
+        busy={busy}
+        message={vr.message}
+        vrSharpness={graphics.vrSharpness}
+        questLiteActive={questLiteActive}
+        icon={<VRHeadsetIcon size={22} />}
+        onEnter={() => {
+          if (!vr.enter) return
+          setBack(false)
+          setBusy(true)
+          // Synchronous call on trusted tap — zero awaited work before navigator.xr.requestSession.
+          void vr.enter().finally(() => setBusy(false))
+        }}
+        onStay={() => setOneTapDismissed(true)}
+      />
+    )
+  }
   if (!open) {
     return (
       <KitButton type="button" variant={vr.available ? 'primary' : 'plain'} data-oasis-vr-entry onClick={() => setOpen(true)}

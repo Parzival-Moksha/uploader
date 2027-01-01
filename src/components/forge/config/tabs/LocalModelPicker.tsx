@@ -13,6 +13,7 @@ import {
   getSavedLocalModel, setLocalModel, subscribeLocalModels, type LocalVoiceUse,
 } from '@/lib/voice/local-voice-models'
 import { getMachineVoiceDefaults, subscribeMachineVoiceDefaults, type MachineVoiceDefaults } from '@/lib/voice/machine-voice-defaults'
+import { pickVoiceMessageModel } from '@/lib/voice/voice-message-engine'
 import { onCoherePicked, onCohereState, type CohereAddonStateName } from '@/lib/voice/cohere-install-intent'
 
 const NO_MACHINE_DEFAULTS: MachineVoiceDefaults = {}
@@ -79,7 +80,8 @@ export function LocalModelPicker({ use }: { use: LocalVoiceUse }) {
   // Picking Cohere is the yes to its download, also before the engine said whether it is there (cohere-install-intent.ts).
   const wantsInstall = useRef(false)
   const pick = (id: string) => {
-    setLocalModel(use, id)
+    if (use === 'messages') pickVoiceMessageModel(id)
+    else setLocalModel(use, id)
     const step = id === 'cohere-nano' ? onCoherePicked(addon.state) : { install: false, keep: false }
     wantsInstall.current = step.keep
     if (step.install) install()

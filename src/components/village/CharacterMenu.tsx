@@ -23,7 +23,6 @@ import { closeHostedSkillSheet, isHostedSkillSheetOpen } from '@/lib/village/hos
 import { KitButton, KitCard, KitPanel, KitProgress, KitTabs, KitTextField } from '../ui-kit'
 import {
   CHARACTER_MENU_LAYER,
-  clearCharacterFocus,
   closeCharacter,
   getCharacterState,
   openCharacter,
@@ -41,13 +40,10 @@ import {
   useAcademyEnabled,
 } from './academy-store'
 import { getKeychainState, refreshKeychainIfOlder, setKeychainShown, subscribeKeychain } from './keychain-store'
-import { SkillMapBoard } from './VillageAcademyMap'
-import { HostedAcademyPanel } from './HostedAcademyPanel'
-import { KeychainPanel } from './VillageAcademyKeychain'
+import { createLazyPanel } from '../forge/lazy-panels'
 import { resolveLocalSheetSkill } from '../../lib/village/local-academy-play'
 import { AcademySheet } from './VillageAcademyReader'
 import { isTypingTarget } from './village-actions'
-import { AvatarGallery } from '../forge/AvatarGallery'
 import { showNotice } from '../forge/GlobalNotice'
 import { claimProfileChangeXp } from '@/lib/profile-change-xp'
 import { ProfileChangeToast } from './ProfileChangeToast'
@@ -70,8 +66,14 @@ import { DEFAULT_PLAYER_SKILLS, PLAYER_SKILL_CAP, PLAYER_SKILL_DEFS, summarizeSk
 import { renderBodyPortrait } from './body-portrait'
 import { HOSTED_PICTURE_MAX_BYTES, LOCAL_PICTURE_MAX_BYTES, pictureUploadPlan, shrinkPicture } from '@/lib/shrink-picture'
 import { BodyShowcase } from './BodyShowcase'
+
 import { CreditsCard } from './CreditsCard'
 import { createBodyWearController, type BodyWearControllerDeps } from '@/lib/forge/body-wear-controller'
+
+const AvatarGallery = createLazyPanel(() => import('../forge/AvatarGallery').then(m => m.AvatarGallery))
+const SkillMapBoard = createLazyPanel(() => import('./VillageAcademyMap').then(m => m.SkillMapBoard))
+const HostedAcademyPanel = createLazyPanel(() => import('./HostedAcademyPanel').then(m => m.HostedAcademyPanel))
+const KeychainPanel = createLazyPanel(() => import('./VillageAcademyKeychain').then(m => m.KeychainPanel))
 
 const PROFILE_URL = '/api/profile'
 persistCachedJson(PROFILE_URL)
@@ -105,7 +107,7 @@ interface Profile {
   maxMana?: number
   unspentSkillPoints?: number
   skills?: PlayerSkillSet
-  xpSources?: { oldBalance?: number; mindcraft?: number; onlineMissions?: number; onlineMissionCount?: number; foldedAt?: number; since?: string }
+  xpSources?: { oldBalance?: number; mindcraft?: number; academy?: number; academyPending?: boolean; onlineMissions?: number; onlineMissionCount?: number; foldedAt?: number; since?: string }
 }
 
 const number = (value: number) => Math.round(value).toLocaleString('en-US')
@@ -320,11 +322,11 @@ function useCharacterLayoutMode(): CharacterLayoutMode {
 
 // ─── the Character tab ──────────────────────────────────────────────────────
 
-function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: { profile: Profile | null; onPickAvatar: () => void; onWearBody: (avatarUrl: string) => void; focusSection: CharacterSection | null }) {
+function CharacterTabView({ active, profile, onPickAvatar, onWearBody, focusSection }: { active: boolean; profile: Profile | null; onPickAvatar: () => void; onWearBody: (avatarUrl: string) => void; focusSection: CharacterSection | null }) {
   const keys = useSyncExternalStore(subscribeKeychain, () => getKeychainState().keys, () => getKeychainState().keys)
   const { academy, hosted } = useAcademyHere()
   const worn = useOasisStore(s => s.avatar3dUrl)
-  useEffect(() => { if (!hosted) void refreshKeychainIfOlder() }, [hosted])
+  useEffect(() => { if (!hosted && active) void refreshKeychainIfOlder() }, [hosted, active])
   // Phone (<768 px): choices first (name + compact avatar picker), smaller body below; tablet/landscape phone (768..1279 px):
   // avatar picker sits beside the name and compact body; wide (>=1280 px): unchanged desktop layout. Always one 3D view, never two.
   const layoutMode = useCharacterLayoutMode()
@@ -349,7 +351,7 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
         {/* Narrow screens: smaller turning body below choices (phone) or beside choices (landscape phone / tablet). Vertical swipe always scrolls; sideways turns. */}
         {narrow && (
           <KitCard className="!p-0 overflow-hidden" data-character-body>
-            <BodyShowcase url={body} className={layoutMode === 'phone' ? 'h-[min(220px,28dvh)] w-full' : 'h-[min(200px,46dvh)] w-full'} />
+            <BodyShowcase active={active} url={body} className={layoutMode === 'phone' ? 'h-[min(220px,28dvh)] w-full' : 'h-[min(200px,46dvh)] w-full'} />
           </KitCard>
         )}
         <KitCard title="Vitals">
@@ -384,6 +386,11 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
                   {number(Math.round(sources.mindcraft))} XP from your time in the Oasis{sources.since ? ` since ${new Date(`${sources.since}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })}` : ''}: one XP for every minute of counted work, and the bonuses of missions kept.
                 </div>
               )}
+              {sources && typeof sources.academy === 'number' && (
+                <div className={TEXT.note + ' mt-1 text-[12px]'} data-academy-xp-line>
+                  {number(sources.academy)} XP from Academy skills{sources.academyPending ? ' · New XP waiting to save' : ''}
+                </div>
+              )}
               {sources && typeof sources.onlineMissions === 'number' && sources.onlineMissions > 0 && (
                 <div className={`${TEXT.note} mt-1 text-[12px]`} data-online-mission-xp-line>
                   {number(Math.round(sources.onlineMissions))} XP from landed online missions{sources.onlineMissionCount ? ` (${number(sources.onlineMissionCount)} ${sources.onlineMissionCount === 1 ? 'pull request' : 'pull requests'})` : ''}.
@@ -399,7 +406,7 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
         {!narrow && (
           <div className="xl:w-[min(42%,420px)] xl:shrink-0" data-character-body>
             <KitCard className="h-full !p-0 overflow-hidden">
-              <BodyShowcase url={body} className="h-full min-h-[500px] w-full" />
+              <BodyShowcase active={active} url={body} className="h-full min-h-[500px] w-full" />
             </KitCard>
           </div>
         )}
@@ -550,6 +557,14 @@ function Menu() {
     [],
   )
 
+  // A direct "needs a key" open can arrive before the async tab has loaded.
+  // Leave the focus request in the store until that tab consumes it.
+  useEffect(() => {
+    if (!academy && !hosted) return
+    void (hosted ? HostedAcademyPanel.preload() : SkillMapBoard.preload()).catch(() => {})
+    void KeychainPanel.preload().catch(() => {})
+  }, [academy, hosted])
+
   // The map and the keychain run only while their tab is on screen.
   useEffect(() => {
     setAcademyMapShown(academy && tab === 'skills')
@@ -559,11 +574,16 @@ function Menu() {
       setKeychainShown(false)
     }
   }, [tab, academy])
-  useEffect(() => { if (focusKey) clearCharacterFocus() }, [focusKey])
 
   const tabs = CHARACTER_TABS.filter(item => academy || hosted || item.id === 'character')
   const shownTab: CharacterTab = tabs.some(item => item.id === tab) ? tab : 'character'
 
+  // Keep the expensive canvases for this menu session only. Secret fields
+  // always unmount on leaving Keys. Hosted panels keep their own lifecycle.
+  const [visited, setVisited] = useState({ character: false, skills: false })
+  useEffect(() => {
+    if (shownTab !== 'keys' && !visited[shownTab]) setVisited(prev => ({ ...prev, [shownTab]: true }))
+  }, [shownTab, visited])
   return (
     <div
       data-character-menu-backdrop=""
@@ -583,11 +603,17 @@ function Menu() {
       >
         <div data-character-menu-body="" className="relative flex flex-col h-full min-h-0 [@media(min-height:501px)]:min-h-[60vh]">
           <div className="min-h-0 flex-1">
-            {shownTab === 'character' && <CharacterTabView profile={profile} onPickAvatar={() => setPicking(true)} onWearBody={avatarUrl => { void wearBody(avatarUrl) }} focusSection={focusSection} />}
-            {shownTab === 'skills' && (
-              <KitCard className="relative h-[calc(100%-2px)] min-h-[60vh] overflow-hidden !p-0" data-character-tab="skills">
-                {hosted ? <HostedAcademyPanel /> : <SkillMapBoard />}
-              </KitCard>
+            {(shownTab === 'character' || (!hosted && visited.character)) && (
+              <div hidden={shownTab !== 'character'} className="h-full">
+                <CharacterTabView active={shownTab === 'character'} profile={profile} onPickAvatar={() => setPicking(true)} onWearBody={avatarUrl => { void wearBody(avatarUrl) }} focusSection={focusSection} />
+              </div>
+            )}
+            {(shownTab === 'skills' || (academy && visited.skills)) && (
+              <div hidden={shownTab !== 'skills'} className="h-full">
+                <KitCard className="relative h-[calc(100%-2px)] min-h-[60vh] overflow-hidden !p-0" data-character-tab="skills">
+                  {hosted ? <HostedAcademyPanel /> : <SkillMapBoard active={shownTab === 'skills'} />}
+                </KitCard>
+              </div>
             )}
             {shownTab === 'keys' && (
               <div className="h-full min-h-[60vh]" data-character-tab="keys">

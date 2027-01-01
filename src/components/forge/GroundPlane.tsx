@@ -19,7 +19,7 @@
 'use client'
 import { playSoundMoment } from '@/lib/sound-moments'
 
-import { useMemo, useEffect, useState, useCallback, useRef, useContext } from 'react'
+import { useMemo, useEffect, useLayoutEffect, useState, useCallback, useRef, useContext } from 'react'
 import { showNotice } from './GlobalNotice'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
@@ -41,6 +41,8 @@ import { SUN_SHADOW_DIM_UNIFORM } from '../../lib/forge/sun-shadow'
 import { sunShadowDimUniform } from './SunShadows'
 import type { GroundSharpness } from '../../lib/graphics-prefs'
 import { GROUND_DETAIL_MAP_FRAGMENT, GROUND_DETAIL_STRENGTH, groundAnisotropy, groundDetailScale } from '../../lib/forge/ground-sharpness'
+import { groundRepeatForSpan } from '../../lib/forge/ground-span'
+import { bindHorizonGround, HORIZON_FRAGMENT, HORIZON_UNIFORMS, HORIZON_VARYING, HORIZON_VERTEX, horizonUniformValues, type HorizonGround } from '../../lib/forge/horizon-ground'
 import { buildPaintedGroundArrays, fullGroundPictureMetres, groundPresetIdWithScale, paintedPictureMetres, parseGroundCellValue } from '../../lib/forge/painted-ground'
 
 const GROUND_SIZE = 100
@@ -196,7 +198,11 @@ function applyGroundAnisotropy(texture: THREE.Texture, gl: THREE.WebGLRenderer, 
  * The base ground's detail layer: patches the material's shader once and returns the uniform to
  * drive (1: no detail layer, the look from before).
  */
-function useGroundDetail(matRef: React.RefObject<THREE.MeshStandardMaterial>, sharpness: GroundSharpness): void {
+function useGroundDetail(
+  matRef: React.RefObject<THREE.MeshStandardMaterial>,
+  sharpness: GroundSharpness,
+  horizon: ReturnType<typeof horizonUniformValues> | null = null,
+): void {
   const uniforms = useMemo(() => ({ uGroundDetail: { value: 1 }, uGroundDetailStrength: { value: GROUND_DETAIL_STRENGTH } }), [])
   useEffect(() => {
     const material = matRef.current
@@ -205,13 +211,26 @@ function useGroundDetail(matRef: React.RefObject<THREE.MeshStandardMaterial>, sh
       shader.uniforms.uGroundDetail = uniforms.uGroundDetail
       shader.uniforms.uGroundDetailStrength = uniforms.uGroundDetailStrength
       shader.uniforms[SUN_SHADOW_DIM_UNIFORM] = sunShadowDimUniform // Shadows → Strength
+      const fragmentCommon = horizon
+        ? `#include <common>\nuniform float uGroundDetail;\nuniform float uGroundDetailStrength;\n${HORIZON_VARYING}\n${HORIZON_UNIFORMS}`
+        : '#include <common>\nuniform float uGroundDetail;\nuniform float uGroundDetailStrength;'
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uGroundDetail;\nuniform float uGroundDetailStrength;')
+        .replace('#include <common>', fragmentCommon)
         .replace('#include <map_fragment>', GROUND_DETAIL_MAP_FRAGMENT)
+      if (horizon) {
+        shader.uniforms.uFade0 = horizon.uFade0
+        shader.uniforms.uFade1 = horizon.uFade1
+        shader.uniforms.uCamXZ = { value: horizon.uCamXZ }
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', `#include <common>\n${HORIZON_VARYING}`)
+          .replace('#include <begin_vertex>', `#include <begin_vertex>\n${HORIZON_VERTEX}`)
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <dithering_fragment>', `#include <dithering_fragment>\n${HORIZON_FRAGMENT}`)
+      }
     }
-    material.customProgramCacheKey = () => 'oasis-ground-detail'
+    material.customProgramCacheKey = () => horizon ? 'oasis-ground-detail-horizon' : 'oasis-ground-detail'
     material.needsUpdate = true
-  }, [matRef, uniforms])
+  }, [matRef, uniforms, horizon])
   useEffect(() => {
     uniforms.uGroundDetail.value = groundDetailScale(sharpness)
   }, [uniforms, sharpness])
@@ -228,14 +247,36 @@ function useGroundDetail(matRef: React.RefObject<THREE.MeshStandardMaterial>, sh
  *  flag goes on the mesh's own userData once, never replacing it. */
 const markVrBootstrap = (mesh: THREE.Mesh | null) => { if (mesh) mesh.userData.oasisVrBootstrap = true }
 
-function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: number | null }) {
+function useHorizonBinding(ground: HorizonGround | null): void {
+  useLayoutEffect(() => {
+    if (!ground) return
+    bindHorizonGround(ground)
+    return () => bindHorizonGround(null)
+  }, [ground])
+}
+
+function BaseGround({ preset, scale = null, span = GROUND_SIZE, follow = false }: { preset: GroundPreset; scale?: number | null; span?: number; follow?: boolean }) {
   const gl = useThree(s => s.gl)
   const matRef = useRef<THREE.MeshStandardMaterial>(null)
+  const groupRef = useRef<THREE.Group>(null)
+  const mapRef = useRef<THREE.Texture | null>(null)
   const urls = useMemo(() => textureUrlsForPreset(preset), [preset.assetName, preset.customTextureUrl])
-  const tileRepeat = fullGroundRepeatForPreset(preset, scale)
+  const baseRepeat = fullGroundRepeatForPreset(preset, scale)
+  const fitted = groundRepeatForSpan(baseRepeat, span, GROUND_SIZE)
+  const tileRepeat = fitted.repeat
+  const tileOffset = fitted.offset
+  const horizon = useMemo(() => follow ? horizonUniformValues() : null, [follow])
+  const binding = useMemo<HorizonGround | null>(() => {
+    if (!horizon) return null
+    return { group: null, map: mapRef, baseRepeat, span, camXZ: horizon.uCamXZ }
+  }, [horizon, baseRepeat, span])
+  useHorizonBinding(binding)
+  useLayoutEffect(() => {
+    if (binding && groupRef.current) binding.group = groupRef.current
+  })
   const [diffuse, setDiffuse] = useState<THREE.Texture | null>(null)
   const { groundSharpness } = useGraphicsPrefs()
-  useGroundDetail(matRef, groundSharpness)
+  useGroundDetail(matRef, groundSharpness, horizon)
   // The ground melts into the next one (GroundFade): the texture on screen, and the one fading out.
   const shownRef = useRef<{ tex: THREE.Texture | null; color: string; urlKey: string } | null>(null)
   const [fading, setFading] = useState<{ tex: THREE.Texture | null; color: string; key: number } | null>(null)
@@ -263,6 +304,7 @@ function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: nu
     const urlKey = urls ? urls.diffuse : `color:${preset.color}`
 
     if (!urls) {
+      mapRef.current = null
       swapTo(null, urlKey)
       return () => { cancelled = true }
     }
@@ -271,20 +313,23 @@ function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: nu
     loadCachedTexture(urls.diffuse, THREE.SRGBColorSpace).then(tex => {
       if (!cancelled && tex) {
         const clone = tex.clone()
+        clone.wrapS = clone.wrapT = THREE.RepeatWrapping
         clone.repeat.set(tileRepeat, tileRepeat)
+        clone.offset.set(tileOffset, tileOffset)
         clone.anisotropy = groundAnisotropy(groundSharpness, gl.capabilities.getMaxAnisotropy())
         clone.needsUpdate = true
         // Force synchronous GPU upload BEFORE React re-render.
         // Without this, setDiffuse triggers render with map=clone + color=#ffffff,
         // but the texture isn't in VRAM yet → white frame for 1-3 draws.
         gl.initTexture(clone)
+        mapRef.current = clone
         swapTo(clone, urlKey)
       }
     })
 
     // The clone is disposed when the next one replaces it (swapTo), after its melt.
     return () => { cancelled = true }
-  }, [urls, tileRepeat, gl, groundSharpness, swapTo, preset.color])
+  }, [urls, tileRepeat, tileOffset, gl, groundSharpness, swapTo, preset.color])
 
   useEffect(() => {
     const mat = matRef.current
@@ -299,14 +344,14 @@ function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: nu
     mat.needsUpdate = true
   }, [diffuse, preset.color])
 
-  return (
-    // 4 mm under zero, the height avatars, objects and the terrain stand at. It was 5 cm under since the first
-    // commit, so every foot hovered 5 cm over the ground wherever no tile or sculpted terrain covers it (the owner,
-    // 2026-11-17). Not exactly zero: tiles, rings and decals lie at +0.5 to +5 mm, and the polygon offset below
-    // keeps the plane behind anything flat that is laid at zero itself.
+  // 4 mm under zero, the height avatars, objects and the terrain stand at. It was 5 cm under since the first
+  // commit, so every foot hovered 5 cm over the ground wherever no tile or sculpted terrain covers it (the owner,
+  // 2026-11-17). Not exactly zero: tiles, rings and decals lie at +0.5 to +5 mm, and the polygon offset below
+  // keeps the plane behind anything flat that is laid at zero itself.
+  const plane = (
     <>
     <mesh ref={markVrBootstrap} rotation={[-Math.PI / 2, 0, 0]} position={[0, GROUND_PLANE_Y, 0]} receiveShadow>
-      <planeGeometry args={[GROUND_SIZE, GROUND_SIZE]} />
+      <planeGeometry args={[span, span]} />
       <meshStandardMaterial
         ref={matRef}
         color={preset.color}
@@ -316,6 +361,8 @@ function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: nu
         envMapIntensity={0.15}
         toneMapped
         side={THREE.DoubleSide}
+        transparent={follow}
+        depthWrite={!follow}
         polygonOffset
         polygonOffsetFactor={1}
         polygonOffsetUnits={1}
@@ -326,9 +373,10 @@ function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: nu
         key={fading.key}
         texture={fading.tex}
         color={fading.color}
-        size={GROUND_SIZE}
+        size={span}
         y={GROUND_PLANE_Y}
         style={getSkyTransitionStyle() === 'glitch' ? 'glitch' : 'melt'}
+        camXZ={horizon?.uCamXZ ?? null}
         onDone={() => setFading(current => {
           if (current && current.key === fading.key) { current.tex?.dispose(); return null }
           return current
@@ -337,6 +385,8 @@ function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: nu
     )}
     </>
   )
+  if (!follow) return plane
+  return <group ref={groupRef}>{plane}</group>
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -848,9 +898,60 @@ interface GroundPlaneProps {
   customGroundPresets?: GroundPreset[]
   /** A full paint's scale in metres per picture (the ground id's @suffix); null: the texture's own size. */
   groundScale?: number | null
+  /** Slide stage only. A wider plane, same tiles. Omitted: the ordinary 100 m ground. */
+  span?: number
 }
 
-export function GroundPlane({ preset, groundTiles, paintMode, customGroundPresets = [], groundScale = null }: GroundPlaneProps) {
+/** A vault deck has no ground texture. A flat colour still covers the stage, and fades before the plane's edge. */
+function StageColorGround({ span, color }: { span: number; color: string }) {
+  const groupRef = useRef<THREE.Group>(null)
+  const matRef = useRef<THREE.MeshStandardMaterial>(null)
+  const mapRef = useRef<THREE.Texture | null>(null)
+  const horizon = useMemo(() => horizonUniformValues(), [])
+  const binding = useMemo<HorizonGround>(() => ({ group: null, map: mapRef, baseRepeat: 1, span, camXZ: horizon.uCamXZ }), [horizon, span])
+  useHorizonBinding(binding)
+  useLayoutEffect(() => {
+    if (groupRef.current) binding.group = groupRef.current
+  })
+  useEffect(() => {
+    const material = matRef.current
+    if (!material) return
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.uFade0 = horizon.uFade0
+      shader.uniforms.uFade1 = horizon.uFade1
+      shader.uniforms.uCamXZ = { value: horizon.uCamXZ }
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\n${HORIZON_VARYING}`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>\n${HORIZON_VERTEX}`)
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>\n${HORIZON_VARYING}\n${HORIZON_UNIFORMS}`)
+        .replace('#include <dithering_fragment>', `#include <dithering_fragment>\n${HORIZON_FRAGMENT}`)
+    }
+    material.customProgramCacheKey = () => 'oasis-stage-horizon'
+    material.needsUpdate = true
+  }, [horizon])
+  return (
+    <group ref={groupRef}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, GROUND_PLANE_Y, 0]} receiveShadow>
+        <planeGeometry args={[span, span]} />
+        <meshStandardMaterial
+          ref={matRef}
+          color={color}
+          roughness={1}
+          metalness={0}
+          side={THREE.DoubleSide}
+          transparent
+          depthWrite={false}
+          polygonOffset
+          polygonOffsetFactor={1}
+          polygonOffsetUnits={1}
+        />
+      </mesh>
+    </group>
+  )
+}
+
+export function GroundPlane({ preset, groundTiles, paintMode, customGroundPresets = [], groundScale = null, span }: GroundPlaneProps) {
   const showBase = preset.id !== 'none' && Boolean(preset.assetName || preset.customTextureUrl)
   const terrainHeights = useOasisStore(s => s.terrainHeights)
   const terrainBrushPanelOpen = useOasisStore(s => s.terrainBrushPanelOpen)
@@ -878,15 +979,22 @@ export function GroundPlane({ preset, groundTiles, paintMode, customGroundPreset
 
   return (
     <group>
-      {/* ░▒▓ Base ground — the default texture for unpainted areas ▓▒░ */}
-      {reliefActive ? <ReliefGround preset={showBase ? preset : reliefSand} heights={terrainHeights} scale={showBase ? groundScale : null} /> : showBase && <BaseGround preset={preset} scale={groundScale} />}
+      {/* A slide stage passes span. That plane is the floor the collision holds, even when a
+          saved sculpt vertex would otherwise select the ordinary 100 m relief mesh. */}
+      {span != null
+        ? (showBase ? <BaseGround preset={preset} scale={groundScale} span={span} follow /> : <StageColorGround span={span} color={preset.color} />)
+        : reliefActive
+          ? <ReliefGround preset={showBase ? preset : reliefSand} heights={terrainHeights} scale={showBase ? groundScale : null} />
+          : showBase
+            ? <BaseGround preset={preset} scale={groundScale} span={span} follow={false} />
+            : null}
 
       {/* ░▒▓ Painted ground — one mesh per (texture, scale), on the height map ▓▒░ */}
       {Object.entries(tileGroups).map(([groupKey, { presetId, stretch, cells }]) => {
         const tilePreset = GROUND_PRESETS.find(p => p.id === presetId)
           || customGroundPresets.find(p => p.id === presetId)
         if (!tilePreset || (!tilePreset.assetName && !tilePreset.customTextureUrl)) return null
-        return <PaintedGroundRenderer key={groupKey} preset={tilePreset} cells={cells} pictureMetres={paintedPictureMetres(stretch)} heights={reliefActive ? terrainHeights : null} />
+        return <PaintedGroundRenderer key={groupKey} preset={tilePreset} cells={cells} pictureMetres={paintedPictureMetres(stretch)} heights={reliefActive && span == null ? terrainHeights : null} />
       })}
 
       {/* ░▒▓ Paint mode overlays ▓▒░ */}

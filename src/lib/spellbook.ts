@@ -49,6 +49,30 @@ export type SpellId = typeof SPELL_IDS[number]
 
 export const HOSTED_LOCKED_SPELL_LINE = 'This spell does not work on the public Oasis. It works in an Oasis on your own computer.'
 
+/** Shown on combat spells & the gun when Fighting (PvP) is off in an Online World. */
+export const ONLINE_COMBAT_OFF_LINE = 'Combat spells are off here.'
+
+/** Attack spells and weapons gated by Fighting (PvP) in Online Worlds (movement/fun spells like Powerjump stay on). */
+export const ONLINE_PVP_COMBAT_SPELLS = [
+  'firebolt',
+  'lightning-bolt',
+  'ice-bolt',
+  'machine-gun',
+  'kick',
+  'punch',
+] as const satisfies readonly SpellId[]
+
+export function isOnlinePvpCombatSpell(spellId: SpellId | null | undefined): boolean {
+  return Boolean(spellId && (ONLINE_PVP_COMBAT_SPELLS as readonly string[]).includes(spellId))
+}
+
+export function onlineCombatRefusals(onlineCombatOff: boolean): Partial<Record<SpellId, string>> {
+  if (!onlineCombatOff) return {}
+  const refusals: Partial<Record<SpellId, string>> = {}
+  for (const id of ONLINE_PVP_COMBAT_SPELLS) refusals[id] = ONLINE_COMBAT_OFF_LINE
+  return refusals
+}
+
 export const HOSTED_USER_LOCKED_SPELL_IDS = [
   'text-to-video',
   'meshy-object',

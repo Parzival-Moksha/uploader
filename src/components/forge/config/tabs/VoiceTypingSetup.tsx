@@ -7,11 +7,12 @@
 // both switches on Local and this box still said "Now: ElevenLabs, with your key": it asked the engine whether it
 // had a key, not what the switches use. The mic does follow the switch: /listen?engine=local runs Moonshine.)
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { KitButton } from '@/components/ui-kit'
 import { getAgentEngineClient } from '@/lib/agent-engine-client'
 import { browserRecognizerOwner, isBrowserDictationSupported } from '@/lib/voice/browser-dictation'
 import { forgetEarsProbe } from '@/lib/voice/dictation-route'
+import { getMachineVoiceDefaults, refreshMachineVoiceDefaults, subscribeMachineVoiceDefaults } from '@/lib/voice/machine-voice-defaults'
 import { VoiceSetupLine } from '@/components/village/VoiceSetupLine'
 import { DEFAULT_VOICE_TYPING_ENGINE, getVoiceTypingEngine, subscribeVoiceTypingEngine } from '@/lib/voice/voice-typing-engine'
 import { DEFAULT_VOICE_MESSAGE_ENGINE, getVoiceMessageEngine, subscribeVoiceMessageEngine } from '@/lib/voice/voice-message-engine'
@@ -25,11 +26,15 @@ const HELPER_WHAT = 'Downloads a private copy of Python if needed, about 50 MB o
 export function VoiceTypingSetup() {
   const typing = useSyncExternalStore(subscribeVoiceTypingEngine, getVoiceTypingEngine, () => DEFAULT_VOICE_TYPING_ENGINE)
   const messages = useSyncExternalStore(subscribeVoiceMessageEngine, getVoiceMessageEngine, () => DEFAULT_VOICE_MESSAGE_ENGINE)
+  // An explicit switch can stay on Cloud even after a refresh finds that its key is gone.
+  const autoLocal = useSyncExternalStore(subscribeMachineVoiceDefaults, () => getMachineVoiceDefaults().autoLocal, () => undefined)
   const needsHelper = typing === 'local' || messages === 'local'
   const [ears, setEars] = useState<Ears>({ offline: false, key: null, helper: null })
   const [install, setInstall] = useState<{ state: string; text?: string; error?: string } | null>(null)
 
+  const lastCheck = useRef(0)
   const check = useCallback(async () => {
+    const request = ++lastCheck.current
     const client = getAgentEngineClient()
     if (!client.isOpen) { setEars({ offline: true, key: null, helper: null }); return }
     try {
@@ -38,13 +43,17 @@ export function VoiceTypingSetup() {
       const key = Boolean(cloud.model?.startsWith('elevenlabs'))
       // 'local' names its model when the helper is installed (and starts loading it: a Local switch uses it soon).
       const local = key ? await client.warmEars('local') : cloud
-      setEars({ offline: false, key, helper: Boolean(local.model || local.ready) })
+      if (request === lastCheck.current) setEars({ offline: false, key, helper: Boolean(local.model || local.ready) })
     } catch {
-      setEars({ offline: false, key: null, helper: null })
+      if (request === lastCheck.current) setEars({ offline: false, key: null, helper: null })
     }
   }, [])
 
-  useEffect(() => { void check() }, [check, typing, messages])
+  useEffect(() => { void check() }, [check, typing, messages, autoLocal])
+  // Sound may reopen after a key was added, or stay open through a manual helper install.
+  useEffect(() => {
+    if (!install || install.state === 'ready') void refreshMachineVoiceDefaults()
+  }, [install])
 
   // While it installs: ask how far it is every two seconds.
   useEffect(() => {
@@ -84,7 +93,9 @@ export function VoiceTypingSetup() {
     }
     if (messages === 'local' && noHelper) lines.push('Voice messages are set to Local, but the local helper is not installed yet.')
     if (ears.key === false && typing === 'elevenlabs') lines.push(noHelper ? "No ElevenLabs key on this PC: voice typing uses your browser's own recognition." : 'No ElevenLabs key on this PC: voice typing uses Moonshine instead.')
-    if (ears.key === false && messages === 'elevenlabs') lines.push('No ElevenLabs key on this PC: set Voice messages to Local.')
+    if (ears.key === false && messages === 'elevenlabs') lines.push(noHelper
+      ? 'Voice messages need the local helper or an ElevenLabs key. You can install the helper below.'
+      : 'To record without an ElevenLabs key, set Voice messages to Local.')
   }
   const showInstall = !ears.offline && ears.helper === false && (needsHelper || ears.key === false)
 

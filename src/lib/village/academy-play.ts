@@ -1,14 +1,14 @@
-// ░▒▓ THE FIRST THREE LESSONS, PLAYED ▓▒░
+// ░▒▓ THE CORE LESSONS, PLAYED ▓▒░
 // A newcomer who has never talked to an agent does something in the first minute and learns by it:
-// 1. builds an agent out of four parts, 2. wakes up a real one, 3. lets it build a thing of their own.
+// They wake an agent and let it build a door.
 // Words and small rules only; the look is AcademyPlay.tsx. Nothing here asks a server for anything.
 
-export const ACADEMY_PLAY_IDS = ['agent101', 'spirit', 'body'] as const
+export const ACADEMY_PLAY_IDS = ['spirit', 'body'] as const
 /** After them: the first step of an agent somebody chose to build, played as well. */
-export const ACADEMY_AGENT_STEP_IDS = ['firstapp', 'firstfilm', 'firstposter', 'firstaudit', 'firstmatch'] as const
+export const ACADEMY_AGENT_STEP_IDS = ['firstapp', 'firstaudit', 'firstmatch'] as const
 export type AcademyPlayId = (typeof ACADEMY_PLAY_IDS)[number] | (typeof ACADEMY_AGENT_STEP_IDS)[number]
 
-/** One of the first three, before anybody has chosen an agent. */
+/** One of the first two, before anybody has chosen an agent. */
 export function isFirstLesson(skillId: string): boolean {
   return (ACADEMY_PLAY_IDS as readonly string[]).includes(skillId)
 }
@@ -19,17 +19,12 @@ export function isAcademyPlay(skillId: string): skillId is AcademyPlayId {
 
 /** What the page says instead of a skill's name while it is the next step. */
 export const ACADEMY_PLAY_TITLES: Record<AcademyPlayId, { title: string; invite: string; button: string }> = {
-  firstposter: { title: 'Design a moon race poster', invite: 'Design your first poster with Creator, your art and posts agent.', button: 'Play' },
   firstaudit: { title: 'Catch the double scan', invite: 'Catch the double scan with Sally.', button: 'Play' },
   firstmatch: { title: 'Light the night market', invite: 'Find a customer at the night market.', button: 'Play' },
-  firstfilm: { title: 'Direct a rescue film', invite: 'Direct a seven-second film with Tyler.', button: 'Play' },
-  agent101: { title: 'Build your first agent', invite: 'Build your first agent: four parts, one minute.', button: 'Play' },
   spirit: { title: 'Wake up a real one', invite: 'Wake up a real one: it has a magic word for you.', button: 'Play' },
   body: { title: 'Make a secret door', invite: 'Let it build you a secret door that really opens.', button: 'Play' },
   firstapp: { title: 'Build your first app', invite: 'Build your first app: you say what, it builds, you play.', button: 'Play' },
 }
-
-// ─── 1. four parts ──────────────────────────────────────────────────────────
 
 export type AgentPartId = 'spirit' | 'body' | 'keys' | 'home'
 
@@ -40,81 +35,6 @@ export const AGENT_PARTS: ReadonlyArray<{ id: AgentPartId; name: string; hint: s
   { id: 'home', name: 'Home', hint: 'stays on' },
 ]
 
-/** Two that never help, so the last question is still a question. */
-export type AgentDecoyId = 'hat' | 'cake'
-export const AGENT_DECOYS: ReadonlyArray<{ id: AgentDecoyId; name: string; hint: string }> = [
-  { id: 'hat', name: 'Hat', hint: 'pretty' },
-  { id: 'cake', name: 'Cake', hint: 'yummy' },
-]
-
-/** What happens when a part goes on that is not the missing one. */
-export const AGENT_MISSES: Record<AgentPartId | AgentDecoyId, string> = {
-  spirit: 'It thinks even harder. That is not what is missing.',
-  body: 'It waves at you with both hands. Still nobody in there.',
-  keys: 'It holds up the key, proudly. That is not what is missing.',
-  home: 'A lovely roof. It stands under it and looks at you.',
-  hat: 'It looks fantastic. It still cannot do it.',
-  cake: 'It looks at the cake. You look at the cake. Nothing happens.',
-}
-
-export interface AgentRound {
-  needs: AgentPartId
-  /** What just went wrong; the visitor mends it with one part. */
-  trouble: string
-  /** The part is in: what it does, and what it is called out there. */
-  works: string
-}
-
-export const AGENT_ROUNDS: readonly AgentRound[] = [
-  {
-    needs: 'spirit',
-    trouble: 'You ask it: “What can I cook with rice and eggs?” It only stares at you. Nobody is thinking in there.',
-    works: '“Fried rice!” Now it thinks. That is the model: ChatGPT, Claude, Gemini.',
-  },
-  {
-    needs: 'body',
-    trouble: '“Save that recipe on my laptop.” It would love to, but it has no hands.',
-    works: 'Saved. A program like Claude Code or Codex gives it hands: it opens files and gets things done.',
-  },
-  {
-    needs: 'keys',
-    trouble: '“Mail it to my sister.” It walks up to your mailbox. Locked.',
-    works: 'Sent. It gets into the places you give it a key for, and no others.',
-  },
-  {
-    needs: 'home',
-    trouble: 'You close the laptop and go to bed. It falls over in the middle of the job.',
-    works: 'Now it lives on a machine that stays on, and it works while you sleep.',
-  },
-]
-
-export interface AgentBuild {
-  /** How many rounds are solved; the parts of those rounds are on the agent. */
-  round: number
-  /** The round just solved is still being shown, until the visitor goes on. */
-  shown: boolean
-  /** The part that did not help this time. */
-  missed: AgentPartId | AgentDecoyId | null
-}
-
-export const NEW_AGENT_BUILD: AgentBuild = { round: 0, shown: false, missed: null }
-
-export function placeAgentPart(build: AgentBuild, part: AgentPartId | AgentDecoyId): AgentBuild {
-  const round = AGENT_ROUNDS[build.round]
-  if (!round || build.shown || partsOn(build).some(on => on === part)) return build
-  return part === round.needs ? { ...build, shown: true, missed: null } : { ...build, missed: part }
-}
-
-export function nextAgentRound(build: AgentBuild): AgentBuild {
-  return build.shown ? { round: build.round + 1, shown: false, missed: null } : build
-}
-
-export function partsOn(build: AgentBuild): AgentPartId[] {
-  return AGENT_ROUNDS.slice(0, build.round + (build.shown ? 1 : 0)).map(round => round.needs)
-}
-
-export const agentIsBuilt = (build: AgentBuild): boolean => build.round >= AGENT_ROUNDS.length
-
 // ─── 2. a real one ──────────────────────────────────────────────────────────
 
 /** The two that mostly let a newcomer write without an account stand first (looked at on 26 Dec 2026; it depends on the place). */
@@ -122,6 +42,16 @@ export const TALKING_AIS: ReadonlyArray<{ id: string; name: string; link: string
   { id: 'chatgpt', name: 'ChatGPT', link: 'https://chatgpt.com/', door: 'mostly without an account' },
   { id: 'gemini', name: 'Gemini', link: 'https://gemini.google.com/app', door: 'mostly without an account' },
   { id: 'claude', name: 'Claude', link: 'https://claude.ai/new', door: 'asks for a free account first' },
+  { id: 'grok', name: 'Grok', link: 'https://grok.com/', door: 'use your Grok account' },
+  { id: 'openrouter', name: 'OpenRouter', link: 'https://openrouter.ai/chat', door: 'choose a model in Chat' },
+]
+
+export const TERMINAL_HARNESSES = [
+  { id: 'claude-code', name: 'Claude Code' },
+  { id: 'codex-cli', name: 'Codex CLI' },
+  { id: 'hermes', name: 'Hermes' },
+  { id: 'opencode', name: 'OpenCode' },
+  { id: 'pi', name: 'Pi' },
 ]
 
 /**
@@ -144,7 +74,7 @@ export function isMagicWord(typed: string): boolean {
 
 /** The lesson's own window is small, and an AI likes to forget that the thing must be seen: both are asked for (seven doors tried, 27 Dec). */
 export const DOOR_LINE =
-  'Build me a tiny web page, all in one file, that I can open right here: a closed door at night. When I tap the door it swings open, light comes out, and behind it stands one small thing that you choose: surprise me. Check that I can really see that thing once the door is open. All of it has to fit into a small window, 320 pixels wide and 300 high, and work on a phone. No questions first, just build it and show it to me.'
+  'Create a new HTML file in this folder with a closed door at night. When I tap the door it swings open, light comes out, and behind it stands one small thing you choose. Make it fit a phone window 320 pixels wide and 300 high. Read the file back and show me its path and complete HTML so I can try it.'
 
 /** This one and the wishes go into the conversation that built the door: a new one knows no door. */
 export const DOOR_BROKEN_LINE =
@@ -290,6 +220,8 @@ export const AGENT_IN_SHORT: Record<string, string> = {
   sally: 'A book of receipts',
   builder: 'A website or app',
   sales: 'A customer list',
+  hacker: 'A safe, tidy computer',
+  coach: 'A coach who remembers',
 }
 
 // ─── what comes back after the AI's tab ─────────────────────────────────────
@@ -334,7 +266,7 @@ export function readPlayPlace(skillId: AcademyPlayId, lastStep: number): Academy
   const own = `${skillId}-ai`
   const ai = own in all ? all[own] : all.ai
   return {
-    ai: TALKING_AIS.find(item => item.id === ai)?.id ?? null,
+    ai: (skillId === 'body' ? TERMINAL_HARNESSES : TALKING_AIS).find(item => item.id === ai)?.id ?? null,
     step: typeof saved === 'number' && Number.isInteger(saved) ? Math.max(0, Math.min(lastStep, saved)) : 0,
     ...(all[`${skillId}-fix`] === true ? { fix: true as const } : {}),
   }
@@ -344,7 +276,8 @@ export function writePlayPlace(skillId: AcademyPlayId, place: AcademyPlayPlace, 
   if (skillId === 'firstapp') {
     rememberWaitingApp(place.step === 2 || place.fix ? { place, order: order ?? readAppOrder() } : null)
   }
-  keepInPlayStore({ ...(place.ai ? { ai: place.ai } : {}), [`${skillId}-ai`]: place.ai, [skillId]: place.step, [`${skillId}-fix`]: place.fix })
+  // A terminal choice belongs to Body. It cannot replace the last model used in a chat.
+  keepInPlayStore({ ...(skillId !== 'body' && place.ai ? { ai: place.ai } : {}), [`${skillId}-ai`]: place.ai, [skillId]: place.step, [`${skillId}-fix`]: place.fix })
 }
 
 export type AppOrder = { app: string | null; who: string }

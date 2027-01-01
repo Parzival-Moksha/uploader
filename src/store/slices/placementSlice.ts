@@ -1,3 +1,4 @@
+import { placementScene } from '../../lib/forge/starter-crafts'
 import type { CatalogPlacement, CraftedScene } from '../../lib/conjure/types'
 import { PLACEMENT_VFX_LIST, normalizePlacementVfx, type PlacementPending, type PlacementVfxType } from '../../lib/forge/placement-types'
 import { worldMutationBus } from '../../lib/world-mutation-bus'
@@ -269,17 +270,22 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
     },
 
     placeLibrarySceneAt: (sceneId, position) => {
-      const scene = get().sceneLibrary.find(entry => entry.id === sceneId)
-      if (!scene) return
+      const scene = placementScene(get(), sceneId)
+      if (!scene) {
+        if (get().placementPending?.sceneId === sceneId) get().cancelPlacement()
+        return
+      }
       withUndo('Place scene', '\uD83C\uDFAD', () => {
         const clone: CraftedScene = { ...scene, id: `${scene.id}-${now()}`, position }
         set(state => ({
           craftedScenes: [...state.craftedScenes, clone],
           placementPending: null,
         } as Partial<TState>))
+        worldMutationBus.broadcast({ kind: 'crafted_scene_added', payload: clone })
       })
       exitPlacementIfActive()
       get().spawnPlacementVfx(position)
+      worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position } })
       scheduleSave()
     },
 

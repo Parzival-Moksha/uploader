@@ -29,8 +29,19 @@ import { GameMenuButton } from './GameMenuButton'
 import { showNotice } from './GlobalNotice'
 import { GoOnlinePanel } from './GoOnlinePanel'
 import { ONLINE_WORLDS_EVENT, useOnlineUI } from '../online/online-ui'
-import { WorldMenuContents } from '../online/OnlineWorlds'
+import { WorldMenuContents, usePutThisWorldOnline } from '../online/OnlineWorlds'
 import { WorldGrid, WorldThumbnail, WORLD_MENU_CSS } from './WorldCard'
+import {
+  MyWorldCardGrid,
+  OasisPlacesColumn,
+  findStudioWorldId,
+  matchOasisPlaces,
+  WorldPictureLightbox,
+  WORLD_MENU_B_CSS,
+  filterAndSortWorlds,
+  type OasisPlace,
+  type WorldSortMode,
+} from './OasisWorldsPanel'
 import {
   WelcomeWorldsSection,
   doorWorldsFromGates,
@@ -104,6 +115,25 @@ interface WorldWizardEntry {
   yaw?: number
   animState?: string
   updatedAt: number
+}
+
+function OptionBPutOnlineButton() {
+  const putAction = usePutThisWorldOnline()
+  if (!putAction || !putAction.canPutOnline) return null
+  const onPutOnline = putAction.onPutOnline
+  return (
+    <KitButton
+      variant="plain"
+      className="world-b-put-online"
+      data-online-put-this=""
+      data-world-put-online=""
+      disabled={putAction.busy}
+      onClick={() => onPutOnline()}
+      title="Put this world online so friends can join"
+    >
+      Put this world online
+    </KitButton>
+  )
 }
 
 function formatVisibility(visibility?: string): string {
@@ -358,6 +388,10 @@ export function WorldMenu({
   const [newWorldOpen, setNewWorldOpen] = useState(false)
   const [newWorldName, setNewWorldName] = useState('')
   const [newWorldIcon, setNewWorldIcon] = useState(DEFAULT_WORLD_ICON)
+  const [worldSearch, setWorldSearch] = useState('')
+  const [worldSort, setWorldSort] = useState<WorldSortMode>('recent')
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [lightboxWorld, setLightboxWorld] = useState<Pick<WorldMeta, 'id' | 'name' | 'icon' | 'thumbnailUrl' | 'objectCount'> | null>(null)
   const [likeOverride, setLikeOverride] = useState<{ worldId: string; liked: boolean; likeCount: number } | null>(null)
   const [worldWizards, setWorldWizards] = useState<WorldWizardEntry[]>([])
   const [wizardsLoading, setWizardsLoading] = useState(false)
@@ -583,6 +617,7 @@ export function WorldMenu({
       setQrExpanded(false)
       setDeleteTarget(null)
       setPickedFilter(null)
+      setWorldSearch('') // the next open shows every world again, not the one he searched for last time
     }
   }, [isOpen, refreshWorldRegistry])
 
@@ -922,6 +957,38 @@ export function WorldMenu({
     }
   }
 
+  const handleGoOasisPlace = (place: OasisPlace) => {
+    if (place.soon) return
+    playClick()
+    if (place.id === 'studio') {
+      const studioId = findStudioWorldId(worldRegistry)
+      if (studioId) {
+        handleSwitchWorld(studioId)
+      } else {
+        setIsOpen(false)
+        window.dispatchEvent(new CustomEvent('oasis:open-wizard'))
+      }
+      return
+    }
+    if (place.id === 'powerpoint') {
+      setIsOpen(false)
+      window.location.assign(`${OASIS_BASE}/powerpoint`)
+      return
+    }
+    if (place.id === 'forms') {
+      setIsOpen(false)
+      window.location.assign(`${OASIS_BASE}/forms`)
+      return
+    }
+    if (place.id === 'collab') {
+      if (canOpenOnline) {
+        chooseOnline(true)
+      } else {
+        showNotice('Online rooms are not available in this mode.', 'info')
+      }
+    }
+  }
+
   const handleImportWorldFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     event.target.value = ''
@@ -964,11 +1031,12 @@ export function WorldMenu({
         <div
           data-ui-panel="world-menu"
           data-kit-style={menuStyle}
-          className="kit-panel world-menu z-[var(--z-place)]"
+          className={`kit-panel world-menu ${!multiplayer && !collabSite ? 'world-menu-b' : ''} z-[var(--z-place)]`}
           onMouseDown={event => event.stopPropagation()}
         >
           <style>{`
             ${WORLD_MENU_CSS}
+            ${WORLD_MENU_B_CSS}
             @keyframes oasisLikedButtonPulse {
               0%, 100% { box-shadow: 0 0 10px rgba(244,114,182,0.20), inset 0 0 0 rgba(244,114,182,0); }
               50% { box-shadow: 0 0 24px rgba(244,114,182,0.72), inset 0 0 10px rgba(244,114,182,0.20); }
@@ -982,58 +1050,147 @@ export function WorldMenu({
             </KitButton>
           </div>
           <div className="world-scroll" data-world-scroll="">
-          <WorldMenuContents ui={onlineUI} online={online} choose={chooseOnline} choices={worldRegistry}>
+          <WorldMenuContents ui={onlineUI} online={online} choose={chooseOnline} choices={worldRegistry} putOnlineInHeader={!multiplayer && !collabSite}>
           {/* Parties on this Wi-Fi: join one in a click, or host one (PartyTile.tsx). Not on the collab site. */}
           {!collabSite && <PartyTile />}
-          {!visitor && <div className="flex flex-wrap items-center gap-3 border-b pb-3" style={{ borderColor: 'color-mix(in srgb, currentColor 20%, transparent)' }}>
-            <button type="button" disabled={!canEditSettings} onClick={() => setEditOpen(open => !open)}
-              aria-label={canEditSettings ? 'Edit world name' : worldName}
-              className="w-[100px] shrink-0 rounded transition hover:brightness-110 disabled:cursor-default max-[700px]:hidden [&_.world-picture]:w-full"
-              title={canEditSettings ? 'Edit world name' : undefined}>
-              <WorldThumbnail id={worldId} icon={worldIcon} thumbnailUrl={meta?.thumbnailUrl} viewer={viewerUserId} hosted={hostedOasis} />
-            </button>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="min-w-0 flex-[1_1_144px]">
-                  <div className="kit-label">Current world</div>
-                  <div className="kit-panel-title whitespace-normal [overflow-wrap:anywhere]" title={worldName}>{displayWorldName}</div>
+          {!visitor && (!multiplayer && !collabSite ? (
+            <KitCard className="world-b-current" data-world-current-header="">
+              <button
+                type="button"
+                className="world-b-current-thumb"
+                onClick={() => setLightboxWorld({
+                  id: worldId,
+                  name: displayWorldName,
+                  icon: worldIcon,
+                  thumbnailUrl: meta?.thumbnailUrl,
+                  objectCount,
+                })}
+                aria-label={`View larger picture of ${displayWorldName}`}
+                title="Click picture to view larger"
+              >
+                <WorldThumbnail id={worldId} icon={worldIcon} thumbnailUrl={meta?.thumbnailUrl} viewer={viewerUserId} hosted={hostedOasis} />
+              </button>
+              <div className="world-b-current-info">
+                <div className="world-b-current-kicker">
+                  Current world{canEditSettings ? ' · Click name to rename' : ''}
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {canEditSettings && (
-                    <KitChip pressed={editOpen} onClick={() => setEditOpen(open => !open)}>
-                      Edit
-                    </KitChip>
-                  )}
-                </div>
-              </div>
-              {multiplayer && (
-                <div className="kit-hint !mt-1 uppercase tracking-[0.14em]">
-                  {visibilityLabel}
-                  {activeCopy ? <span data-world-current-copy={String(activeCopy.n)}> · Oasis {activeCopy.n} · {activeCopy.here}/{activeCopy.seats} here</span> : null}
-                </div>
-              )}
-              {multiplayer && <div className="mt-2 flex items-center gap-2 text-[11px] opacity-85">
-                {ownerAvatar ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={ownerAvatar} alt="" className="h-6 w-6 rounded-full object-cover" referrerPolicy="no-referrer" />
+                {editOpen && canEditSettings ? (
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <div className="kit-field w-11 shrink-0" data-kit-style={menuStyle}>
+                      <input
+                        value={editIcon}
+                        onChange={event => setEditIcon(event.target.value.slice(0, 4))}
+                        className="!px-1 !py-1 text-center text-sm"
+                        aria-label="World icon"
+                      />
+                    </div>
+                    <div className="kit-field min-w-0 flex-1" data-kit-style={menuStyle}>
+                      <input
+                        value={editName}
+                        autoFocus
+                        onChange={event => setEditName(event.target.value)}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter') void handleSaveMetadata()
+                          if (event.key === 'Escape') setEditOpen(false)
+                        }}
+                        className="!py-1 text-[13px]"
+                        aria-label="World name"
+                      />
+                    </div>
+                    <KitButton
+                      variant="primary"
+                      className="!px-2.5 !py-1 !text-[11px]"
+                      onClick={handleSaveMetadata}
+                      disabled={Boolean(busyLabel) || !editName.trim()}
+                    >
+                      Save
+                    </KitButton>
+                    <KitChip onClick={() => setEditOpen(false)}>Cancel</KitChip>
+                  </div>
                 ) : (
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full border border-[color-mix(in_srgb,currentColor_20%,transparent)] bg-[color-mix(in_srgb,currentColor_10%,transparent)] text-[10px]">
-                    {(ownerName[0] || '?').toUpperCase()}
-                  </span>
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    <button
+                      type="button"
+                      disabled={!canEditSettings}
+                      className="world-b-name-btn"
+                      onClick={() => setEditOpen(true)}
+                      title={canEditSettings ? 'Click to rename this world' : displayWorldName}
+                      aria-label={canEditSettings ? `Rename ${displayWorldName}` : displayWorldName}
+                    >
+                      <span className="truncate">{displayWorldName}</span>
+                      {canEditSettings && <span aria-hidden="true" className="text-[11px] opacity-65">✎</span>}
+                    </button>
+                    <span className="world-b-objects text-[12px] opacity-75">
+                      {objectCount} {objectCount === 1 ? 'object' : 'objects'}
+                    </span>
+                  </div>
                 )}
-                <span className="shrink-0 opacity-60">Author:</span>
-                <span className="min-w-0 truncate">{ownerName}</span>
-                <span className="shrink-0 font-semibold opacity-80">Lv {ownerLevel}</span>
-              </div>}
+              </div>
+              <div className="world-b-current-actions">
+                <OptionBPutOnlineButton />
+                <KitChip
+                  pressed={detailsOpen}
+                  data-world-more=""
+                  onClick={() => setDetailsOpen(open => !open)}
+                  aria-label="More options for current world"
+                  title="Arrival spot, export, snapshots & delete"
+                  className="!min-h-[36px] !min-w-[36px] justify-center !px-2.5"
+                >
+                  ···
+                </KitChip>
+              </div>
+            </KitCard>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3 border-b pb-3" style={{ borderColor: 'color-mix(in srgb, currentColor 20%, transparent)' }}>
+              <button type="button" disabled={!canEditSettings} onClick={() => setEditOpen(open => !open)}
+                aria-label={canEditSettings ? 'Edit world name' : worldName}
+                className="w-[100px] shrink-0 rounded transition hover:brightness-110 disabled:cursor-default max-[700px]:hidden [&_.world-picture]:w-full"
+                title={canEditSettings ? 'Edit world name' : undefined}>
+                <WorldThumbnail id={worldId} icon={worldIcon} thumbnailUrl={meta?.thumbnailUrl} viewer={viewerUserId} hosted={hostedOasis} />
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="min-w-0 flex-[1_1_144px]">
+                    <div className="kit-label">Current world</div>
+                    <div className="kit-panel-title whitespace-normal [overflow-wrap:anywhere]" title={worldName}>{displayWorldName}</div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canEditSettings && (
+                      <KitChip pressed={editOpen} onClick={() => setEditOpen(open => !open)}>
+                        Edit
+                      </KitChip>
+                    )}
+                  </div>
+                </div>
+                {multiplayer && (
+                  <div className="kit-hint !mt-1 uppercase tracking-[0.14em]">
+                    {visibilityLabel}
+                    {activeCopy ? <span data-world-current-copy={String(activeCopy.n)}> · Oasis {activeCopy.n} · {activeCopy.here}/{activeCopy.seats} here</span> : null}
+                  </div>
+                )}
+                {multiplayer && <div className="mt-2 flex items-center gap-2 text-[11px] opacity-85">
+                  {ownerAvatar ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={ownerAvatar} alt="" className="h-6 w-6 rounded-full object-cover" referrerPolicy="no-referrer" />
+                  ) : (
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full border border-[color-mix(in_srgb,currentColor_20%,transparent)] bg-[color-mix(in_srgb,currentColor_10%,transparent)] text-[10px]">
+                      {(ownerName[0] || '?').toUpperCase()}
+                    </span>
+                  )}
+                  <span className="shrink-0 opacity-60">Author:</span>
+                  <span className="min-w-0 truncate">{ownerName}</span>
+                  <span className="shrink-0 font-semibold opacity-80">Lv {ownerLevel}</span>
+                </div>}
+              </div>
             </div>
-          </div>}
+          ))}
 
           {(collabSite || roomRole) && <GoOnlinePanel worldName={worldName} />}
           {/* The collab site (a guest in a host's room): the world's name and the room box only. No New world, lists,
               share links, copies or snapshots there (Vibehacker + Anorakdev P0, 18 Dec): the site hosts no worlds of its own. */}
           {!collabSite && (<>
 
-          {editOpen && canEditSettings && (
+          {editOpen && canEditSettings && multiplayer && (
             <KitCard className="mt-3 !p-2">
               <div className="flex items-center gap-2">
                 <div className="kit-field w-12 shrink-0" data-kit-style={menuStyle}>
@@ -1209,6 +1366,150 @@ export function WorldMenu({
               w.id !== WELCOME_HUB_WORLD_ID
               && (isLocal || w.ownedByViewer === true || w.userId === viewerUserId),
             ))
+            if (!multiplayer) {
+              const shownWorlds = filterAndSortWorlds(myWorlds, worldSearch, worldSort)
+              return (
+                <div className="mb-3">
+                  <input ref={importInputRef} type="file" accept=".json,application/json" className="hidden" onChange={handleImportWorldFile} />
+                  {detailsOpen && (
+                    <KitCard className="world-b-details" data-world-details-drawer="">
+                      <div className="flex flex-wrap items-center gap-1.5" data-world-small-actions>
+                        {ownedMeta && !isViewMode && (
+                          <KitChip onClick={() => handleExportWorld(ownedMeta)} title={`Save ${worldName} as a .json file`}>
+                            Export this world
+                          </KitChip>
+                        )}
+                        {canEditSettings && (
+                          <KitChip
+                            pressed={snapshotsOpen}
+                            onClick={() => { const next = !snapshotsOpen; setSnapshotsOpen(next); if (next) void fetchSnapshots() }}
+                            title="Saved states of this world"
+                          >
+                            Snapshots
+                          </KitChip>
+                        )}
+                        {canEditSettings && (
+                          <KitChip tone="danger" onClick={() => setDeleteTarget(worldId)} title={`Delete ${worldName}`}>
+                            Delete world
+                          </KitChip>
+                        )}
+                        {busyLabel && <span className="kit-hint !mt-0">{busyLabel}…</span>}
+                      </div>
+                      {canEditSettings && (
+                        <WorldArrivalCard
+                          worldSpawn={worldSpawn}
+                          saving={worldSpawnPending}
+                          disabled={Boolean(busyLabel)}
+                          onSetHere={handleSetArrivalHere}
+                          onGoThere={handleGoToArrival}
+                          onReset={handleResetArrival}
+                        />
+                      )}
+                      {snapshotsOpen && (
+                        <div className="mt-2 space-y-1">
+                          <div className="flex justify-end"><KitChip onClick={handleCreateSnapshot} disabled={Boolean(busyLabel)}>Save a snapshot now</KitChip></div>
+                          {snapshotsLoading ? <div className="kit-hint">Loading snapshots…</div>
+                            : snapshots.length === 0 ? <div className="kit-hint">No snapshots yet.</div>
+                            : snapshots.map(snapshot => (
+                              <KitCard key={snapshot.id} className="!flex items-center gap-2 !px-2 !py-1.5">
+                                <div className="min-w-0 flex-1 text-[11px]">{new Date(snapshot.created_at).toLocaleString()} · {snapshot.object_count} objects</div>
+                                <KitChip onClick={() => handleRestoreSnapshot(snapshot.id)} disabled={Boolean(busyLabel)}>Restore</KitChip>
+                              </KitCard>
+                            ))}
+                        </div>
+                      )}
+                    </KitCard>
+                  )}
+                  {menuMessage && <div className="kit-hint mb-2">{menuMessage}</div>}
+                  <div className="world-b-columns" data-world-layout="option-b">
+                    <OasisPlacesColumn look={menuStyle} onGo={handleGoOasisPlace} query={worldSearch} />
+                    <section className="min-w-0" data-world-my-section="">
+                      <div className="world-b-sec-head">
+                        <div className="kit-label !mb-0">My worlds · {shownWorlds.length}{worldSearch.trim() ? ` / ${myWorlds.length}` : ''}</div>
+                        {busyLabel && <span className="kit-hint !mt-0">{busyLabel}…</span>}
+                      </div>
+                      <div className="world-b-toolbar">
+                        <div className="kit-field world-b-search" data-kit-style={menuStyle}>
+                          <input
+                            type="search"
+                            value={worldSearch}
+                            onChange={event => setWorldSearch(event.target.value)}
+                            placeholder="Search worlds…"
+                            aria-label="Search worlds"
+                            data-world-search=""
+                          />
+                        </div>
+                        <div className="kit-field world-b-sort" data-kit-style={menuStyle}>
+                          <select
+                            value={worldSort}
+                            onChange={event => setWorldSort(event.target.value as WorldSortMode)}
+                            aria-label="Sort worlds"
+                            data-world-sort=""
+                          >
+                            <option value="recent">Recent</option>
+                            <option value="name">Name A–Z</option>
+                            <option value="objects">Most objects</option>
+                          </select>
+                        </div>
+                        <KitChip onClick={() => importInputRef.current?.click()} title="Bring in a world from a .json file" data-world-import="">
+                          Import
+                        </KitChip>
+                        {!isViewMode && (
+                          <KitButton
+                            variant="primary"
+                            className="!px-3 !py-1.5 !text-[12px]"
+                            data-world-new=""
+                            onClick={() => setNewWorldOpen(open => !open)}
+                          >
+                            + New
+                          </KitButton>
+                        )}
+                      </div>
+                      {newWorldOpen && (
+                        <div className="mb-2.5 flex items-center gap-2">
+                          <div className="kit-field w-12 shrink-0" data-kit-style={menuStyle}>
+                            <input
+                              value={newWorldIcon}
+                              onChange={event => setNewWorldIcon(event.target.value.slice(0, 4))}
+                              className="!px-1 !py-1.5 text-center text-sm"
+                              aria-label="New world icon"
+                            />
+                          </div>
+                          <div className="kit-field min-w-0 flex-1" data-kit-style={menuStyle}>
+                            <input
+                              value={newWorldName}
+                              autoFocus
+                              onChange={event => setNewWorldName(event.target.value)}
+                              onKeyDown={event => { if (event.key === 'Enter') handleCreateWorld() }}
+                              className="!py-1.5 text-[12px]"
+                              aria-label="New world name"
+                              placeholder="Name your world"
+                            />
+                          </div>
+                          <KitButton variant="primary" onClick={handleCreateWorld} disabled={!newWorldName.trim()}>Create</KitButton>
+                        </div>
+                      )}
+                      {shownWorlds.length === 0 ? (
+                        <div className="kit-hint py-6 text-center">
+                          {worldSearch.trim() ? (matchOasisPlaces(worldSearch).length > 0 ? 'None of your own worlds match. Found under Oasis Worlds.' : `No worlds match "${worldSearch.trim()}".`) : 'No worlds yet. Press + New to start one.'}
+                        </div>
+                      ) : (
+                        <MyWorldCardGrid
+                          worlds={shownWorlds}
+                          current={worldId}
+                          viewer={viewerUserId}
+                          hosted={hostedOasis}
+                          look={menuStyle}
+                          onVisit={handleSwitchWorld}
+                          onExpandPicture={world => setLightboxWorld(world)}
+                          onOpenDetails={() => setDetailsOpen(open => !open)}
+                        />
+                      )}
+                    </section>
+                  </div>
+                </div>
+              )
+            }
             return (
               <div className="mb-3 mt-3">
                 {multiplayer && publicFilter === 'mine' && (
@@ -1225,36 +1526,9 @@ export function WorldMenu({
                   )}
                   <KitChip onClick={() => importInputRef.current?.click()} title="Bring in a world from a .json file">Import</KitChip>
                   {ownedMeta && !isViewMode && <KitChip onClick={() => handleExportWorld(ownedMeta)} title={`Save ${worldName} as a .json file`}>Export this world</KitChip>}
-                  {!multiplayer && canEditSettings && (
-                    <KitChip pressed={snapshotsOpen} onClick={() => { const next = !snapshotsOpen; setSnapshotsOpen(next); if (next) void fetchSnapshots() }} title="Saved states of this world">Snapshots</KitChip>
-                  )}
-                  {!multiplayer && canEditSettings && <KitChip tone="danger" onClick={() => setDeleteTarget(worldId)} title={`Delete ${worldName}`}>Delete</KitChip>}
                   {busyLabel && <span className="kit-hint !mt-0">{busyLabel}…</span>}
                 </div>
                 {menuMessage && <div className="kit-hint mt-1">{menuMessage}</div>}
-                {!multiplayer && canEditSettings && (
-                  <WorldArrivalCard
-                    worldSpawn={worldSpawn}
-                    saving={worldSpawnPending}
-                    disabled={Boolean(busyLabel)}
-                    onSetHere={handleSetArrivalHere}
-                    onGoThere={handleGoToArrival}
-                    onReset={handleResetArrival}
-                  />
-                )}
-                {!multiplayer && snapshotsOpen && (
-                  <div className="mt-2 space-y-1">
-                    <div className="flex justify-end"><KitChip onClick={handleCreateSnapshot} disabled={Boolean(busyLabel)}>Save a snapshot now</KitChip></div>
-                    {snapshotsLoading ? <div className="kit-hint">Loading snapshots…</div>
-                      : snapshots.length === 0 ? <div className="kit-hint">No snapshots yet.</div>
-                      : snapshots.map(snapshot => (
-                        <KitCard key={snapshot.id} className="!flex items-center gap-2 !px-2 !py-1.5">
-                          <div className="min-w-0 flex-1 text-[11px]">{new Date(snapshot.created_at).toLocaleString()} · {snapshot.object_count} objects</div>
-                          <KitChip onClick={() => handleRestoreSnapshot(snapshot.id)} disabled={Boolean(busyLabel)}>Restore</KitChip>
-                        </KitCard>
-                      ))}
-                  </div>
-                )}
                 {newWorldOpen && (
                   <div className="mt-2 flex items-center gap-2">
                     <div className="kit-field w-12 shrink-0" data-kit-style={menuStyle}>
@@ -1279,14 +1553,13 @@ export function WorldMenu({
                     <KitButton variant="primary" onClick={handleCreateWorld} disabled={!newWorldName.trim()}>Create</KitButton>
                   </div>
                 )}
-                <div className="kit-label mb-1 mt-3">{multiplayer ? 'Mine' : 'My worlds'} · {myWorlds.length}</div>
+                <div className="kit-label mb-1 mt-3">Mine · {myWorlds.length}</div>
                 {myWorlds.length === 0 ? (
                   <div className="kit-hint py-4 text-center">No worlds yet. Press New World to start one.</div>
                 ) : (
                   <WorldGrid worlds={myWorlds} current={worldId} viewer={viewerUserId} hosted={hostedOasis}
                     look={menuStyle} onVisit={handleSwitchWorld}
-                    details={world => multiplayer || world.objectCount == null ? formatVisibility(world.visibility)
-                        : world.objectCount + (world.objectCount === 1 ? ' object' : ' objects')} />
+                    details={world => formatVisibility(world.visibility)} />
                 )}
               </div>
             )
@@ -1334,7 +1607,7 @@ export function WorldMenu({
           {/* Scene controls (Sky / Ground / Lights / Paint / 3D Text) live in
               the Spellbook now — the rail's `Spells` button or `B`. */}
 
-          {canEditSettings && (
+          {multiplayer && canEditSettings && (
           <div className="mb-3 rounded-md border border-white/10 bg-white/5 p-2" data-world-owner-settings="">
             <div className="mb-2 text-[10px] font-black uppercase tracking-[0.14em] text-white/55">Visibility</div>
             <div className="grid grid-cols-2 gap-1.5">
@@ -1534,6 +1807,15 @@ export function WorldMenu({
           </div>
         </div>
       )}
+
+      <WorldPictureLightbox
+        world={lightboxWorld}
+        viewer={viewerUserId}
+        hosted={hostedOasis}
+        look={menuStyle}
+        canRetake={!hostedOasis && canEditSettings && !multiplayer && lightboxWorld?.id === worldId}
+        onClose={() => setLightboxWorld(null)}
+      />
 
       {qrExpanded && qrCodeUrl && worldUrl && (
         <div

@@ -15,6 +15,8 @@ import path from 'node:path'
 import { resolveClaudeCli } from './claude-bin'
 import { buildClaudeCliEnv } from './claude-cli-env'
 import { loadAcademySets } from './academy-server'
+import { browserDrivers } from './browser-drivers-server'
+import catalog from './village/academy-public-catalog.json'
 import { OASIS_FEATURE_KEYS } from './feature-keys'
 import {
   buildKeychain,
@@ -25,7 +27,7 @@ import {
   type KeychainFacts,
   type KeychainKeyView,
 } from './village/keychain'
-import type { AcademyKey, AcademySkill } from './village/village-academy'
+import { BROWSER_DRIVER_KEYS, type AcademyKey, type AcademySkill } from './village/village-academy'
 
 const ENV_FILES = ['.env', '.env.local']
 const MAX_ENV_BYTES = 256 * 1024
@@ -227,19 +229,36 @@ async function readPluginNames(home: string): Promise<string[]> {
   }
 }
 
+/** `vercel login` keeps its token in its own folder. Only whether there is one is read: the value never leaves here. */
+export async function vercelLogin(home: string, env: NodeJS.ProcessEnv = process.env): Promise<{ loggedIn: boolean } | null> {
+  const roots = process.platform === 'win32' ? [path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'com.vercel.cli', 'Data'), path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'xdg.data', 'com.vercel.cli')]
+    : process.platform === 'darwin' ? [path.join(home, 'Library', 'Application Support', 'com.vercel.cli')]
+      : [path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'com.vercel.cli')]
+  for (const root of roots) {
+    try {
+      const raw = JSON.parse(await fs.readFile(path.join(root, 'auth.json'), 'utf8')) as { token?: unknown } | null
+      return { loggedIn: typeof raw?.token === 'string' && raw.token.length > 0 }
+    } catch { /* not there, or not readable */ }
+  }
+  return null
+}
+
 /** Every fact the keychain needs, from this machine. */
 export async function scanFacts(paths: KeychainPaths, run: RunCommand = runCommand, env: NodeJS.ProcessEnv = process.env): Promise<KeychainFacts> {
   const cli = (() => { try { return resolveClaudeCli() } catch { return null } })()
   const cliEnv = buildClaudeCliEnv()
-  const [folders, marks, plugins, claude, codex, gh] = await Promise.all([
-    agentFolders(paths),
+  const folders = agentFolders(paths)
+  const slow = (ms: number) => new Promise<Record<string, string>>(resolve => setTimeout(() => resolve({}), ms))
+  const [envFiles, browsers, marks, plugins, claude, codex, gh, vercel] = await Promise.all([
+    folders.then(readEnvFiles),
+    Promise.race([folders.then(list => browserDrivers(paths.home, list, env.LOCALAPPDATA)), slow(FOLDER_TIMEOUT_MS)]),
     readMarks(paths.state),
     readPluginNames(paths.home),
     cli ? run(cli.command, [...cli.prefixArgs, 'auth', 'status'], cliEnv) : Promise.resolve(null),
     (() => { const codexCli = resolveCodex(); return run(codexCli.command, [...codexCli.prefixArgs, 'login', 'status']) })(),
     run('gh', ['auth', 'status']),
+    vercelLogin(paths.home, env),
   ])
-  const envFiles = await readEnvFiles(folders)
   return {
     envFiles,
     environment: Object.entries(env).filter(([, value]) => typeof value === 'string' && value.length > 0).map(([name]) => name),
@@ -248,8 +267,10 @@ export async function scanFacts(paths: KeychainPaths, run: RunCommand = runComma
       codex: codex ? codexStatus(`${codex.stdout}
 ${codex.stderr || ''}`, codex.code) : null,
       gh: gh ? { loggedIn: gh.code === 0 } : null,
+      vercel,
     },
     plugins,
+    browsers,
     marks,
   }
 }
@@ -257,6 +278,7 @@ ${codex.stderr || ''}`, codex.code) : null,
 // ─── the snapshot ───────────────────────────────────────────────────────────
 
 export interface KeychainSnapshot {
+  refreshing?: boolean
   scannedAt: number
   keys: KeychainKeyView[]
   /** What was looked at, for the footer. Counts and names, no values. */
@@ -274,6 +296,10 @@ async function allKeysAndSkills(): Promise<{ keys: AcademyKey[]; skills: Academy
   }
   // The Oasis's own spells' keys (fal, Meshy, Tripo...): listed even when no Academy set names them.
   for (const key of OASIS_FEATURE_KEYS) if (!keys.some(item => item.id === key.id)) keys.push(key)
+  // A local Academy folder can predate the built-in services and browser drivers. Keep its custom rules and links.
+  for (const { id, name, short, cost, link, note, kind } of catalog.keys.filter(item => ['elevenlabs', 'xai', 'huggingface', ...BROWSER_DRIVER_KEYS].includes(item.id))) {
+    if (!keys.some(item => item.id === id)) keys.push({ id, name, short, cost, link, note, kind: kind as AcademyKey['kind'] })
+  }
   return { keys, skills }
 }
 
@@ -291,9 +317,6 @@ function sourcesOf(facts: KeychainFacts, folders: number): KeychainSnapshot['sou
 
 type FactsEntry = { at: number; key: string; facts: KeychainFacts; folders: number }
 
-let cachedFacts: FactsEntry | null = null
-/** One scan at a time: tabs, polls and "look again" that arrive meanwhile share it. */
-let scanning: { key: string; promise: Promise<FactsEntry> } | null = null
 /** "Look again" is honoured at most this often (a scan starts three CLIs). */
 const FRESH_MIN_MS = 5000
 
@@ -302,38 +325,63 @@ async function scanEntry(paths: KeychainPaths, cacheKey: string, run?: RunComman
   return { at: Date.now(), key: cacheKey, facts, folders: folders.length }
 }
 
-/**
- * The machine's facts (logins, key names, marks), from the one shared scan: reused for a while, one scan at a
- * time. The keychain and model access (model-access.ts) both read this, so they never disagree.
- */
-export async function keychainFacts(options: { fresh?: boolean; paths?: KeychainPaths; run?: RunCommand; env?: NodeJS.ProcessEnv } = {}): Promise<{ at: number; facts: KeychainFacts; folders: number }> {
-  const paths = options.paths || defaultKeychainPaths()
-  const cacheKey = `${paths.root}|${paths.state}`
-  const injected = Boolean(options.paths || options.run || options.env)
-  let entry: FactsEntry
-  if (injected) {
-    entry = await scanEntry(paths, cacheKey, options.run, options.env)
-  } else {
-    const now = Date.now()
-    const cached = cachedFacts && cachedFacts.key === cacheKey ? cachedFacts : null
-    const usable = cached && now - cached.at < (options.fresh ? FRESH_MIN_MS : SCAN_TTL_MS) ? cached : null
-    if (usable) entry = usable
-    else {
-      if (!scanning || scanning.key !== cacheKey) {
-        const promise = scanEntry(paths, cacheKey).finally(() => { if (scanning?.promise === promise) scanning = null })
-        scanning = { key: cacheKey, promise }
+type ScanOptions = { fresh?: boolean; preview?: boolean; paths?: KeychainPaths; run?: RunCommand; env?: NodeJS.ProcessEnv }
+type ScanResult = FactsEntry & { refreshing?: boolean }
+
+// Only the menu can use a provisional result. Access checks and writes always
+// wait for a complete scan. A scan invalidated by a write cannot publish later.
+export function createKeychainCache(scan = scanEntry) {
+  let cached: FactsEntry | null = null
+  let scanning: { key: string; promise: Promise<FactsEntry> } | null = null
+  return {
+    invalidate() {
+      cached = null
+      scanning = null
+    },
+    async read(paths: KeychainPaths, key: string, options: ScanOptions): Promise<ScanResult> {
+      const prior = cached?.key === key ? cached : null
+      if (prior && Date.now() - prior.at < (options.fresh ? FRESH_MIN_MS : SCAN_TTL_MS)) return prior
+      if (scanning?.key !== key) {
+        const promise = scan(paths, key).then(entry => {
+          if (scanning?.promise === promise) cached = entry
+          return entry
+        }).finally(() => { if (scanning?.promise === promise) scanning = null })
+        scanning = { key, promise }
       }
-      entry = await scanning.promise
-      cachedFacts = entry
-    }
+      const pending = scanning.promise
+      if (options.fresh || !options.preview) return pending
+      if (prior) {
+        void pending.catch(() => {}) // Keep the last good result on a failed background read.
+        return { ...prior, refreshing: true }
+      }
+      // A slow login command must not hide the cards on the first visit.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        return await Promise.race([pending, new Promise<ScanResult>(resolve => {
+          timer = setTimeout(() => resolve({
+            key, at: 0, folders: 0, refreshing: true,
+            facts: { envFiles: [], environment: [], logins: { claude: null, codex: null, gh: null }, plugins: [], marks: {} },
+          }), 150)
+        })])
+      } finally { clearTimeout(timer) }
+    },
   }
-  return entry
 }
 
-export async function keychainSnapshot(options: { fresh?: boolean; paths?: KeychainPaths; run?: RunCommand; env?: NodeJS.ProcessEnv } = {}): Promise<KeychainSnapshot> {
-  const entry = await keychainFacts(options)
-  const { keys, skills } = await allKeysAndSkills()
-  return { scannedAt: entry.at, keys: buildKeychain(keys, skills, entry.facts), sources: sourcesOf(entry.facts, entry.folders) }
+const cache = createKeychainCache()
+
+export async function keychainFacts(options: ScanOptions = {}): Promise<ScanResult> {
+  const paths = options.paths || defaultKeychainPaths()
+  const key = JSON.stringify([paths.root, paths.state, paths.home, paths.roster])
+  if (options.paths || options.run || options.env) return scanEntry(paths, key, options.run, options.env)
+  return cache.read(paths, key, options)
+}
+
+export async function keychainSnapshot(options: ScanOptions = {}): Promise<KeychainSnapshot> {
+  const [entry, catalog] = await Promise.all([keychainFacts(options), allKeysAndSkills()])
+  const keys = buildKeychain(catalog.keys, catalog.skills, entry.facts)
+  if (!entry.at) for (const key of keys) key.state = 'unknown'
+  return { scannedAt: entry.at, refreshing: entry.refreshing, keys, sources: sourcesOf(entry.facts, entry.folders) }
 }
 
 /**
@@ -437,8 +485,7 @@ export function keychainAction(action: KeychainAction, options: { paths?: Keycha
     }
 
     // A scan that started before this change would answer with the old state: start a new one.
-    cachedFacts = null
-    scanning = null
+    cache.invalidate()
     const snapshot = await keychainSnapshot({ ...options, fresh: true })
     const view = snapshot.keys.find(item => item.id === key.id)
     if (!view) return { ok: false, status: 500, error: 'the key vanished' }

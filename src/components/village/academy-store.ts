@@ -7,6 +7,8 @@ import { useContext, useSyncExternalStore } from 'react'
 import type { Vec3 } from '../../lib/village/village-layout'
 import { villageAgentKey } from '../../lib/village/village-layout'
 import {
+  OASIS_TRAINEE,
+  oasisView,
   pickAcademyNode,
   type AcademyContent,
   type AcademyNeeds,
@@ -23,6 +25,7 @@ import { useOasisStore } from '../../store/oasisStore'
 import { leaveVillageFocus } from './village-actions'
 import { closeCharacter, getCharacterState, openCharacter } from './character-store'
 import { SettingsContext } from '../scene-lib/contexts'
+import { readProfile } from '../../lib/profile-client'
 import { getCachedJson, getCachedStatus, loadCachedJson, refreshCachedJson, subscribeCachedJson } from '../../lib/cached-json'
 
 export const ACADEMY_REFRESH_MS = 2500
@@ -95,13 +98,25 @@ export function useAcademyEnabled(): boolean {
   return settings.villageAcademy !== false && !devOff
 }
 
-/** The trainee the tree shows: the one last picked, else the first one in training. */
+/** What the whole Oasis can do, with the picked agent's name on it (the Academy check reads one agent's conversation). */
 export function selectedTrainee(current: AcademyStoreState = state): AcademyTraineeView | null {
-  return pickTrainee(current.trainees, current.selected)
+  return oasisSkills(current.content, current.trainees, current.selected)
 }
 
 function pickTrainee(trainees: AcademyTraineeView[], selected: string | null): AcademyTraineeView | null {
-  return trainees.find(trainee => trainee.key === selected) || trainees.find(trainee => trainee.training) || null
+  const agents = trainees.filter(trainee => trainee.key !== OASIS_TRAINEE.key)
+  return agents.find(trainee => trainee.key === selected) || agents.find(trainee => trainee.training) || null
+}
+
+// One view per answer and pick: useSyncExternalStore wants the same object until something changed.
+const views = new WeakMap<AcademyTraineeView[], { content: AcademyContent; selected: string | null; view: AcademyTraineeView }>()
+function oasisSkills(content: AcademyContent | null, trainees: AcademyTraineeView[], selected: string | null): AcademyTraineeView | null {
+  if (!content) return null
+  const have = views.get(trainees)
+  if (have && have.content === content && have.selected === selected) return have.view
+  const view = oasisView(content, trainees, pickTrainee(trainees, selected))
+  views.set(trainees, { content, selected, view })
+  return view
 }
 
 /** Is the map on a set of its own (not the main one the world shows)? */
@@ -115,7 +130,7 @@ export function mapContent(current: AcademyStoreState = state): AcademyContent |
 }
 
 export function mapTrainee(current: AcademyStoreState = state): AcademyTraineeView | null {
-  return pickTrainee(mapHasOwnSet(current) ? current.mapTrainees : current.trainees, current.selected)
+  return oasisSkills(mapContent(current), mapHasOwnSet(current) ? current.mapTrainees : current.trainees, current.selected)
 }
 
 /** The id of the set the map is on. */
@@ -145,7 +160,7 @@ export function setAcademyAgent(lane: string): void {
 
 /**
  * A skills board in a world (the Studio's, Wizard 1 Dec): an agent's skills as Have (verified), Wanted (it can
- * learn it now) or To get (it needs another skill first), for the agent picked in the Academy. Main set.
+ * learn it now) or To get (it needs another skill first). Skills are the whole Oasis's. Main set.
  */
 export interface AgentBoardRow { id: string; name: string; state: 'have' | 'wanted' | 'to-get'; xp: number }
 export function agentBoardRows(lane = 'tyler'): AgentBoardRow[] {
@@ -180,6 +195,24 @@ export function skillNeeds(id: string): AcademyNeeds | null {
   if (status !== 403 && status !== 404) void refreshCachedJson(NEEDS_URL, 60_000)
   return getCachedJson<{ skills?: Record<string, AcademyNeeds> }>(NEEDS_URL)?.skills?.[id] || null
 }
+
+// Character keeps visited tabs mounted. A hidden map should neither start
+// a machine check on render nor keep the shared needs poll alive.
+const noSubscription = () => () => {}
+const deviceSets = new Map<string, ReadonlySet<string>>()
+/** The skills this computer has by itself (village-academy DEVICE_SKILLS): the same set object until the answer changes. */
+function deviceSkills(): ReadonlySet<string> {
+  const ids = [skillNeeds('voicein')?.localVoice && 'voicein', skillNeeds('body')?.harnesses?.length && 'body'].filter((id): id is string => Boolean(id))
+  const key = ids.join()
+  let found = deviceSets.get(key)
+  if (!found) deviceSets.set(key, found = new Set(ids))
+  return found
+}
+const NO_SKILLS: ReadonlySet<string> = new Set()
+export function useDeviceSkills(active: boolean): ReadonlySet<string> {
+  return useSyncExternalStore(active ? subscribeSkillNeeds : noSubscription, () => (active ? deviceSkills() : NO_SKILLS), () => NO_SKILLS)
+}
+
 export function skillNeedsMet(id: string): boolean | null {
   const needs = skillNeeds(id)
   return needs ? needs.met : null
@@ -256,14 +289,17 @@ export function selectAcademyTrainee(key: string | null): void {
 // ─── the data ───────────────────────────────────────────────────────────────
 
 /** Per set ('' = the main one): the last answer's text, and the content held with its revision. */
-const held = new Map<string, { body: string; rev: string; content: AcademyContent | null }>()
+const held = new Map<string, { fetchedAt: number; body: string; rev: string; content: AcademyContent | null }>()
 let inFlight: Promise<void> | null = null
 /** The route refused (hosted, shared on the network): no point asking again. */
 let refused = false
 
 function take(setKey: string, body: string): void {
-  const slot = held.get(setKey) || { body: '', rev: '', content: null }
-  if (body === slot.body) return
+  const slot = held.get(setKey) || { fetchedAt: 0, body: '', rev: '', content: null }
+  if (body === slot.body) {
+    slot.fetchedAt = Date.now()
+    return
+  }
   const data = JSON.parse(body) as AcademyResponse
   if (!Array.isArray(data.trainees)) return
   // The server answers with another set when the one asked for is gone: that is not this set's content.
@@ -273,7 +309,13 @@ function take(setKey: string, body: string): void {
     ? { skills: data.skills, keys: data.keys || [], levels: data.levels || [], source: data.source || 'folder', lanes: data.lanes || [], title: data.title || '' }
     : slot.content
   if (!content) return
-  held.set(setKey, { body, rev: data.rev || '', content })
+  // Checks can finish outside the reader (another tab or an agent's own session).
+  const previous = setKey ? state.mapTrainees : state.trainees
+  if (slot.body && data.trainees.some(trainee => {
+    const before = previous.find(item => item.key === trainee.key)
+    return Object.entries(trainee.skills).some(([id, mark]) => mark.state === 'verified' && before?.skills[id]?.state !== 'verified')
+  })) void refreshAcademyProfile()
+  held.set(setKey, { fetchedAt: Date.now(), body, rev: data.rev || '', content })
   const sets = Array.isArray(data.sets) && JSON.stringify(data.sets) !== JSON.stringify(state.sets) ? data.sets : state.sets
   if (setKey === '') {
     const keep = (current: AcademyContent | null) => Boolean(state.reader && (current?.skills.some(skill => skill.id === state.reader) || isLocalAcademyPlay(state.reader)))
@@ -330,10 +372,17 @@ export function startAcademyRefresh(): () => void {
   }
 }
 
+// readProfile(true) waits out stale requests and shares the cache refresh with the HUD.
+export async function refreshAcademyProfile(): Promise<void> {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:profile-updated'))
+  await readProfile(true)
+}
+
 export async function postAcademy(update: AcademyUpdate): Promise<{ ok: boolean; error?: string; warning?: string }> {
   try {
     const response = await fetch('/api/academy', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(update) })
     const data = await response.json().catch(() => ({})) as { error?: string; warning?: string }
+    if (response.ok && update.state === 'verified') await refreshAcademyProfile()
     // A poll already on its way may have been answered before this write: wait for it, then read again.
     if (inFlight) await inFlight
     await refreshAcademy()
@@ -430,7 +479,13 @@ export function closeAcademyMap(): void {
 export function setAcademyMapShown(on: boolean): void {
   if (on === state.mapOpen) return
   set({ mapOpen: on, ...(!on && state.readerMap ? { reader: null, readerMap: false } : {}) })
-  if (on) void refreshAcademy()
+  if (on) {
+    const old = (id: string) => {
+      const slot = held.get(id)
+      return !slot?.content || Date.now() - slot.fetchedAt >= ACADEMY_REFRESH_MS
+    }
+    if (old('') || (state.mapSet && mapHasOwnSet() && old(state.mapSet))) void refreshAcademy()
+  }
 }
 
 /** Switch the map to another set of skills (remembered in this browser). */

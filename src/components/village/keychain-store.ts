@@ -1,7 +1,6 @@
 // ░▒▓ KEYCHAIN STORE — which keys are held, as the Academy's keychain view and the skill map show them ▓▒░
-// One small external store (useSyncExternalStore). Nothing runs while neither view is open: no poll, no
-// request. While one is open the list is re-read every 20 s (the server reuses a look for 45 s), right
-// away when it opens, and after every change the owner makes.
+// One idle warmup after world load. Poll only while Keys or Skills is visible.
+// Provisional responses never replace the last complete list on disk.
 //
 // A pasted key value passes through `storeKey` as an argument and is never kept: not in this state, not
 // in a variable that outlives the call, not in a response (the server never sends one back).
@@ -41,6 +40,8 @@ let lastBody = ''
 let inFlight: Promise<void> | null = null
 /** When the last answer came (client clock): opening a tab reads again only when it is older than a minute. */
 let fetchedAt = 0
+let followUp: number | undefined
+let forced = false
 /**
  * The last list kept across reloads, so the Character menu's first open after one shows it at once: names
  * and have/missing only (the route never sends a value; keychain tests hold it to that). Read again at once.
@@ -84,7 +85,9 @@ export function keyStates(current: KeychainStoreState = state): Map<string, KeyS
 // ─── reading ────────────────────────────────────────────────────────────────
 
 export function refreshKeychain(fresh = false): Promise<void> {
-  if (inFlight) return inFlight
+  if (inFlight) return fresh && !forced ? inFlight.then(() => refreshKeychain(true)) : inFlight
+  if (typeof window !== 'undefined') window.clearTimeout(followUp)
+  forced = fresh
   if (refused) return Promise.resolve()
   inFlight = (async () => {
     try {
@@ -100,18 +103,30 @@ export function refreshKeychain(fresh = false): Promise<void> {
         return
       }
       const body = await response.text()
-      fetchedAt = Date.now()
-      if (canPersistCachedJson()) {
-        try { window.localStorage.setItem(KEYCHAIN_STORE, JSON.stringify({ at: fetchedAt, data: JSON.parse(body) })) } catch { /* full: fine */ }
+      const data = JSON.parse(body) as { keys?: KeychainKeyView[]; sources?: KeychainSources; scannedAt?: number; refreshing?: boolean }
+      if (!Array.isArray(data.keys)) return
+      if (data.refreshing) {
+        // Cold preview or stale hit. Recheck while visible, including when a
+        // tab opens after the idle warmup ended on a slow CLI.
+        fetchedAt = 0
+        if (typeof window !== 'undefined') {
+          followUp = window.setTimeout(() => {
+            if (document.visibilityState === 'visible' && (wanted() || getCharacterState().open)) void refreshKeychain()
+          }, 1500)
+        }
+        if (!data.scannedAt && state.scannedAt) return
+      } else {
+        fetchedAt = Date.now()
+        if (canPersistCachedJson()) {
+          try { window.localStorage.setItem(KEYCHAIN_STORE, JSON.stringify({ at: fetchedAt, data })) } catch { /* full: fine */ }
+        }
       }
       if (body === lastBody) {
-        if (state.loading || state.error) set({ loading: false, error: null })
+        if (state.error || state.loading !== !!data.refreshing) set({ loading: !!data.refreshing, error: null })
         return
       }
       lastBody = body
-      const data = JSON.parse(body) as { keys?: KeychainKeyView[]; sources?: KeychainSources; scannedAt?: number }
-      if (!Array.isArray(data.keys)) return
-      set({ keys: data.keys, sources: data.sources || null, scannedAt: data.scannedAt || Date.now(), loading: false, error: null })
+      set({ keys: data.keys, sources: data.scannedAt ? data.sources || null : null, scannedAt: data.scannedAt || 0, loading: !!data.refreshing, error: null })
     } catch {
       set({ loading: false, error: 'could not reach the Oasis' })
     } finally {
@@ -123,7 +138,7 @@ export function refreshKeychain(fresh = false): Promise<void> {
 
 /** Read again only when the kept list is older than maxAgeMs: a tab or a sheet opening does not wait on it. */
 export function refreshKeychainIfOlder(maxAgeMs = 60_000): Promise<void> {
-  return Date.now() - fetchedAt > maxAgeMs ? refreshKeychain() : Promise.resolve()
+  return !fetchedAt || Date.now() - fetchedAt >= maxAgeMs ? refreshKeychain() : Promise.resolve()
 }
 
 function wanted(): boolean {
@@ -134,7 +149,7 @@ function syncTimer(): void {
   if (typeof window === 'undefined') return
   if (wanted() && timer === null) {
     timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshKeychain()
+      if (document.visibilityState === 'visible') void refreshKeychainIfOlder(REFRESH_MS)
     }, REFRESH_MS)
   } else if (!wanted() && timer !== null) {
     window.clearInterval(timer)
@@ -146,7 +161,7 @@ function syncTimer(): void {
 export function watchKeychainFromMap(on: boolean): void {
   if (on === state.mapWatching) return
   set({ mapWatching: on })
-  if (on) void refreshKeychainIfOlder()
+  if (on) void refreshKeychainIfOlder(REFRESH_MS)
 }
 
 /**
@@ -169,7 +184,7 @@ export function setKeychainShown(on: boolean): void {
   set({ open: on, loading: on && state.keys.length === 0 })
   // First quests (Battlemage's chain): 'see what you have' is done when the Keys tab shows.
   if (on && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:quest-signal', { detail: { quest: 'see-keys' } }))
-  if (on) void refreshKeychain()
+  if (on) void refreshKeychainIfOlder(REFRESH_MS)
 }
 
 // ─── changing ───────────────────────────────────────────────────────────────

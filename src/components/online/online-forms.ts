@@ -18,10 +18,11 @@ export function roomPassword(raw: string): string | null {
   return size <= 128 ? password : null
 }
 
-/** Said under the field, blocks nothing. */
+/** Said under the field, blocks nothing except over 128 characters. */
 export const passwordHint = (raw: string): string => {
   const size = Array.from(raw.normalize('NFKC')).length
-  return size > 0 && size < 8 ? 'Short passwords are easy to guess.' : 'Up to 128 characters'
+  if (size > 128) return 'Use at most 128 characters for the password.'
+  return size > 0 && size < 8 ? 'Short passwords are easy to guess.' : ''
 }
 
 export function cleanText(value: string, limit: number) {
@@ -72,12 +73,19 @@ export function deleteConfirmInputLabel(needsSuffix: boolean): string {
 }
 
 export function worldCommand(draft: WorldOptions, editing: OnlineWorld | undefined, password: string, remove: boolean): OnlineAction | null {
-  const { visibility, anyoneCanEdit, pvpEnabled, speak } = draft
+  const { visibility, anyoneCanEdit, pvpEnabled, speak, voice } = draft
   const name = cleanText(draft.name, 64).trim()
   const normalized = roomPassword(password)
   if (!name || (editing && !editing.owned) || normalized === null) return null
-  const options = { name, visibility, anyoneCanEdit, pvpEnabled, ...(speak ? { speak } : {}),
-    ...(editing?.owned && typeof draft.visitorVoice === 'boolean' ? { visitorVoice: draft.visitorVoice } : {}) }
+  const options = {
+    name,
+    visibility,
+    anyoneCanEdit,
+    pvpEnabled,
+    ...(speak ? { speak } : {}),
+    ...(voice ? { voice } : {}),
+    ...(editing?.owned && !voice && typeof draft.visitorVoice === 'boolean' ? { visitorVoice: draft.visitorVoice } : {}),
+  }
   const change = normalized ? { password: normalized } : {}
   if (!editing) return { type: 'create', options, ...change }
   return { type: 'settings', id: editing.id, options, ...(remove && editing.hasPassword ? { password: null } : change) }

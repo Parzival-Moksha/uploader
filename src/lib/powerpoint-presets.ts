@@ -536,10 +536,10 @@ export function layoutSlide(alignment: AlignmentId, index: number, count: number
   const n = Math.max(1, count)
   const i = Math.min(n - 1, Math.max(0, index))
   if (alignment === 'alley-45') {
-    const pair = Math.floor(i / 2)
+    // Stagger the two sides. Each Next moves deeper along the shared -Z sightline.
     const left = i % 2 === 0
     const boardYaw = left ? Math.PI / 4 : -Math.PI / 4
-    const board: [number, number, number] = [left ? -ALLEY_BOARD_X : ALLEY_BOARD_X, 1.15, pair * ALLEY_PAIR_Z]
+    const board: [number, number, number] = [left ? -ALLEY_BOARD_X : ALLEY_BOARD_X, 1.15, 0 - i * ALLEY_PAIR_Z / 2]
     const stand: [number, number, number] = [
       board[0] + Math.sin(boardYaw) * ALLEY_STAND,
       0,
@@ -548,8 +548,9 @@ export function layoutSlide(alignment: AlignmentId, index: number, count: number
     return { board, boardYaw, stand, standYaw: yawToward(stand, board) }
   }
   if (alignment === 'straight-gallery') {
-    const board: [number, number, number] = [-3, 1.15, i * 5]
-    const stand: [number, number, number] = [-0.6, 0, i * 5]
+    // Facing -X, screen right is -Z.
+    const board: [number, number, number] = [-3, 1.15, 0 - i * 5]
+    const stand: [number, number, number] = [-0.6, 0, 0 - i * 5]
     return { board, boardYaw: Math.PI / 2, stand, standYaw: yawToward(stand, board) }
   }
   if (alignment === 'amphitheater-arc') {

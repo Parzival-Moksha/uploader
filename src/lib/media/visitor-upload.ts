@@ -6,7 +6,7 @@
 
 import { isHostedBuild } from '../hosted-build'
 import { pictureThatFits } from '../shrink-picture'
-import { UPLOAD_MAX_BYTES } from './upload-limits'
+import { DEMO_PICTURE_MAX_BYTES, UPLOAD_MAX_BYTES } from './upload-limits'
 
 export type UploadKind = 'picture' | 'video' | 'sound'
 const HOSTED = isHostedBuild()
@@ -28,10 +28,12 @@ export async function uploadsHere(): Promise<UploadsHere> {
 /** Up it goes: the address to place, or the one plain line why not (the server's own words when it gave them). */
 export async function uploadMediaFile(file: File, opts: { kind: UploadKind; take?: boolean; worldId?: string | null }): Promise<{ ok: true; url: string; name: string } | { ok: false; line: string }> {
   try {
+    // A phone photo is bigger than either door takes: it goes up smaller instead of being refused. One that fits goes as it is.
+    const sent = opts.kind === 'picture' ? await pictureThatFits(file, HOSTED ? DEMO_PICTURE_MAX_BYTES : UPLOAD_MAX_BYTES.image) : file
     if (HOSTED) {
       const res = await fetch('/api/demo/upload', {
         method: 'POST',
-        body: file,
+        body: sent,
         headers: {
           'x-upload-kind': opts.kind,
           ...(opts.take ? { 'x-upload-take': '1' } : {}),
@@ -47,8 +49,6 @@ export async function uploadMediaFile(file: File, opts: { kind: UploadKind; take
       }
       return { ok: true, url: data.url, name: file.name }
     }
-    // A phone photo is bigger than the route takes: it goes up smaller instead of being refused.
-    const sent = opts.kind === 'picture' ? await pictureThatFits(file, UPLOAD_MAX_BYTES.image) : file
     const form = new FormData()
     form.append('file', sent)
     const res = await fetch('/api/media/upload', { method: 'POST', body: form })

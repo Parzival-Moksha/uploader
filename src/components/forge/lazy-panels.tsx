@@ -189,7 +189,7 @@ export interface LazyPanelExtraProps {
 export function createLazyPanel<T extends ComponentType<any>>(
   loader: () => Promise<T>,
   options: LazyPanelOptions = {},
-): ComponentType<React.ComponentProps<T> & LazyPanelExtraProps> {
+): ComponentType<React.ComponentProps<T> & LazyPanelExtraProps> & { preload: () => Promise<T> } {
   type P = React.ComponentProps<T>
   const lazyLoader = createLazyLoader(loader)
 
@@ -249,7 +249,7 @@ export function createLazyPanel<T extends ComponentType<any>>(
   }
 
   LazyPanel.displayName = `LazyPanel(${options.label ?? 'Panel'})`
-  return LazyPanel
+  return Object.assign(LazyPanel, { preload: lazyLoader.load })
 }
 
 export const WizardConsole = createLazyPanel(() => import('./WizardConsole').then((m) => m.WizardConsole), { label: 'Wizard console' })

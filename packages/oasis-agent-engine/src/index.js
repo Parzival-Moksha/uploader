@@ -7,10 +7,12 @@
 //   GET  /api/agents, /api/sessions, /health
 //   GET  /file/<id>          a file an agent sent with SendUserFile (files.js; only those, by random id)
 import { requiredToken, tokenFile } from './token.js';
-import { originAllowed, requestAllowed } from './guard.js';
+import { guardSocket, originAllowed, refusalLog, requestAllowed, requestUrl } from './guard.js';
 import { dropTool, OASIS_ROOT, oasisTodayFile, setting } from './settings.js';
 import { creditIntent, Ledger, lowerOwnValor, MissionState, missionStem, validStem } from './mission-credit.js';
 import { braveLink } from './brave-link.js';
+import { classifyOutsideText } from './outside-classifier.js';
+import { OutsideInbox, OUTSIDE_ORIGIN, outsideEnvelope } from './outside-inbox.js';
 import { wsContext, fromOwnersPage } from './ws-context.js';
 import http from 'node:http';
 import path from 'node:path';
@@ -69,7 +71,7 @@ import { conversation } from './conversation.js';
 import { takePictures } from './pictures.js';
 import { resolveClaude } from './claude.js';
 import { poolKeyFor } from './pi-pool.js';
-import { listen as earsListen, warmEars, earsStatus, stopEars, startEarsInstall, earsSetupState, autoInstallEars, gpuAddonState, startGpuAddonInstall, cohereAddonState, startCohereAddonInstall, messageModelDefault } from './ears.js';
+import { listen as earsListen, localEarsReady, warmEars, earsStatus, stopEars, startEarsInstall, earsSetupState, autoInstallEars, gpuAddonState, startGpuAddonInstall, cohereAddonState, startCohereAddonInstall, messageModelDefault } from './ears.js';
 import { listenScribe, hasLiveScribe, LIVE_SCRIBE_MODEL } from './scribe-live.js';
 import { externalUrlOpener, readTextFile, registerAttachment, sentPageOpener, serveAttachment, writeTextFile } from './files.js';
 import { openProgram } from './open-program.js';
@@ -1841,6 +1843,76 @@ function getAgent(id, { owned = false } = {}) {
   return a;
 }
 
+const outsideInbox = new OutsideInbox({
+  dir: path.join(path.dirname(ROSTER_FILE), 'incoming', 'outside-messages'),
+  classify: (text) => classifyOutsideText(text, accounts),
+  retainedTelegramIds: () => journal.telegramRetainedIds(),
+  log: hub.log,
+});
+const OUTSIDE_NOTICE_ORIGIN = Object.freeze({ kind: 'sender', name: 'the Oasis engine' });
+
+// Each transport supplies the identity metadata separately from the stranger-authored body.
+function sendFromOutside(agentId, input, onStored) {
+  const entry = outsideEnvelope(input);
+  const a = agentId === null ? null : getAgent(agentId);
+  const clean = redactSecrets(entry.text, knownSecrets()).text;
+  const blocked = a ? jobMessageRefusal(clean, OUTSIDE_ORIGIN) : 'There was no recipient available.';
+  return outsideInbox.receive({ ...entry, telegramUpdate: input.telegramUpdate, agent: a?.name || 'Unassigned', clean, blocked }, {
+    deliver: (quoted) => deliverMessage(getAgent(agentId), { text: quoted, priority: 'later' }, OUTSIDE_ORIGIN),
+    onStored,
+    noticeKey: agentId,
+    notify: (notice) => a && deliverMessage(getAgent(agentId), { text: notice, priority: 'later' }, OUTSIDE_NOTICE_ORIGIN),
+  });
+}
+
+function deliverMessage(a, { text, priority, images, source, mission }, origin, ws) {
+  { const why = jobMessageRefusal(text, origin); if (why) { hub.log(`[${a.name}] ${why}`); throw new Error(why); } }
+  // No secret travels between agents (Anorak 7 Dec 02:32, secrets.js): from anyone but the owner, every value the
+  // engine knows to be secret (its own key-like variables, the engine token, every agent's and sender's secret) is
+  // replaced before delivery, and the answer tells the sender.
+  let redacted = 0;
+  // A Mindcraft note carries a mission an agent wrote, so it is read for secrets too.
+  if ((origin.kind !== 'owner' || origin.via === 'mindcraft') && typeof text === 'string' && text) {
+    const r = redactSecrets(text, knownSecrets());
+    if (r.count) { text = r.text; redacted = r.count; hub.log(`[${a.name}] ${r.count} secret value(s) removed from a message by ${originWords(origin)}`); }
+  }
+  const told = (p) => (redacted ? Promise.resolve(p).then((r) => ({ ...(r && typeof r === 'object' ? r : {}), redacted, redactedLine: redactedLine(redacted) })) : p);
+  const hasPictures = Array.isArray(images) && images.length > 0;
+  if (a.kind !== 'owned' && hasPictures) {
+    throw new Error('pictures cannot go to this session yet: it runs in another window and the Oasis mod only carries text there. Send the text alone, or use Move it here to send pictures');
+  }
+  // The mission this message is about (the page's mission view, say.mjs --mission, else the sending agent's own): it is
+  // what the work it starts is credited to. Only after every refusal above, and only from the owner, a verified agent or
+  // a named sender (an unverified post cannot re-point anyone's credit; Merge Goat's HOLD on 9513c0c2). Since 14 Dec a
+  // message with no link is Direct work, not the old mission's (mission-credit.js take). Decided now (the sender's
+  // mission as it is now), taken when the target takes the message in: a message that waits behind a running turn does
+  // not relabel that turn (agent.js takeMessage). A Hermes, Pi or ACP agent has no echo to wait for: at once.
+  const credit = a.kind === 'owned' && origin !== OUTSIDE_NOTICE_ORIGIN ? creditIntent(origin, mission, origin.kind === 'agent' ? missionState.get(origin.id) : null) : null;
+  // Its answer will be a reply on the sender's mission (mission-credit.js noteAsked).
+  if (origin.kind === 'agent' && origin.id && a.kind === 'owned') missionState.noteAsked(origin.id, a.id, typeof mission === 'string' ? mission : null);
+  if (credit && a instanceof HermesAgent) missionState.take(a.id, credit);
+  // Who it is from, by the channel the engine received it on (origin.js originFrom; Anorak 3 Dec 11:52), never parsed from a name.
+  const from = originFrom(origin);
+  const ownerTab = origin.kind === 'owner' && origin.via !== 'mindcraft' && ws?.oasisPage && !ws.carriesSecret ? ws : null;
+  prioritizeOwnerAgent(a, origin);
+  if (a.kind === 'owned' && !(a instanceof HermesAgent)) return told(a.send(text, { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}), origin, from, ownerTab, ...(credit ? { credit } : {}) }));
+  if (a.kind === 'owned') return told(Promise.resolve(a.send(stampText(text || '', origin), { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}), from, ownerTab })).then((r) => withBusy(a, r)));
+  // A watched session: only if it runs the Oasis mod, which submits it there as a prompt of that same session.
+  if (!text || !text.trim()) throw new Error('empty message');
+  if (!isBridged(a.sessionId)) throw new Error('watching only: this session runs somewhere else without the Oasis plugin; use Move it here to talk to it');
+  // A session in another window gets its who-you-are note in the text itself (the mod only carries text): with
+  // the first message of this engine run and when its card changed. The thread hides it (normalize.js).
+  const you = characterFor(a);
+  const tell = you?.note && bridgeTold.get(a.sessionId) !== you.stamp;
+  text = stampText(text, origin);
+  queueForBridge(a.sessionId, tell ? `${text}
+
+${you.note}` : text);
+  if (tell) bridgeTold.set(a.sessionId, you.stamp);
+  journal.setBridge(dumpInboxes());
+  return { queued: true, viaBridge: true };
+}
+
 // ------------------------------------------------------------------ commands
 const commands = {
   // Voice typing through ElevenLabs has nothing to warm; Moonshine (chosen, or no ElevenLabs key) loads its model.
@@ -2164,51 +2236,20 @@ const commands = {
     const client = ctx || (ws ? { via: 'ws', browser: Boolean(ws.oasisPage) } : null);
     const origin = resolveOrigin({ ctx: client, source, agents: ownedAgents(), senders: readSenders() });
     if (origin.kind === 'unverified') hub.log(`[${a.name}] a message from an unverified sender${origin.claims ? ` (says "${origin.claims}")` : ''}`);
-    { const why = jobMessageRefusal(text, origin); if (why) { hub.log(`[${a.name}] ${why}`); throw new Error(why); } }
-    // No secret travels between agents (Anorak 7 Dec 02:32, secrets.js): from anyone but the owner, every value the
-    // engine knows to be secret (its own key-like variables, the engine token, every agent's and sender's secret) is
-    // replaced before delivery, and the answer tells the sender.
-    let redacted = 0;
-    // A Mindcraft note carries a mission an agent wrote, so it is read for secrets too.
-    if ((origin.kind !== 'owner' || origin.via === 'mindcraft') && typeof text === 'string' && text) {
-      const r = redactSecrets(text, knownSecrets());
-      if (r.count) { text = r.text; redacted = r.count; hub.log(`[${a.name}] ${r.count} secret value(s) removed from a message by ${originWords(origin)}`); }
-    }
-    const told = (p) => (redacted ? Promise.resolve(p).then((r) => ({ ...(r && typeof r === 'object' ? r : {}), redacted, redactedLine: redactedLine(redacted) })) : p);
-    const hasPictures = Array.isArray(images) && images.length > 0;
-    if (a.kind !== 'owned' && hasPictures) {
-      throw new Error('pictures cannot go to this session yet: it runs in another window and the Oasis mod only carries text there. Send the text alone, or use Move it here to send pictures');
-    }
-    // The mission this message is about (the page's mission view, say.mjs --mission, else the sending agent's own): it is
-    // what the work it starts is credited to. Only after every refusal above, and only from the owner, a verified agent or
-    // a named sender (an unverified post cannot re-point anyone's credit; Merge Goat's HOLD on 9513c0c2). Since 14 Dec a
-    // message with no link is Direct work, not the old mission's (mission-credit.js take). Decided now (the sender's
-    // mission as it is now), taken when the target takes the message in: a message that waits behind a running turn does
-    // not relabel that turn (agent.js takeMessage). A Hermes, Pi or ACP agent has no echo to wait for: at once.
-    const credit = a.kind === 'owned' ? creditIntent(origin, mission, origin.kind === 'agent' ? missionState.get(origin.id) : null) : null;
-    // Its answer will be a reply on the sender's mission (mission-credit.js noteAsked).
-    if (origin.kind === 'agent' && origin.id && a.kind === 'owned') missionState.noteAsked(origin.id, a.id, typeof mission === 'string' ? mission : null);
-    if (credit && a instanceof HermesAgent) missionState.take(a.id, credit);
-    // Who it is from, by the channel the engine received it on (origin.js originFrom; Anorak 3 Dec 11:52), never parsed from a name.
-    const from = originFrom(origin);
-    const ownerTab = origin.kind === 'owner' && origin.via !== 'mindcraft' && ws?.oasisPage && !ws.carriesSecret ? ws : null;
-    prioritizeOwnerAgent(a, origin);
-    if (a.kind === 'owned' && !(a instanceof HermesAgent)) return told(a.send(text, { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}), origin, from, ownerTab, ...(credit ? { credit } : {}) }));
-    if (a.kind === 'owned') return told(Promise.resolve(a.send(stampText(text || '', origin), { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}), from, ownerTab })).then((r) => withBusy(a, r)));
-    // A watched session: only if it runs the Oasis mod, which submits it there as a prompt of that same session.
-    if (!text || !text.trim()) throw new Error('empty message');
-    if (!isBridged(a.sessionId)) throw new Error('watching only: this session runs somewhere else without the Oasis plugin; use Move it here to talk to it');
-    // A session in another window gets its who-you-are note in the text itself (the mod only carries text): with
-    // the first message of this engine run and when its card changed. The thread hides it (normalize.js).
-    const you = characterFor(a);
-    const tell = you?.note && bridgeTold.get(a.sessionId) !== you.stamp;
-    text = stampText(text, origin);
-    queueForBridge(a.sessionId, tell ? `${text}
-
-${you.note}` : text);
-    if (tell) bridgeTold.set(a.sessionId, you.stamp);
-    journal.setBridge(dumpInboxes());
-    return { queued: true, viaBridge: true };
+    return deliverMessage(a, { text, priority, images, source, mission }, origin, ws);
+  },
+  sendFromOutside({ agentId, channel, sender, text }, ws, ctx) {
+    if (ctx?.via !== 'http') throw new Error('The outside text intake takes HTTP submissions.');
+    if (channel === 'telegram') throw new Error('Telegram messages enter through the bot.');
+    return sendFromOutside(agentId, { channel, sender, text });
+  },
+  listHeldOutsideText({ before }, ws, ctx) {
+    if (!fromOwnersPage(ctx || wsContext(ws))) throw new Error('Open the held inbox from your Oasis page.');
+    return outsideInbox.list(before);
+  },
+  readHeldOutsideText({ messageId }, ws, ctx) {
+    if (!fromOwnersPage(ctx || wsContext(ws))) throw new Error('Open the held inbox from your Oasis page.');
+    return outsideInbox.read(messageId);
   },
   /**
    * A voice message recorded in the Oasis: kept as a playable file in the voice folder, transcribed by ElevenLabs
@@ -4107,8 +4148,22 @@ function sendJson(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+// One request that goes wrong is refused; it never ends the engine and the agents' turns with it.
+const refused = refusalLog((line) => hub.log(line));
+
+const server = http.createServer((req, res) => {
+  onRequest(req, res).catch((e) => {
+    refused('a request', e);
+    try {
+      if (res.headersSent || res.writableEnded) res.destroy();
+      else sendJson(res, 400, { ok: false, error: 'bad request' });
+    } catch { res.destroy(); }
+  });
+});
+
+async function onRequest(req, res) {
+  const url = requestUrl(req);
+  if (!url) { refused('a request', 'bad request'); return sendJson(res, 400, { ok: false, error: 'bad address' }); }
   if (!requestAllowed(req, url)) return sendJson(res, 403, { error: 'not allowed: this Oasis asks for its local key (open it with /oasis or scripts/oasis.mjs)' });
   try {
     if (req.method === 'GET' && url.pathname.startsWith('/file/')) {
@@ -4196,16 +4251,30 @@ const server = http.createServer(async (req, res) => {
     if (res.headersSent || res.writableEnded) { res.destroy(); return; }
     sendJson(res, 400, { ok: false, error: e.message });
   }
-});
+}
 
 const wss = new WebSocketServer({ noServer: true });
 const earsWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  socket.on('error', () => socket.destroy()); // the other side hung up
+  try { onUpgrade(req, socket, head); } catch (e) {
+    refused('a socket', e);
+    socket.destroy();
+  }
+});
+
+function onUpgrade(req, socket, head) {
+  const url = requestUrl(req);
+  if (!url) {
+    refused('a socket', 'bad request');
+    socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    return;
+  }
   if (url.pathname === '/listen' && requestAllowed(req, url)) {
     earsWss.handleUpgrade(req, socket, head, (ws) => {
+      guardSocket(ws, refused);
       // Voice typing through ElevenLabs when the page asks for it and there is a key; local Moonshine otherwise.
-      if (url.searchParams.get('engine') === 'elevenlabs' && hasLiveScribe()) return listenScribe(ws, url, (m) => hub.log(m));
+      if (url.searchParams.get('engine') === 'elevenlabs' && hasLiveScribe()) return listenScribe(ws, url, (m) => hub.log(m), { local: () => (localEarsReady() ? (side) => earsListen(side, url, (m) => hub.log(m)) : null) });
       earsListen(ws, url, (m) => hub.log(m)).catch((e) => { try { ws.send(JSON.stringify({ t: 'error', text: e.message })); ws.close(); } catch { /* gone */ } });
     });
     return;
@@ -4215,8 +4284,8 @@ server.on('upgrade', (req, socket, head) => {
     socket.destroy();
     return;
   }
-  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
-});
+  wss.handleUpgrade(req, socket, head, (ws) => { guardSocket(ws, refused); wss.emit('connection', ws, req); });
+}
 
 wss.on('connection', (ws, req) => {
   // A browser tab of the Oasis (it sends its Origin): only such a socket may confirm a mode restart.
@@ -4235,9 +4304,10 @@ wss.on('connection', (ws, req) => {
   const show = pendingShow && Date.now() - pendingShow.at < 90000 && agents.has(pendingShow.agentId) ? pendingShow.agentId : undefined;
   pendingShow = null;
   ws.send(JSON.stringify({ type: 'hello', agents: snapshots(), backlog: bl, server: { port: PORT, commit: ENGINE_COMMIT, claude: resolveClaude().how, restart: restartInfo(), accounts: accounts.view(), network: network.view(), services: servicesView, sleeps: sleepClock.recent() }, ...(securityLines.length ? { security: securityLines } : {}), ...(show ? { show } : {}) }));
-  ws.on('message', async (raw) => {
+  const onMessage = async (raw) => {
     let msg;
     try { msg = JSON.parse(String(raw)); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
     try {
       const data = await runCommand(msg, ws);
       if (failedResult(data)) {
@@ -4248,8 +4318,12 @@ wss.on('connection', (ws, req) => {
     } catch (e) {
       ws.send(JSON.stringify({ type: 'reply', id: msg.id ?? null, cmd: msg.cmd, ok: false, error: e.message }));
     }
+  };
+  ws.on('message', (raw) => { onMessage(raw).catch((e) => refused('a socket message', e)); });
+  ws.on('close', () => {
+    clients.delete(ws);
+    try { stage.pageClosed(ws); onlineTravel.pageClosed(ws); } catch (e) { refused('a closed socket', e); }
   });
-  ws.on('close', () => { clients.delete(ws); stage.pageClosed(ws); onlineTravel.pageClosed(ws); });
 });
 
 // ------------------------------------------------------------------ boot + shutdown
@@ -4584,7 +4658,7 @@ portProbe.close(() => server.listen(PORT, HOST, () => {
   sleepClock.start();
   agentHours.start();
   if (process.env.OASIS_STUCK_TURN_WATCH !== '0' && (PORT === 4530 || process.env.OASIS_STUCK_TURN_WATCH === '1')) stuckTurns.start();
-  telegram = startTelegram({ port: PORT, root: ROOT, log: hub.log, journal, listAgents: snapshots, send: (agentId, text, opts) => commands.send({ agentId, text, ...(opts?.source ? { source: opts.source } : {}) }), interrupt: (agentId) => commands.interrupt({ agentId }),
+  telegram = startTelegram({ port: PORT, root: ROOT, log: hub.log, journal, listAgents: snapshots, sendOutside: sendFromOutside, send: (agentId, text, opts) => commands.send({ agentId, text, ...(opts?.source ? { source: opts.source } : {}) }), interrupt: (agentId) => commands.interrupt({ agentId }),
     respond: (agentId, requestId, opts) => commands.respond({ agentId, requestId, ...opts }), confirm: (text) => confirmations.answer(text), pages: () => [...clients].filter((ws) => ws.readyState === 1 && ws.canSee).length });
   // An older Codex install gets the newer Codex (GPT-6.3 Astra) here, before any agent comes back: swapped in at once when no Codex agent has a process, else staged and retried.
   // Only the main engine (the default port) touches the runtimes folder it shares with every other engine on this PC (a proof's spare engine, the Uploader copy, a test engine never do).

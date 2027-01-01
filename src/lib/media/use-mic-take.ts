@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useOasisStore } from '@/store/oasisStore'
 import { agentGetUserMedia } from '@/lib/voice/mic-device'
+import { keepMicIfWanted } from '@/lib/voice/mic-still-wanted'
 import { buildAudioPlacementPending } from '@/lib/forge/placement-builders'
 import { uploadMediaFile, uploadsHere } from './visitor-upload'
 import {
@@ -29,6 +30,9 @@ export function useMicTake() {
   const chunks = useRef<Blob[]>([])
   const timer = useRef<ReturnType<typeof setInterval> | null>(null)
   const cancelled = useRef(false)
+  // The press whose question the browser is showing; 0: none. A stop, a cancel or the window closing clears it.
+  const asking = useRef(0)
+  const presses = useRef(0)
   // The deployed Oasis records while its uploads are open (the doorman's switch; the owner, 1 Dec 23:30), 20 s a take.
   const [hostedOpen, setHostedOpen] = useState<{ open: boolean; maxTakeSeconds: number | null } | null>(null)
   useEffect(() => {
@@ -74,6 +78,7 @@ export function useMicTake() {
   }, [])
 
   const stop = useCallback(() => {
+    if (asking.current) { asking.current = 0; setState('idle'); return }
     const r = recorder.current
     if (r && r.state !== 'inactive') r.stop()
     else release()
@@ -85,17 +90,23 @@ export function useMicTake() {
     setSeconds(0)
     setState('asking')
     cancelled.current = false
+    const press = ++presses.current
+    asking.current = press
+    const wanted = () => asking.current === press
     let media: MediaStream
     try {
       // The browser's own permission prompt, on this press only.
       // Through the agent mic fence: refused in a Collab Room; entering one stops the take's tracks.
       media = await agentGetUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
     } catch {
+      if (!wanted()) return
+      asking.current = 0
       setState('error')
       setLine(MIC_TAKE_DENIED_LINE)
       return
     }
-    stream.current = media
+    if (!keepMicIfWanted(media, wanted, kept => { stream.current = kept })) return
+    asking.current = 0
     const mimeType = micTakeMimeType(type => MediaRecorder.isTypeSupported(type))
     const r = new MediaRecorder(media, mimeType ? { mimeType, audioBitsPerSecond: 64_000 } : undefined)
     recorder.current = r
@@ -122,9 +133,10 @@ export function useMicTake() {
     stop()
   }, [stop])
 
-  // The window closed mid-take: the mic is let go, nothing is kept.
+  // The window closed mid-take, or while the browser still asked: the mic is let go, nothing is kept.
   useEffect(() => () => {
     cancelled.current = true
+    asking.current = 0
     const r = recorder.current
     if (r && r.state !== 'inactive') { try { r.stop() } catch { /* gone */ } }
     release()

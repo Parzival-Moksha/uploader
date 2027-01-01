@@ -2,6 +2,7 @@
 
 import { useState, useSyncExternalStore } from 'react'
 import { safeWorldThumbnail } from '@/lib/forge/world-thumbnail'
+import { localWorldThumbUrl } from '@/lib/forge/world-thumbnail-file'
 import { worldPreviewKey, worldPreviews } from '@/lib/forge/world-preview'
 import type { WorldMeta } from '@/lib/forge/world-persistence'
 import type { MenuStyleId } from '@/lib/ui-kit/menu-look'
@@ -31,22 +32,27 @@ interface PictureProps {
 export function WorldThumbnail({ id, icon, thumbnailUrl, hosted, viewer }: PictureProps) {
   const key = worldPreviewKey(hosted, viewer, id)
   const capture = useSyncExternalStore(worldPreviews.subscribe, () => worldPreviews.get(key), () => undefined)
-  return <WorldPicture id={id} icon={icon} thumbnailUrl={thumbnailUrl} capture={capture} />
+  const version = useSyncExternalStore(worldPreviews.subscribe, () => worldPreviews.fileVersion(id), () => 0)
+  const file = !hosted ? localWorldThumbUrl(id, base, version) : null
+  return <WorldPicture id={id} icon={icon} thumbnailUrl={thumbnailUrl} capture={capture} file={file} />
 }
 
 /** Online cards can use the same artwork without ever looking up a local visit by world id. */
-export function WorldPicture({ id, icon, thumbnailUrl, capture }: Omit<PictureProps, 'viewer' | 'hosted'> & { capture?: string }) {
+export function WorldPicture({ id, icon, thumbnailUrl, capture, file }: Omit<PictureProps, 'viewer' | 'hosted'> & { capture?: string; file?: string | null }) {
   const cover = safeWorldThumbnail(thumbnailUrl)
-  const [failed, setFailed] = useState<string>()
-  const src = capture || (cover && base + cover)
-  const show = src && failed !== src
+  const [failed, setFailed] = useState<string[]>([])
+  // The same order as the large view: the file on this PC, the world's own cover, this browser's snapshot.
+  const candidates = [file || null, cover ? base + cover : null, capture].filter((u): u is string => Boolean(u))
+  const src = candidates.find(u => !failed.includes(u))
+  const show = Boolean(src)
+  const kind = !show ? 'placeholder' : src === capture ? 'visit' : 'saved'
   return (
-    <span aria-hidden="true" className="world-picture" data-world-preview={show ? capture ? 'visit' : 'saved' : 'placeholder'}
+    <span aria-hidden="true" className="world-picture" data-world-preview={kind}
       style={{ background: landscape(id) }}>
       {show ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img key={src} src={src} loading="lazy" decoding="async" alt="" referrerPolicy="no-referrer"
-          onError={() => setFailed(src)} className="absolute inset-0 h-full w-full object-cover" />
+          onError={() => setFailed(prev => (src && !prev.includes(src) ? [...prev, src] : prev))} className="absolute inset-0 h-full w-full object-cover" />
       ) : (
         <>
           <svg className="absolute inset-0 h-full w-full" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice" fill="currentColor">

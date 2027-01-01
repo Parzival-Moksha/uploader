@@ -13,6 +13,7 @@ import { isBrowserDictationSupported } from '@/lib/voice/browser-dictation'
 // The engine's ears (ElevenLabs, the local helper) when it has some, else the browser's own (dictation-route.ts).
 import { startVillageDictation } from '@/lib/voice/dictation-route'
 import { micErrorLine, micStatusLine } from '@/lib/voice/mic-wait'
+import { stopMic } from '@/lib/voice/mic-still-wanted'
 import { keepTypingRecordings, recordTypingStream, type TypingRecording } from '@/lib/voice/voice-typing-recorder'
 import { completeCapturedVoiceInput, type CapturedVoiceCompletion } from '@/lib/voice/voice-input-completion'
 
@@ -78,7 +79,8 @@ export function useAgentVoiceInput({
   const keepAsRef = useRef(keepAs)
   keepAsRef.current = keepAs
   const dictationRef = useRef<LiveDictation | null>(null)
-  const startingRef = useRef(false)
+  /** The start still on its way: the engine asked, the browser's microphone question up, the worklet loading. */
+  const startingRef = useRef<AbortController | null>(null)
   const linesRef = useRef(new Map<number, DictationLine>())
   const lipSyncRef = useRef<LipSyncController | null>(null)
   const captureCompletionRef = useRef(captureCompletion)
@@ -119,14 +121,29 @@ export function useAgentVoiceInput({
 
   const clearError = useCallback(() => setError(''), [])
 
+  // Stopped before it began (the panel closed while the browser still asked): a microphone allowed later goes off at once.
+  const abandonStart = useCallback(() => {
+    const start = startingRef.current
+    if (!start) return
+    startingRef.current = null
+    start.abort()
+    recordingRef.current?.stop()
+    recordingRef.current = null
+    stopPlayerLipSync()
+    setLevel(0)
+    setBackendState('idle')
+    setBackendMessage('')
+  }, [stopPlayerLipSync])
+
   const stop = useCallback(() => {
+    abandonStart()
     const dictation = dictationRef.current
     if (!dictation) return
     setListening(false)
     setTranscribing(true)
     stopPlayerLipSync()
     dictation.stop()
-  }, [stopPlayerLipSync])
+  }, [abandonStart, stopPlayerLipSync])
 
   const toggle = useCallback(async () => {
     if (!enabled) return
@@ -145,7 +162,9 @@ export function useAgentVoiceInput({
     }
     setError('')
     linesRef.current = new Map()
-    startingRef.current = true
+    const start = new AbortController()
+    startingRef.current = start
+    const abandoned = () => start.signal.aborted
     setBackendState('loading')
     setBackendMessage('Connecting to the voice helper…')
     onLiveTextRef.current?.('')
@@ -155,22 +174,26 @@ export function useAgentVoiceInput({
       const dictation = await startVillageDictation({
         lang,
         ownWords,
+        signal: start.signal,
         onStream: stream => {
+          if (abandoned()) { stopMic(stream); return }
           if (!recordingRef.current) recordingRef.current = recordTypingStream(stream)
           void startPlayerLipSync(stream)
         },
         // In plain words, with how long (mic-wait.ts, the onboarding's trip point 5).
-        onStatus: text => { setBackendState('loading'); setBackendMessage(micStatusLine(text)) },
-        onReady: () => { setBackendState('ready'); setBackendMessage('') },
-        onLevel: value => setLevel(value),
-        onError: text => { const line = micErrorLine(text); setError(line); setBackendState('error'); setBackendMessage(line) },
+        onStatus: text => { if (abandoned()) return; setBackendState('loading'); setBackendMessage(micStatusLine(text)) },
+        onReady: () => { if (abandoned()) return; setBackendState('ready'); setBackendMessage('') },
+        onLevel: value => { if (!abandoned()) setLevel(value) },
+        onError: text => { if (abandoned()) return; const line = micErrorLine(text); setError(line); setBackendState('error'); setBackendMessage(line) },
         onLine: line => {
+          if (abandoned()) return
           linesRef.current.set(line.line, line)
           if (line.text) setBackendState('ready')
           onLiveTextRef.current?.(joinDictation(linesRef.current))
         },
         onDone: () => {
           finished = true
+          if (abandoned()) return // nothing was heard, and another start may be running by now
           dictationRef.current = null
           setListening(false)
           setTranscribing(false)
@@ -196,17 +219,19 @@ export function useAgentVoiceInput({
           }
         },
       })
+      if (abandoned()) { dictation.cancel(); return }
       if (!finished) {
         dictationRef.current = dictation
         setListening(true)
       }
     } catch (nextError) {
+      if (abandoned()) return // a start stopped on purpose is no error
       stopPlayerLipSync()
       setListening(false)
       setBackendState('error')
       setError(micErrorLine(nextError instanceof Error ? nextError.message : 'Unable to access the microphone.'))
     } finally {
-      startingRef.current = false
+      if (startingRef.current === start) startingRef.current = null
     }
   }, [enabled, focusTargetRef, lang, startPlayerLipSync, stop, stopPlayerLipSync])
 
@@ -216,17 +241,19 @@ export function useAgentVoiceInput({
 
   useEffect(() => {
     if (enabled) return
+    abandonStart()
     dictationRef.current?.cancel()
     dictationRef.current = null
     stopPlayerLipSync()
     setListening(false)
-  }, [enabled, stopPlayerLipSync])
+  }, [abandonStart, enabled, stopPlayerLipSync])
 
   useEffect(() => () => {
+    abandonStart()
     dictationRef.current?.cancel()
     dictationRef.current = null
     stopPlayerLipSync()
-  }, [stopPlayerLipSync])
+  }, [abandonStart, stopPlayerLipSync])
 
   return {
     supported,

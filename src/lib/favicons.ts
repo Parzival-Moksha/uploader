@@ -28,7 +28,7 @@ export interface FaviconVariantSpec {
   icon192: string
   icon512: string
   ico: string
-  maskable512?: string
+  maskable512: string
 }
 
 function crestPaths(id: FaviconVariantId) {
@@ -41,6 +41,7 @@ function crestPaths(id: FaviconVariantId) {
     icon192: `${base}-192.png`,
     icon512: `${base}-512.png`,
     ico: `${base}.ico`,
+    maskable512: id === 'local' ? '/icons/oasis-local-maskable-512.png' : `${base}-maskable-512.png`,
   }
 }
 
@@ -203,7 +204,7 @@ export function buildStaticRouteMetadataIcons(): NonNullable<Metadata['icons']> 
   }
 }
 
-export const CREST_ICON_FILES = ['16.png', '32.png', '48.png', '180.png', '192.png', '512.png', 'favicon.ico'] as const
+export const CREST_ICON_FILES = ['16.png', '32.png', '48.png', '180.png', '192.png', '512.png', 'maskable-512.png', 'favicon.ico'] as const
 export type CrestIconFile = (typeof CREST_ICON_FILES)[number]
 
 /** Map an allowlisted /crest-icon/[file] param + resolved host variant to its public relative path & MIME type. */
@@ -219,6 +220,7 @@ export function resolveCrestIconFile(
     case '180.png': return { publicPath: spec.apple180, contentType: 'image/png' }
     case '192.png': return { publicPath: spec.icon192, contentType: 'image/png' }
     case '512.png': return { publicPath: spec.icon512, contentType: 'image/png' }
+    case 'maskable-512.png': return { publicPath: spec.maskable512, contentType: 'image/png' }
     case 'favicon.ico': return { publicPath: spec.ico, contentType: 'image/x-icon' }
     default: return null
   }
@@ -231,10 +233,8 @@ export function buildManifestForVariant(variant: FaviconVariantId): MetadataRout
     { src: spec.icon48, sizes: '48x48', type: 'image/png', purpose: 'any' },
     { src: spec.icon192, sizes: '192x192', type: 'image/png', purpose: 'any' },
     { src: spec.icon512, sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: spec.maskable512, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
   ]
-  if (spec.maskable512) {
-    icons.push({ src: spec.maskable512, sizes: '512x512', type: 'image/png', purpose: 'maskable' })
-  }
 
   if (variant === 'local') {
     return {
@@ -253,6 +253,7 @@ export function buildManifestForVariant(variant: FaviconVariantId): MetadataRout
   }
 
   return {
+    id: '/',
     name: spec.appName,
     short_name: spec.shortName,
     description: spec.description,

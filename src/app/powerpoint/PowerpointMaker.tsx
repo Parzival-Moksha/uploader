@@ -6,6 +6,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 
+import { openMadeDeck } from '@/lib/open-made-deck'
 import { MAX_SLIDES, leftOutMessage, planPick } from '@/lib/powerpoint-pick'
 import { keepNote } from '@/lib/slide-retention'
 import { HallidayWelcomeScene } from './HallidayWelcomeScene'
@@ -449,6 +450,7 @@ export function PowerpointMaker({ keepMs = 0 }: { keepMs?: number }) {
         isDemo: isOverride,
         appliedStudio: result.appliedStudio,
       })
+      openMadeDeck(result.worldUrl)
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : ''
       setError(/password|encrypt/i.test(message) ? 'That PDF is password protected. Export one without a password.' : message || 'Something went wrong. Try again.')

@@ -95,13 +95,28 @@ export const STATION_AIM_MIN_M = 0.3
 
 export interface StationTarget { id: string; point: readonly [number, number, number]; radius?: number }
 
-/** The station under the crosshair: the ray from the view passes within its radius of its centre; nearest along the ray. */
+type PanelAim = (origin: readonly number[], dx: number, dy: number, dz: number) => number | undefined
+const panelAim = new Map<string, PanelAim>()
+
+/** The enlarged panels have different heights. F should reach even the top row and the outside tiles. */
+export function registerPanelAim(id: string, test: PanelAim) {
+  panelAim.set(id, test)
+  return () => { if (panelAim.get(id) === test) panelAim.delete(id) }
+}
+
+/** Use the mounted panel's own rectangle. Drums and other targets keep their original radius. */
 export function aimedStation(origin: readonly number[], direction: readonly number[], targets: readonly StationTarget[], maxDistance = STATION_AIM_MAX_M): string | null {
   const len = Math.hypot(direction[0], direction[1], direction[2])
   if (!(len > 1e-6)) return null
   const dx = direction[0] / len, dy = direction[1] / len, dz = direction[2] / len
   let best: { id: string; t: number } | null = null
   for (const target of targets) {
+    const panel = panelAim.get(target.id)
+    if (panel) {
+      const t = panel(origin, dx, dy, dz)
+      if (t !== undefined && t >= STATION_AIM_MIN_M && t <= maxDistance && (!best || t < best.t)) best = { id: target.id, t }
+      continue
+    }
     const vx = target.point[0] - origin[0], vy = target.point[1] - origin[1], vz = target.point[2] - origin[2]
     const t = vx * dx + vy * dy + vz * dz
     if (t < STATION_AIM_MIN_M || t > maxDistance) continue

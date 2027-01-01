@@ -8,9 +8,10 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { CRAFT_MAX_MS, CRAFT_MAX_PIECES, CRAFT_PREMIUM_CAP_CODE, craftShouldStop, craftStopLine, type CraftStop } from '../../../../lib/craft-limits'
+import { CRAFT_INTERRUPT_HEADER, craftStreamEnd, CRAFT_MAX_MS, CRAFT_MAX_PIECES, CRAFT_PREMIUM_CAP_CODE, craftShouldStop, craftStopLine, type CraftStop } from '../../../../lib/craft-limits'
 import { beginCraft, craftsRunning, stopCrafts, subscribeCrafts } from '../../../../lib/craft-activity'
 import { useOasisStore } from '../../../../store/oasisStore'
+import { useInputManager } from '../../../../lib/input-manager'
 import { dispatch } from '../../../../lib/event-bus'
 import { extractPartialCraftData, isCompleteCraftResponse } from '../../../../lib/craft-stream'
 import { shownWorldOf } from '../../../../lib/realtime/call-visit'
@@ -19,11 +20,11 @@ import { generateSingleCraftedThumbnail } from '../../../../hooks/useThumbnailGe
 import { awardXp } from '../../../../hooks/useXp'
 import { derivePlayerCastSpawn } from '../../../../lib/player-avatar-runtime'
 import { STREAM_DISTANCE, craftPlacement, streamStart } from '../../../../lib/forge/craft-spawn'
-import { CRAFT_MODEL_OPTIONS, DEFAULT_CRAFT_MODEL } from '../../../../lib/craft-models'
-import { CraftedGallery, useCraftedGalleryCount } from '../../CraftedGallery'
+import { CRAFT_MODEL_OPTIONS, craftChoices, craftPicker, DEFAULT_CRAFT_MODEL } from '../../../../lib/craft-models'
+import { aimCraft, CraftedGallery, useCraftedGalleryCount } from '../../CraftedGallery'
 import type { CraftedScene } from '../../../../lib/conjure/types'
 import { CollapsibleSection, scrollIntoViewOnFocus } from '../SpellTabFrame'
-import { KitPrice } from '../../../ui-kit'
+import { KitPrice, KitToggle } from '../../../ui-kit'
 import { creditsComeBackLine, refreshDemoCredits, useDemoCredits, useDemoCreditsStatus } from '../../../../lib/demo-credits'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -56,25 +57,27 @@ export function useCraftSpellContent({
 
   const [prompt, setPrompt] = useState('')
   const promptRevision = useRef(0)
-  // Which models this machine can run (GET /api/craft/models: Claude Code signed in, an OpenRouter key). The owner,
-  // 27 Nov: active or greyed out by the subscriptions and keys you have. null until the answer is in.
-  const [choices, setChoices] = useState<Array<{ id: string; label: string; available: boolean; why: string }> | null>(null)
+  const [choices, setChoices] = useState<ReturnType<typeof craftPicker> | null>(null)
+  const [interactive, setInteractive] = useState(false)
+  const [answered, setAnswered] = useState('')
   useEffect(() => {
     if (!active) return
     let live = true
-    fetch(`${process.env.NEXT_PUBLIC_BASE_PATH || ''}/api/craft/models?current=${encodeURIComponent(useOasisStore.getState().craftModel)}`, { cache: 'no-store' })
+    const current = useOasisStore.getState().craftModel
+    fetch(`${process.env.NEXT_PUBLIC_BASE_PATH || ''}/api/craft/models?current=${encodeURIComponent(current)}`, { cache: 'no-store' })
       .then(res => (res.ok ? res.json() : null))
       .then(data => {
-        if (!live || !data) return
+        if (!live) return
+        if (!Array.isArray(data?.options)) { setChoices([]); return }
         setChoices(data.options)
         // A saved choice this machine cannot run moves to the first one it can.
-        if (typeof data.suggested === 'string' && data.suggested !== useOasisStore.getState().craftModel) useOasisStore.getState().setCraftModel(data.suggested)
+        if (current === useOasisStore.getState().craftModel && typeof data.suggested === 'string' && data.suggested !== useOasisStore.getState().craftModel) useOasisStore.getState().setCraftModel(data.suggested)
       })
-      .catch(() => {})
+      .catch(() => { if (live) setChoices([]) })
     return () => { live = false }
   }, [active])
-  const options = choices ?? CRAFT_MODEL_OPTIONS.map(option => ({ id: option.id, label: option.label, available: true, why: '' }))
-  const noneAvailable = choices !== null && !choices.some(choice => choice.available)
+  const options = choices ?? []
+  const noneAvailable = options.length === 0
   const [activeCrafts, setActiveCrafts] = useState(0)
   const [error, setError] = useState<string | null>(null)
   // One craft at a time, and it ends (lib/craft-limits.ts; the owner's playtest, 3 Dec: a runaway crocodile, and the
@@ -108,6 +111,7 @@ export function useCraftSpellContent({
     abortRef.current = controller
     const startedAt = Date.now()
     let stop: CraftStop = null
+    setAnswered('')
     setError(null)
     setStopNote('')
     setCraftPieces(0)
@@ -140,7 +144,7 @@ export function useCraftSpellContent({
       onCraftStarted?.(at)
       const res = await fetch(`${OASIS_BASE}/api/craft/stream`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', [CRAFT_INTERRUPT_HEADER]: 'rs' },
         body: JSON.stringify({ prompt: text, model: selectedModel }),
         signal: controller.signal,
       })
@@ -153,7 +157,12 @@ export function useCraftSpellContent({
       }
       if (!res.body) throw new Error('No stream body')
 
-      if (here()) addCraftedScene(placeholderScene)
+      const actual = res.headers.get('X-Craft-Actual-Model') || selectedModel
+      const provider = res.headers.get('X-Craft-Provider')
+      const backend = craftChoices.find(m => m.id === actual)
+      const label = backend ? (provider === 'openrouter' ? 'OpenRouter · ' : '') + backend.label : ''
+      if (label) setAnswered(label)
+      if (here() && !interactive) addCraftedScene({ ...placeholderScene, model: actual })
 
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
@@ -166,12 +175,12 @@ export function useCraftSpellContent({
         if (chunk.done) break
         accumulated += decoder.decode(chunk.value, { stream: true })
         const partial = extractPartialCraftData(accumulated)
-        if (here() && partial.name && partial.name !== 'Crafting...') {
+        if (!interactive && here() && partial.name && partial.name !== 'Crafting...') {
           updateCraftedScene(sceneId, { name: partial.name })
         }
         const shown = partial.objects.slice(0, CRAFT_MAX_PIECES)
         if (shown.length > lastObjectCount) {
-          if (here()) updateCraftedScene(sceneId, place(shown))
+          if (!interactive && here()) updateCraftedScene(sceneId, place(shown))
           lastObjectCount = shown.length
           setCraftPieces(shown.length)
         }
@@ -179,10 +188,14 @@ export function useCraftSpellContent({
         if (stop) { await reader.cancel().catch(() => {}); break }
       }
 
+      const end = craftStreamEnd(accumulated)
+      accumulated = end.text
+      interrupted ||= end.interrupted
+      if (end.timedOut) stop = 'time'
       const parsed = extractPartialCraftData(accumulated)
       const finalParsed = { ...parsed, objects: parsed.objects.slice(0, CRAFT_MAX_PIECES) }
       if (finalParsed.objects.length === 0) {
-        throw new Error('LLM returned no valid objects')
+        throw new Error(interrupted ? 'The build was interrupted before the first piece arrived.' : 'LLM returned no valid objects')
       }
       const partialLine = stop ? craftStopLine(stop)
         : controller.signal.aborted ? 'Stopped. The pieces built so far were kept.'
@@ -196,7 +209,7 @@ export function useCraftSpellContent({
         prompt: text,
         ...place(finalParsed.objects),
         createdAt: placeholderScene.createdAt,
-        model: selectedModel,
+        model: actual,
       }
       if (visibleScene()) updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects, position: finalScene.position })
       addToSceneLibrary(finalScene).then(() =>
@@ -205,11 +218,22 @@ export function useCraftSpellContent({
       generateSingleCraftedThumbnail(finalScene).catch(() => {})
       awardXp('CRAFT_SCENE', originWorldId)
       // The visitor may have left or removed the craft while it was growing.
+      if (interactive && here()) {
+        // A newer action takes priority over an asynchronous result.
+        if (useOasisStore.getState().placementPending || useInputManager.getState()._uiLayerStack.some(id => id !== 'spelltab-text-to-3d')) {
+          onCraftPartial?.((partialLine || 'Your craft is ready.') + ' Choose it under Your Crafts to place it.')
+          return
+        }
+        aimCraft(finalScene)
+        onCraftPartial?.([partialLine, label, 'Aim and place your craft.'].filter(Boolean).join(' · '))
+        return
+      }
       const standing = visibleScene()
       if (standing && standing.objects.length > 0) {
         dispatch({ type: 'SAVE_WORLD' })
         if (partialLine) onCraftPartial?.(partialLine)
         else onCraftDone?.(standing.name, standing.position)
+        if (label && actual !== selectedModel) onCraftPartial?.('Built by ' + label)
       }
     } catch (err) {
       const message = controller.signal.aborted ? 'Stopped before the first piece.' : err instanceof Error ? err.message : 'Craft failed'
@@ -227,17 +251,17 @@ export function useCraftSpellContent({
       endCraft(Boolean(visibleScene()?.objects.length))
       setActiveCrafts(n => Math.max(0, n - 1))
     }
-  }, [prompt, selectedModel, pricesPending, demoClosed, cannotAfford, credits, setCraftModel, addCraftedScene, updateCraftedScene, onCraftStarted, onCraftFailed, onCraftPartial, onCraftDone])
+  }, [interactive, prompt, selectedModel, pricesPending, demoClosed, cannotAfford, credits, setCraftModel, addCraftedScene, updateCraftedScene, onCraftStarted, onCraftFailed, onCraftPartial, onCraftDone])
 
   if (!active) return null
   return (
-    <div className="space-y-2">
+    <div className="flex min-h-0 flex-col space-y-2">
       <CollapsibleSection
         label="New Craft"
         accentColor="#60A5FA"
         expanded={expandNew}
         onToggle={() => setExpandNew(e => !e)}
-        rightSlot={pricesPending ? undefined : CRAFT_MODEL_OPTIONS.find(m => m.id === selectedModel)?.label || selectedModel}
+        rightSlot={pricesPending ? undefined : credits ? demoOptions.find(m => m.id === selectedModel)?.label : options.find(m => m.id === selectedModel)?.tier}
       >
         {pricesPending ? (
           <div className="flex flex-wrap items-center gap-2 text-xs text-blue-200" role="status">
@@ -249,28 +273,36 @@ export function useCraftSpellContent({
         ) : (
           <div className="flex items-center gap-2">
             <select
-              value={selectedModel}
+              value={!credits && noneAvailable ? '' : selectedModel}
+              disabled={!credits && noneAvailable}
               aria-label="Craft model"
               onChange={e => setCraftModel(e.target.value)}
               className="min-w-0 flex-1 text-[10px] bg-black/60 border border-blue-500/30 rounded px-2 py-1 text-blue-200 font-mono focus:outline-none focus:border-blue-400/60 cursor-pointer"
             >
               {credits ? demoOptions.map(m => (
                 <option key={m.id} value={m.id}>{m.label} ({demoPrices[m.id]} {demoPrices[m.id] === 1 ? 'credit' : 'credits'})</option>
-              )) : options.map(m => (
-                <option key={m.id} value={m.id} disabled={!m.available} title={m.why || undefined}>
-                  {m.available ? m.label : `${m.label} · ${m.why}`}
-                </option>
-              ))}
+              )) : noneAvailable ? <option value="">{choices ? 'No model ready' : 'Checking models…'}</option>
+                : (['Subscription', 'API'] as const).map(tier => {
+                  const models = options.filter(m => m.tier === tier)
+                  return models.length > 0 && <optgroup key={tier} label={tier}>
+                    {models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </optgroup>
+                })}
             </select>
             {craftPrice !== null && <KitPrice credits={craftPrice} />}
           </div>
         )}
-        {!pricesPending && !credits && noneAvailable && (
+        {!pricesPending && !credits && choices && noneAvailable && (
           <div className="text-[10px] font-mono text-amber-300/90">
-            No model can craft here yet: sign in to Claude Code, or add an OpenRouter key in the Keychain.
+            Sign in to a supported CLI or add an API key in Keychain. You can still place starters below.
           </div>
         )}
 
+        {!credits && options.some(m => m.id === selectedModel && m.tier === 'Subscription') && (
+          <div className="text-[11px] opacity-80">If this login reaches its limit, Craft can try another configured Claude account.</div>
+        )}
+        {answered && <div className="text-xs font-semibold" role="status">Last reply · {answered}</div>}
+        <KitToggle label="Place with reticle" checked={interactive} disabled={busy} onChange={setInteractive} />
         <textarea
           value={prompt}
           onChange={e => {
@@ -331,8 +363,7 @@ export function useCraftSpellContent({
         expanded={expandGallery}
         onToggle={() => setExpandGallery(e => !e)}
       >
-        {/* Thumbnails, not names: a tap places a copy in front of the player, ⓘ opens the rotating preview (CraftedGallery). */}
-        <CraftedGallery defaultColumns={3} />
+        <CraftedGallery defaultColumns={3} previewHeight={220} />
       </CollapsibleSection>
     </div>
   )

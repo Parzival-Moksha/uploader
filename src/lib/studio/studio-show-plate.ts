@@ -44,7 +44,7 @@ export function paintShowPlate(ctx: CanvasRenderingContext2D, model: ShowPlateMo
   ctx.strokeStyle = model.open ? '#ffe8c2' : '#c9a463'; ctx.lineWidth = model.open ? 4 : 3
   ctx.strokeRect(2, 2, WIDTH - 4, layout.height - 4)
   ctx.fillStyle = '#d9c7a6'; ctx.font = '700 16px Inter, system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'
-  ctx.fillText(`${model.useKey} ${model.open ? 'close' : 'open'}    ${model.turnKey} next show`, PAD, 20)
+  ctx.fillText(`${model.turnKey} next show`, PAD, 20)
   ctx.fillStyle = '#e8c88a'; ctx.font = '700 36px Inter, system-ui, sans-serif'; ctx.fillText('THE SHOW', PAD, 55)
   ctx.fillStyle = '#d9c7a6'; ctx.font = '700 18px Inter, system-ui, sans-serif'
   layout.plaque.forEach((row, i) => ctx.fillText(row, PAD, 103 + i * 25))
@@ -67,7 +67,7 @@ export function paintShowPlate(ctx: CanvasRenderingContext2D, model: ShowPlateMo
   }
   ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.font = '700 16px Inter, system-ui, sans-serif'; ctx.fillStyle = '#d9c7a6'
   ctx.fillText('click or tap a show', PAD, layout.footerY)
-  ctx.fillText(model.open ? (model.adding ? 'left / right keys too' : 'left / right keys too · + new show') : `${model.useKey} for the mouse`, PAD, layout.footerY + 25)
+  if (model.adding) ctx.fillText('Enter to save · Esc to cancel', PAD, layout.footerY + 25)
   return layout
 }
 

@@ -8,6 +8,7 @@
 // Draw only: the lists come from the store's worldRegistry through vrWorldLists (pure, tested); the rows, scroll and
 // foot are the shared list page (vr-list-page-draw.ts); state, input and the trip are the caller's.
 
+import { newestWorldsFirst } from '@/lib/forge/world-list-order'
 import { loadForgedKit } from '@/lib/ui-kit/forged-canvas'
 import { VR_LIST_ROWS, drawVrListPage, vrListScroll } from '@/lib/vr/vr-list-page-draw'
 
@@ -27,19 +28,21 @@ export interface VrWorldMeta {
   ownedByViewer?: boolean
   creatorName?: string
   ownerName?: string
+  createdAt?: string | null
 }
 
 /**
  * The desktop's two lists, by the desktop's rules (WorldMenu.tsx): mine = every world but the hub when local, else the
- * ones he owns; visit = the hub (Portal Zero) first, then the public and open ones that are not his. Registry order kept.
+ * ones he owns; visit = the hub (Portal Zero) first, then the public and open ones that are not his.
+ * Both lists put the newest createdAt first, the same sort as the desktop menu, so a deck he just made stands first.
  */
 export function vrWorldLists(registry: VrWorldMeta[], options: { activeWorldId: string | null; local: boolean; viewerUserId?: string | null; hubId: string }): { mine: VrWorldRow[]; visit: VrWorldRow[] } {
   const row = (w: VrWorldMeta, sub?: string): VrWorldRow => ({ id: w.id, name: w.name || 'Untitled world', icon: w.icon || 'O', here: w.id === options.activeWorldId, ...(sub ? { sub } : {}) })
   const isMine = (w: VrWorldMeta) => w.id !== options.hubId && (options.local || w.ownedByViewer === true || (Boolean(options.viewerUserId) && w.userId === options.viewerUserId))
-  const mine = registry.filter(isMine).map(w => row(w))
+  const mine = newestWorldsFirst(registry.filter(isMine)).map(w => row(w))
   const open = new Set(['public', 'public_edit', 'ffa'])
   const hub = registry.filter(w => w.id === options.hubId).map(w => row(w, 'the welcome hub'))
-  const others = registry.filter(w => w.id !== options.hubId && !isMine(w) && open.has(w.visibility || ''))
+  const others = newestWorldsFirst(registry.filter(w => w.id !== options.hubId && !isMine(w) && open.has(w.visibility || '')))
     .map(w => row(w, w.creatorName || w.ownerName ? `by ${w.creatorName || w.ownerName}` : undefined))
   return { mine, visit: [...hub, ...others] }
 }

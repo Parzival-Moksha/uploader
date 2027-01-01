@@ -93,6 +93,12 @@ export function finishFlight(state: DeckStep, gen: number): DeckStep {
   return { index: state.flight.toIndex, flight: null, gen: state.flight.gen }
 }
 
+/** Walk or Exit drops the running flight and stays on the slide it left. The visitor keeps the place they had reached. */
+export function cancelFlight(state: DeckStep, gen: number): DeckStep {
+  if (!state.flight || state.flight.gen !== gen) return state
+  return { index: state.index, flight: null, gen: state.flight.gen }
+}
+
 /** Which places stay built: this one, and the one the flight is going to (or the next, while resting). Two at most. */
 export function residentIndices(state: DeckStep, count: number): number[] {
   if (count <= 0) return []
@@ -181,9 +187,77 @@ function yawRotate(x: number, z: number, theta: number): [number, number] {
 }
 
 /**
+ * The way the visitor is travelling when a step of the path does not move.
+ * An aisle uses the straight line between the stands.
+ * A ring uses the tangent of yawRotate (positive turn sends +z toward +x): d(pos)/dθ = (z, −x).
+ * A stand that does not move keeps the arrival facing.
+ */
+function lineupTravelYaw(from: SlidePose, arrive: SlidePose, base: SlidePose, center: readonly [number, number] | null, turn: number): number {
+  if (!center) {
+    const dx = arrive.position[0] - from.position[0]
+    const dz = arrive.position[2] - from.position[2]
+    if (dx * dx + dz * dz < 1e-8) return arrive.yaw
+    return Math.atan2(dx, dz)
+  }
+  const x = base.position[0] - center[0]
+  const z = base.position[2] - center[1]
+  if (x * x + z * z < 1e-8 || Math.abs(turn) < 1e-4) return arrive.yaw
+  const sign = turn > 0 ? 1 : -1
+  return Math.atan2(sign * z, -sign * x)
+}
+
+/** Where the body is along a fixed line-up. A swoop's bow is in the position, so the heading can follow it. */
+function lineupMotion(from: SlidePose, arrive: SlidePose, time: number, kind: MotionKind, center: readonly [number, number] | null): {
+  position: [number, number, number]
+  base: SlidePose
+  turn: number
+} {
+  const along = smooth(time)
+  let base: SlidePose
+  let turn = 0
+  if (center) {
+    const ax = from.position[0] - center[0]
+    const az = from.position[2] - center[1]
+    const bx = arrive.position[0] - center[0]
+    const bz = arrive.position[2] - center[1]
+    const dot = ax * bx + az * bz
+    const cross = az * bx - ax * bz
+    turn = Math.atan2(cross, dot)
+    const [rx, rz] = yawRotate(ax, az, turn * along)
+    const span = Math.hypot(rx, rz) || 1
+    const radius = lerp(Math.hypot(ax, az), Math.hypot(bx, bz), along)
+    base = {
+      position: [center[0] + (rx / span) * radius, lerp(from.position[1], arrive.position[1], along), center[1] + (rz / span) * radius],
+      yaw: lerpYaw(from.yaw, arrive.yaw, along),
+    }
+  } else {
+    base = mixPose(from, arrive, along)
+    // In the staggered alley enter the aisle before crossing it. A straight
+    // diagonal would back away from the first picture until the eye turns.
+    // Prev follows the same curve in reverse. Corridor has no lateral delta.
+    if (from.position[2] !== arrive.position[2]) {
+      const across = arrive.position[2] < from.position[2] ? along ** 2 : 1 - (1 - along) ** 2
+      base.position[0] = lerp(from.position[0], arrive.position[0], across)
+    }
+  }
+  const position: [number, number, number] = [base.position[0], base.position[1], base.position[2]]
+  if (kind === 'rise') position[1] += Math.sin(time * Math.PI) * 0.8
+  else if (kind === 'swoop' && center) {
+    const bow = Math.sin(time * Math.PI) * 1.2
+    const dx = center[0] - position[0]
+    const dz = center[1] - position[2]
+    const span = Math.hypot(dx, dz) || 1
+    position[0] += (dx / span) * bow
+    position[1] += Math.sin(time * Math.PI) * 0.35
+    position[2] += (dz / span) * bow
+  }
+  return { position, base, turn }
+}
+
+/**
  * Stand to stand, with the boards left where they are.
  * Ring, arc, and carousel pass the circle's centre: the walk takes the short arc inside the boards,
- * and a swoop bows toward that centre. An aisle (no centre) stays on the straight line between the stands.
+ * and a swoop bows toward that centre. An aisle (no centre) progresses along Z.
  * A fade and a cut match the doorway flight. The picture is not opened: nothing flies through it.
  */
 export function sampleLineup(from: SlidePose, arrive: SlidePose, t: number, kind: MotionKind, center: readonly [number, number] | null): FlightSample {
@@ -194,47 +268,18 @@ export function sampleLineup(from: SlidePose, arrive: SlidePose, t: number, kind
     const there = time >= 0.5
     return { position: there ? [...arrive.position] : [...from.position], yaw: there ? arrive.yaw : from.yaw, veil, tunnel: 0 }
   }
-  const along = smooth(time)
-  let base: SlidePose
-  if (center) {
-    const ax = from.position[0] - center[0]
-    const az = from.position[2] - center[1]
-    const bx = arrive.position[0] - center[0]
-    const bz = arrive.position[2] - center[1]
-    const dot = ax * bx + az * bz
-    const cross = az * bx - ax * bz
-    const turn = Math.atan2(cross, dot)
-    const [rx, rz] = yawRotate(ax, az, turn * along)
-    const span = Math.hypot(rx, rz) || 1
-    const radius = lerp(Math.hypot(ax, az), Math.hypot(bx, bz), along)
-    base = {
-      position: [center[0] + (rx / span) * radius, lerp(from.position[1], arrive.position[1], along), center[1] + (rz / span) * radius],
-      yaw: lerpYaw(from.yaw, arrive.yaw, along),
-    }
-  } else {
-    base = mixPose(from, arrive, along)
-  }
-  if (kind === 'rise') {
-    return {
-      position: [base.position[0], base.position[1] + Math.sin(time * Math.PI) * 0.8, base.position[2]],
-      yaw: base.yaw,
-      veil: 0,
-      tunnel: 0,
-    }
-  }
-  if (kind === 'swoop' && center) {
-    const bow = Math.sin(time * Math.PI) * 1.2
-    const dx = center[0] - base.position[0]
-    const dz = center[1] - base.position[2]
-    const span = Math.hypot(dx, dz) || 1
-    return {
-      position: [base.position[0] + (dx / span) * bow, base.position[1] + Math.sin(time * Math.PI) * 0.35, base.position[2] + (dz / span) * bow],
-      yaw: base.yaw,
-      veil: 0,
-      tunnel: 0,
-    }
-  }
-  return { position: base.position, yaw: base.yaw, veil: 0, tunnel: 0 }
+  const here = lineupMotion(from, arrive, time, kind, center)
+  // Heading is a step along the position the body actually takes, bow included.
+  // The unbowed tangent leaves a Swoop facing across its own movement. A step that
+  // does not move falls back to that tangent. The last quarter turns onto the board.
+  const ahead = lineupMotion(from, arrive, Math.min(1, time + 1e-4), kind, center)
+  const dx = ahead.position[0] - here.position[0]
+  const dz = ahead.position[2] - here.position[2]
+  const travel = dx * dx + dz * dz > 1e-16
+    ? Math.atan2(dx, dz)
+    : lineupTravelYaw(from, arrive, here.base, center, here.turn)
+  const glance = lerpYaw(travel, arrive.yaw, time <= 0.75 ? 0 : smooth((time - 0.75) / 0.25))
+  return { position: here.position, yaw: glance, veil: 0, tunnel: 0 }
 }
 
 function poseAt(door: SlideDoorway, metres: number, yaw: number): SlidePose {

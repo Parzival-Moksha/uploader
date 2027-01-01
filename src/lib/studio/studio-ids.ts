@@ -46,7 +46,7 @@ export const STUDIO_STATIONS: readonly StudioStation[] = [
   // of the cut | on = fast: the small model | on:fast | on:thorough), and how long a pause may last between two cuts: off
   // (the old style-based pauses) | auto (= natural) | on:tight 100 ms | on:natural 200 | on:relaxed 500 | on:<ms> 50 to 2000.
   { key: 'fillers', id: 'studio-fillers', label: 'Filler words', details: ['fast', 'thorough'], skill: null },
-  { key: 'pacing', id: 'studio-pacing', label: 'Pacing', details: ['tight', 'natural', 'relaxed'], skill: null,
+  { key: 'pacing', id: 'studio-pacing', label: 'Cutting Pauses', details: ['tight', 'natural', 'relaxed'], skill: null,
     pattern: /^on:([5-9]\d|[1-9]\d{2}|1\d{3}|2000)$/, ms: { steps: { tight: 100, natural: 200, relaxed: 500 }, min: 50, max: 2000, step: 50 } },
   { key: 'hook', id: 'studio-hook', label: 'Hook', details: [], skill: 'hook' },
   // A level (show worlds, step 2; Tyler's show files: off | auto | on:low | on:medium | on:max); plain 'on' still reads.
@@ -65,7 +65,7 @@ export const STUDIO_STATIONS: readonly StudioStation[] = [
   // A count with no ceiling or a range (the owner, 2 Dec 14:06: "what if I want more than 10 shorts?").
   { key: 'shorts', id: 'studio-shorts', label: 'Shorts', details: [], skill: 'shorts', pattern: /^on:(count:[1-9]\d{0,2}|range:[1-9]\d{0,2}-[1-9]\d{0,2})$/ },
   { key: 'transcription', id: 'studio-transcription', label: 'Transcription', details: [], skill: 'transcription' },
-  { key: 'diarization', id: 'studio-diarization', label: 'Diarization', details: [], skill: 'diarization' },
+  { key: 'diarization', id: 'studio-diarization', label: 'Diarization', details: [], skill: 'diarization', noAuto: true },
   { key: 'prompt', id: 'studio-prompt', label: 'Prompt inside the video', details: [], skill: 'prompt' },
   // The owner's film idea (Tyler, 1 Dec): a small label top right naming each effect while it is in use.
   { key: 'fx-corner', id: 'studio-fxcorner', label: 'Effect labels', details: [], skill: null },
@@ -112,6 +112,8 @@ export function stationStatus(key: string): StationStatus {
 
 /** The station's one-line explainer, engraved on its plate's brass plaque (Tyler's list, 54ef0f5b); '' when none. */
 export function stationExplain(key: string): string {
+  if (key === 'music' || key === 'sfx' || key === 'pacing') return ''
+  if (key === 'diarization') return 'AI shows who said what. Studio labels speakers locally. ElevenLabs Scribe can too.'
   return TYLER.explain?.[key] || ''
 }
 
@@ -128,7 +130,7 @@ export function stationStatusLine(key: string): string {
 }
 
 /** A station's options as the world's select carries them: Auto first (the default), Off, then On or one per detail.
- *  A station without auto (Upload) starts at Off. */
+ *  Diarization and Upload start at Off. */
 export function stationOptions(station: StudioStation): Array<{ value: string; label: string }> {
   const title = (d: string) => d.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
   return [
@@ -254,6 +256,7 @@ export const STATION_CUES: Record<StationMode, { sound: string; vfx: 'hexstorm' 
 
 /** Each station's accent (Architect's sign system, 1 Dec: one per station, so the room is not monochrome). */
 export const STATION_ACCENTS: Record<string, string> = {
+  pacing: '#74d5ed',
   captions: '#fde68a', style: '#fb7185', hook: '#f97316', sfx: '#f59e0b', vfx: '#60a5fa', music: '#34d399',
   thumbnail: '#f472b6', illustration: '#a78bfa', voice: '#2dd4bf', 'upload-text': '#e5e7eb', shorts: '#f43f5e',
   transcription: '#93c5fd', diarization: '#c4b5fd', prompt: '#fcd34d', 'fx-corner': '#5eead4',

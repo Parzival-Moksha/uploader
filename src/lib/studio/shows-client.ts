@@ -44,9 +44,13 @@ export function loadShows(fresh = false, fetcher: typeof fetch = fetch): Promise
 export function showValueFor(object: ObjectLike, settings: ShowSettings): string | null {
   const station = stationById(object.id)
   if (!station) return null
-  const v = settings.stations[station.key]
+  // A legacy automatic speaker setting is now opt-in. Clear the previous show's On as well.
+  const raw = settings.stations[station.key]
+  const v = station.key === 'diarization' ? stationValue(station, raw) : raw
   if (typeof v !== 'string' || stationValue(station, v) !== v || v === object.value) return null
-  if (!panelTakesAnyValue(station.key) && !(object.options || []).some(o => o.value === v)) return null
+  // Numeric pauses and old track aliases can be valid even when omitted from the saved select.
+  const legacyTrack = station.key === 'music' && v.startsWith('on:') && station.legacy?.includes(v.slice(3))
+  if (!station.ms && !legacyTrack && !panelTakesAnyValue(station.key) && !(object.options || []).some(o => o.value === v)) return null
   return v
 }
 
@@ -65,14 +69,16 @@ export function showChanges(objects: readonly ObjectLike[], settings: ShowSettin
 }
 
 /** Apply a show to the stations (the switch turned, or the Studio opened): quiet updates, swept out from the switch. */
+let currentSweep = 0
 export function applyShow(showRaw: unknown, objects: readonly ObjectLike[], update: (id: string, value: string) => void): number {
+  const sweep = ++currentSweep
   const settings = shows?.[showOf(showRaw)]
   if (!settings) return 0
   const from = objects.find(o => o.id === SHOW_SWITCH_ID)?.position ?? null
   const changes = showChanges(objects, settings, from)
   for (const c of changes) {
     if (c.delayMs <= 0) update(c.id, c.value)
-    else setTimeout(() => update(c.id, c.value), c.delayMs)
+    else setTimeout(() => { if (sweep === currentSweep) update(c.id, c.value) }, c.delayMs)
   }
   return changes.length
 }

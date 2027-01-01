@@ -119,8 +119,8 @@ export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touc
 export const CLOSING = {
   title: 'You did it!',
   body: 'The basics are yours. What next?',
-  /** The deployed Oasis only: a one-minute game about what an agent is made of, the start of the road on. */
-  agent: { label: 'Build your first agent', sub: 'four parts, one minute' },
+  /** The hosted Spirit exercise starts with an AI the visitor chooses. */
+  agent: { label: 'Wake up an agent', sub: 'ask your AI for the magic word' },
   spell: { label: 'Choose a spell', sub: 'pick one and try it out' },
   body2: { label: 'Change your body', sub: 'pick who you are here' },
   close: 'Free play',

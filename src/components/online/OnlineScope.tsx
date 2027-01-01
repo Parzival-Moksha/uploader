@@ -4,12 +4,16 @@ import { KitButton, KitCard, KitTabs } from '@/components/ui-kit'
 import { cleanText } from './online-forms'
 import type { OnlineControls, OnlineUI } from './online-ui'
 
-export function ScopeSwitch({ worlds = false, online, choose, ui, controls }: {
+export function ScopeSwitch({ worlds = false, online, choose, ui, controls, canPutOnline = false, onPutOnline, hideActions = false }: {
   worlds?: boolean
   online: boolean
   choose: (online: boolean) => void
   ui: OnlineUI
   controls: OnlineControls
+  canPutOnline?: boolean
+  onPutOnline?: () => void
+  /** Hide top action buttons while the Put this world online sheet is open. */
+  hideActions?: boolean
 }) {
   return (
     <div className="online-scope" data-online-scope={worlds ? 'worlds' : 'missions'}>
@@ -17,11 +21,32 @@ export function ScopeSwitch({ worlds = false, online, choose, ui, controls }: {
         { id: 'local', label: worlds ? 'Local Worlds' : 'Local' },
         { id: 'online', label: worlds ? 'Online Worlds' : 'Online' },
       ]} onChange={tab => choose(tab === 'online')} />
-      {/* Worlds: the way in, for as long as the player stands in a local world. Nothing here says "online" before they are. */}
-      {worlds && <KitButton variant="primary" disabled={controls.busy} onClick={() => {
-        choose(true)
-        void controls.send({ type: 'go-there' })
-      }}>{ui.to ? `Go Online: ${cleanText(ui.to, 32)}` : 'Go Online'}</KitButton>}
+      {/* Worlds: the ways online while the player stands in a local world (hidden while the import sheet itself is open). */}
+      {worlds && !hideActions && (
+        <div className="online-scope-actions">
+          {canPutOnline && onPutOnline && (
+            <KitButton
+              variant={ui.to ? 'plain' : 'primary'}
+              disabled={controls.busy}
+              data-online-put-this=""
+              onClick={onPutOnline}
+            >
+              Put this world online
+            </KitButton>
+          )}
+          <KitButton
+            variant={ui.to || !canPutOnline ? 'primary' : 'plain'}
+            disabled={controls.busy}
+            data-online-back=""
+            onClick={() => {
+              choose(true)
+              void controls.send({ type: 'go-there' })
+            }}
+          >
+            {ui.to ? `Back online: ${cleanText(ui.to, 32)}` : 'Go Online'}
+          </KitButton>
+        </div>
+      )}
       {!worlds && online && !ui.connected && <KitButton variant="primary" disabled={controls.busy}
         onClick={() => void controls.send({ type: 'go-online' })}>Open the shared board</KitButton>}
       {ui.connected && !worlds && <span className="kit-hint">{online ? 'Shared across all online worlds' : 'Private on this PC'}</span>}
@@ -50,7 +75,7 @@ export function OfflineNotice({ missions = false }: { missions?: boolean }) {
 
 /** Layout only. The active kit supplies surfaces, type, button states and accents. */
 export const ONLINE_CSS = `
-.online-scope,.online-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.online-scope,.online-scope-actions,.online-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .online-scope { justify-content: space-between; padding: 6px 0 10px; }
 .online-scope .kit-tabs { flex: 1 1 205px; max-width: 430px; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
 .online-scope .kit-tab { padding-inline: 3px; white-space: normal; min-width: 0; min-height: 36px; }
@@ -359,6 +384,67 @@ export const ONLINE_CSS = `
 .online-progress[data-kit-style="terminal"] .online-progress-fill {
   background: repeating-linear-gradient(90deg, #22c55e 0 8px, #050b07 8px 10px);
 }
+.online-import-sheet { display: flex; flex-direction: column; min-height: 0; }
+.online-import-form { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+.online-import-body { flex: 1 1 auto; min-height: 0; padding-bottom: 14px; }
+.online-picked-card {
+  display: flex; align-items: center; gap: 12px; padding: 8px 10px;
+}
+.online-picked-card .world-picture { width: clamp(92px, 24%, 138px); flex-shrink: 0; }
+.online-picked-card .world-picture img,
+.online-picker-item .world-picture img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.online-picker-grid {
+  display: grid; gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(min(152px, 100%), 1fr));
+  max-height: 260px; overflow-y: auto; padding: 2px;
+}
+.online-picker-item {
+  display: flex; flex-direction: column; gap: 6px; padding: 6px; text-align: left;
+  cursor: pointer; color: inherit; min-width: 0;
+}
+.online-picker-item .world-picture { width: 100%; }
+.online-picker-item:is(:hover, :focus-visible, [data-picked="1"]) {
+  border-color: var(--world-mark);
+  box-shadow: inset 0 0 0 1px var(--world-mark), inset 0 0 0 100vh var(--world-wash);
+}
+.online-picker-name {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  font-family: var(--font-space-grotesk), 'Segoe UI', sans-serif;
+  font-size: 13px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere;
+}
+.online-import-footer {
+  position: sticky; bottom: -12px; z-index: 4;
+  display: flex; flex-wrap: nowrap; gap: 10px; align-items: center;
+  margin: 0 -12px -12px; padding: 10px 12px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--world-mark,currentColor) 32%, transparent);
+}
+.online-import-footer .kit-chip.online-link {
+  color: var(--world-mark,currentColor); background: transparent; box-shadow: none; border-color: transparent;
+  text-shadow: none; padding-inline: 8px;
+}
+.online-import-footer[data-kit-style="forged"] {
+  background: linear-gradient(180deg, rgba(16, 15, 19, 0.94) 0%, #100f13 28%);
+  box-shadow: 0 -10px 22px rgba(0, 0, 0, 0.55);
+}
+.online-import-footer[data-kit-style="glass"] {
+  background: color-mix(in srgb, var(--kit-glass-bg, rgba(16, 20, 30, 0.85)) 40%, rgba(10, 13, 20, 0.94));
+  -webkit-backdrop-filter: var(--kit-glass-blur, blur(8px));
+  backdrop-filter: var(--kit-glass-blur, blur(8px));
+  box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.36);
+}
+.online-import-footer[data-kit-style="parchment"] {
+  background: linear-gradient(180deg, rgba(238, 219, 179, 0.96) 0%, #e4ca95 30%);
+  box-shadow: 0 -8px 16px rgba(48, 28, 8, 0.22);
+}
+.online-import-footer[data-kit-style="terminal"] {
+  background: rgba(5, 11, 7, 0.96);
+  border-top-color: rgba(34, 197, 94, 0.45);
+  box-shadow: 0 -10px 22px rgba(0, 0, 0, 0.72);
+}
+/* Give wide Forged plate buttons enough horizontal inset so text clears the side gems cleanly. */
+.online-area .kit-btn.online-import-wide-btn[data-kit-style="forged"] {
+  padding-inline: 46px;
+}
 @media (max-width: 540px) {
   .online-header-actions { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); }
   .online-area .kit-btn.online-action-lg { min-height: 56px; min-width: 0; padding: 12px 14px; font-size: 13.5px; }
@@ -369,6 +455,9 @@ export const ONLINE_CSS = `
   .online-qr .kit-label { margin: 0; }
   .online-entry .kit-btn { flex: 1 1 190px; }
   .online-entry .kit-btn[data-kit-style="forged"] { font-size: 11px; letter-spacing: .07em; text-wrap: balance; }
+  .online-area .kit-btn.online-import-wide-btn[data-kit-style="forged"] { font-size: 10.5px; letter-spacing: .05em; padding-inline: 36px; text-wrap: balance; }
+  .online-import-footer { bottom: -8px; margin: 0 -8px -8px; padding: 8px 8px 10px; gap: 6px; justify-content: space-between; }
+  .online-import-footer .online-import-wide-btn { min-width: 0; flex: 1 1 auto; }
   .online-talk > span { width: 100%; }
   .online-summary { gap: 8px; }
 }

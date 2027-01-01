@@ -10,7 +10,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
-import { checkVRSupport, useOasisVR } from '@/lib/vr-state'
+import { getCachedQuestXrSupport } from '@/lib/quest-lite'
+import { checkVRSupport, useOasisVR, vrHeadsetHere } from '@/lib/vr-state'
 import { createLazyPanel } from '../forge/lazy-panels'
 
 const LazyOasisVR = createLazyPanel(
@@ -31,9 +32,32 @@ export function OasisVRHost() {
     if (loadVr) return
     let disposed = false
     let checkingSupport = false
-    const check = async () => {
+    const check = async (allowCached = false) => {
       if (disposed || checkingSupport) return
       checkingSupport = true
+      if (allowCached) {
+        const cached = getCachedQuestXrSupport()
+        if (cached.checked && cached.supported !== null) {
+          const available = vrHeadsetHere({
+            supported: cached.supported,
+            userAgent: navigator.userAgent,
+            mobile: isProbablyMobileDevice(),
+          })
+          checkingSupport = false
+          if (disposed) return
+          useOasisVR.setState({
+            available,
+            checking: false,
+            message: available
+              ? 'Clear your play area, then enter VR.'
+              : hosted
+                ? 'No immersive headset is available to this browser. Reopen this page in your headset browser.'
+                : 'No immersive headset is available to this browser.',
+          })
+          if (available) setLoadVr(true)
+          return
+        }
+      }
       useOasisVR.setState({ checking: true, message: 'Checking for a VR headset…' })
       const result = await checkVRSupport({
         secure: window.isSecureContext,
@@ -47,14 +71,15 @@ export function OasisVRHost() {
       useOasisVR.setState({ ...result, checking: false })
       if (result.available) setLoadVr(true)
     }
-    useOasisVR.setState({ check })
+    const manualCheck = () => check(false)
+    useOasisVR.setState({ check: manualCheck })
     if (!autoProbedRef.current) {
       autoProbedRef.current = true
-      void check()
+      void check(true)
     }
     return () => {
       disposed = true
-      if (useOasisVR.getState().check === check) {
+      if (useOasisVR.getState().check === manualCheck) {
         useOasisVR.setState({ check: null })
       }
     }

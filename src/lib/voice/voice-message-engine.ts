@@ -1,12 +1,6 @@
-// ░▒▓ VOICE MESSAGE ENGINE — who transcribes a recorded voice message: ElevenLabs (default) or Moonshine here ▓▒░
+// ░▒▓ VOICE MESSAGE ENGINE — who transcribes a recorded voice message here or on ElevenLabs ▓▒░
 // Settings → Sound, beside the voice-typing switch (the owner, 27 Nov: "voice typing ... local and cloud, and also the
-// voice messages, separately ... we don't need the same switch. We need two switches"). Saved per browser. Local is
-// the same Moonshine Medium helper voice typing runs, fed the whole recording when it ends (the engine's scribe.js):
-// free, nothing leaves this PC. Cloud is ElevenLabs Scribe, which costs credits.
-
-// 9 Dec (the owner): a machine can make local its default (engine setting voiceMessagesEngine): with nothing picked on
-// this browser the switch shows the machine's default, and a voice message carries no choice so the engine decides
-// (getSavedVoiceMessageEngine). His machine says local; a fresh install keeps ElevenLabs.
+// voice messages, separately ... we don't need the same switch. We need two switches"). Saved per browser.
 
 // The server's choice wins once (Anorak, 9 Dec): when the machine's defaults were set through the engine after this
 // browser's pick was saved (each pick keeps its time since 9 Dec; one without a time counts as older), the machine's
@@ -27,7 +21,7 @@ const SAVED_AT_KEY = `${STORAGE_KEY}.savedAt`
 
 const listeners = new Set<() => void>()
 
-/** What this browser picked, or null when nothing (then the machine decides). */
+/** Only an explicit browser pick. Automatic choices never go into storage. */
 export function getSavedVoiceMessageEngine(): VoiceMessageEngine | null {
   if (typeof window === 'undefined') return null
   try {
@@ -38,10 +32,15 @@ export function getSavedVoiceMessageEngine(): VoiceMessageEngine | null {
   }
 }
 
-/** What hears a voice message from this browser: its own pick, else the machine's default, else ElevenLabs. */
+/** What to send for every stage of a recording. Leave ordinary machine defaults to the engine. */
+export function getVoiceMessageTranscriber(): VoiceMessageEngine | undefined {
+  return getSavedVoiceMessageEngine() ?? (getMachineVoiceDefaults().autoLocal ? 'local' : undefined)
+}
+
+/** The Sound switch follows exactly the override sent with a recording, or the machine's own choice. */
 export function getVoiceMessageEngine(): VoiceMessageEngine {
   if (typeof window === 'undefined') return DEFAULT_VOICE_MESSAGE_ENGINE
-  return getSavedVoiceMessageEngine() ?? getMachineVoiceDefaults().messageEngine ?? DEFAULT_VOICE_MESSAGE_ENGINE
+  return getVoiceMessageTranscriber() ?? getMachineVoiceDefaults().messageEngine ?? DEFAULT_VOICE_MESSAGE_ENGINE
 }
 
 /** When this browser's engine pick was made (ms); 0 when it has no time. */
@@ -57,6 +56,12 @@ export function setVoiceMessageEngine(engine: VoiceMessageEngine, at?: number): 
     window.localStorage.setItem(SAVED_AT_KEY, String(at ?? Math.max(Date.now(), machineVoiceDefaultsSetAtMs())))
   } catch { /* private mode: this tab only */ }
   listeners.forEach(listener => listener())
+}
+
+/** Choosing a model under an automatic Local switch is an explicit choice to stay local if a key arrives later. */
+export function pickVoiceMessageModel(model: string): void {
+  setLocalModel('messages', model)
+  setVoiceMessageEngine('local')
 }
 
 /**

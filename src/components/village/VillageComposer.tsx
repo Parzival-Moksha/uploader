@@ -33,7 +33,7 @@ import { VILLAGE_FONT_BODY, VILLAGE_TYPE_CLASS } from './village-status'
 import { showNotice } from '../forge/GlobalNotice'
 import { canInterrupt } from '../../lib/village/village-interrupt'
 import { VoiceMessageButton } from './VoiceMessage'
-import { ConversationButton, inStudioWorld, useConversation } from './ConversationButton'
+import { useConversation } from './ConversationButton'
 import { preview, setAttachment } from '../../lib/voice/conversation'
 import { KitToggle } from '@/components/ui-kit'
 import { HeldWaitingBar } from './HeldWaitingBar'
@@ -114,7 +114,6 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   const status = useOasisStore(s => s.agentEngine.agents[agentId]?.status || 'idle')
   // A desktop-app session reached through the Oasis plugin: the app owns interrupt and priorities.
   const owned = useOasisStore(s => Boolean(s.agentEngine.agents[agentId]?.owned))
-  const inStudio = useOasisStore(inStudioWorld)
   const hermes = useOasisStore(s => isAcpRuntime(s.agentEngine.agents[agentId]?.runtime))
   // His own messages, sent and read; what others sent stands small beside them (message-read.ts).
   const inbox = useOasisStore(useShallow(s => {
@@ -138,6 +137,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   const setText = useCallback((next: string) => setDraftText(agentId, next), [agentId])
   const [urgent, setUrgent] = useState(false)
   const [sending, setSending] = useState(false)
+  // Speaker transcription starts at the Studio station. Only its attachment belongs in the composer.
   const conversation = useConversation(owned ? agentId : '')
   const attachment = owned ? conversation?.file : undefined
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -396,7 +396,6 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
           </span>
         ) : <span />}
         <div className="flex flex-wrap items-center gap-1.5">
-          {owned && <ConversationButton key={agentId} agentId={agentId} inStudio={inStudio} state={conversation} />}
           {/* A recorded voice message (ElevenLabs Scribe transcript), next to the live mic's typing. */}
           {owned && <VoiceMessageButton agentId={agentId} priority={urgent ? 'now' : undefined} large={large} />}
           {owned && (

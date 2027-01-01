@@ -15,6 +15,7 @@ import { useAudioManager } from '@/lib/audio-manager'
 import { hitFirstMinuteDummy, isFirstMinuteTarget } from '@/lib/first-minute'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { isTouchInput } from '@/lib/touch-look'
+import { claimStudioPress } from '@/lib/studio/board-press'
 import { isFreeMouseTurning, onTurnUnlockWithLeftHeld } from '@/lib/free-mouse-turn'
 import { setPlayerSpellCasting } from '@/lib/player-avatar-runtime'
 import { VILLAGE_TARGET_PREFIX, damageVillageAgent } from '@/lib/village/village-combat'
@@ -161,6 +162,7 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
     const onCanvas = (event: Event) => event.target instanceof Node && canvas.contains(event.target)
     const onDown = (event: PointerEvent) => {
       if (event.button !== 0 || isTouchInput(event) || !onCanvas(event) || isTypingTarget(event.target)) return
+      if (claimStudioPress(event)) return
       const free = freeMouseCasting()
       if (document.pointerLockElement !== canvas && !isProbablyMobileDevice() && !free) return
       if (!armed() || !canCastBolt() || triggerRef.current) return

@@ -1,21 +1,23 @@
 // What this machine has for each skill (the Studio's stations: solid and working, or see-through and 'learn').
 // Keys from the Keychain's own scan (names only), tools probed here: ffmpeg (and its libass, for captions), a
-// transcriber (an ElevenLabs or OpenAI key, or faster-whisper), OpenCV, the Claude in Chrome extension (Tyler's list). Never a Prof pass (Anorak, 1 Dec). Probes cached for a minute.
+// transcriber (local Moonshine, faster-whisper or a cloud key), OpenCV, the Claude in Chrome extension.
+// Machine readiness is separate from Academy credit.
 
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 
 import { academySnapshot } from './academy-server'
+import { claudeExtensionIn } from './browser-drivers-server'
+import { installedHarnesses } from './harness-cli-server'
 import { keychainSnapshot } from './keychain-server'
 import { studioDirs } from './studio/studio-server'
 import { academySkillNeeds, type AcademyNeeds, type AcademyTool } from './village/village-academy'
 
 // Short: a setup that just ran shows within one look (the page reads again every 20 s while a plate listens).
 const TOOLS_TTL_MS = 15_000
-let toolsCache: { at: number; tools: Set<AcademyTool>; transcriberBy: string | null } | null = null
-let probing: Promise<{ tools: Set<AcademyTool>; transcriberBy: string | null }> | null = null
+let toolsCache: { at: number; tools: Set<AcademyTool>; transcriberBy: string | null; localVoice: boolean } | null = null
+let probing: Promise<{ tools: Set<AcademyTool>; transcriberBy: string | null; localVoice: boolean }> | null = null
 
 /** A command's output (stdout and stderr), or null if it did not run. */
 function output(command: string, args: string[]): Promise<string | null> {
@@ -45,23 +47,6 @@ function studioConfig(): { ffmpeg: string | null; captionsOk: boolean; python: s
   }
 }
 
-/** Claude in Chrome (extension id fcoeoabgfenejglbffodgkkbkcdhcgfn) in a Chrome, Brave or Edge profile here. */
-function chromeExtensionFound(): boolean {
-  const id = 'fcoeoabgfenejglbffodgkkbkcdhcgfn'
-  const home = os.homedir()
-  const roots = process.platform === 'win32'
-    ? ['Google/Chrome/User Data', 'BraveSoftware/Brave-Browser/User Data', 'Microsoft/Edge/User Data'].map(dir => path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), dir))
-    : process.platform === 'darwin'
-      ? ['Google/Chrome', 'BraveSoftware/Brave-Browser', 'Microsoft Edge'].map(dir => path.join(home, 'Library', 'Application Support', dir))
-      : ['google-chrome', 'BraveSoftware/Brave-Browser', 'microsoft-edge'].map(dir => path.join(home, '.config', dir))
-  for (const root of roots) {
-    let profiles: string[] = []
-    try { profiles = fs.readdirSync(root) } catch { continue }
-    if (profiles.some(profile => fs.existsSync(path.join(root, profile, 'Extensions', id)))) return true
-  }
-  return false
-}
-
 function runs(command: string, args: string[]): Promise<boolean> {
   return new Promise(resolve => {
     try {
@@ -71,6 +56,24 @@ function runs(command: string, args: string[]): Promise<boolean> {
       child.on('close', code => { clearTimeout(timer); resolve(code === 0) })
     } catch { resolve(false) }
   })
+}
+
+// Same setup and model receipts as the engine's ears.js. A Python installation
+// by itself does not mean the microphone has finished downloading its model.
+export function moonshineReady(root = process.cwd(), env: Record<string, string | undefined> = process.env): boolean {
+  const ears = path.join(root, 'packages', 'oasis-agent-engine', 'ears')
+  const venv = path.join(ears, '.venv')
+  const python = env.OASIS_EARS_PYTHON || path.join(venv, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
+  const cache = env.OASIS_EARS_MODELS || path.join(ears, '.cache')
+  const file = (name: string) => fs.statSync(name, { throwIfNoEntry: false })?.isFile() === true
+  try {
+    if ((!env.OASIS_EARS_PYTHON && !file(path.join(venv, 'oasis-ears.ok'))) || !file(python)) return false
+    if (file(path.join(cache, 'oasis-moonshine.ok'))) return true
+    // Both typing and voice messages offer Medium. A cached Small model alone
+    // cannot be selected in either mode, even when its encoder is present.
+    const dir = path.join(cache, 'moonshine', 'download.moonshine.ai', 'model', 'medium-streaming-en')
+    return fs.existsSync(dir) && fs.readdirSync(dir).some(version => file(path.join(dir, version, 'encoder.ort')))
+  } catch { return false }
 }
 
 let pythonCache: { stamp: string; opencv: boolean; whisper: boolean } | null = null
@@ -88,8 +91,8 @@ async function pythonTools(studio: ReturnType<typeof studioConfig>, pythons: str
   return pythonCache
 }
 
-/** The tools this computer has. `transcriberBy`: 'a key' or 'faster-whisper' (null: none). */
-export async function machineTools(fresh = false): Promise<{ tools: Set<AcademyTool>; transcriberBy: string | null }> {
+/** The tools this computer has. `transcriberBy`: 'a key', 'moonshine' or 'faster-whisper' (null: none). */
+export async function machineTools(fresh = false): Promise<{ tools: Set<AcademyTool>; transcriberBy: string | null; localVoice: boolean }> {
   if (!fresh && toolsCache && Date.now() - toolsCache.at < TOOLS_TTL_MS) return toolsCache
   if (probing) return probing
   probing = (async () => {
@@ -107,15 +110,23 @@ export async function machineTools(fresh = false): Promise<{ tools: Set<AcademyT
     // its venv has faster-whisper, and 'opencv' says whether OpenCV went in.
     const py = await pythonTools(studio, pythons, fresh)
     if (py.opencv) tools.add('opencv')
-    if (chromeExtensionFound()) tools.add('chrome-ext')
-    let transcriberBy: string | null = null
-    if (process.env.ELEVENLABS_API_KEY || process.env.OPENAI_API_KEY) transcriberBy = 'a key'
-    else if (py.whisper) transcriberBy = 'faster-whisper'
+    if (await claudeExtensionIn()) tools.add('chrome-ext')
+    const local = py.whisper ? 'faster-whisper' : moonshineReady() ? 'moonshine' : null
+    const cloud = process.env.ELEVENLABS_API_KEY || process.env.OPENAI_API_KEY
+    const transcriberBy = local ?? (cloud ? 'a key' : null)
     if (transcriberBy) tools.add('transcriber')
-    toolsCache = { at: Date.now(), tools, transcriberBy }
+    toolsCache = { at: Date.now(), tools, transcriberBy, localVoice: Boolean(local) }
     return toolsCache
   })().finally(() => { probing = null })
   return probing
+}
+
+const HARNESS_TTL_MS = 60_000
+let harnessCache: { at: number; ids: string[] } | null = null
+/** A program is installed once in a long while, and looking reads every folder of the PATH: once a minute is enough. */
+function harnessesHere(fresh: boolean): string[] {
+  if (fresh || !harnessCache || Date.now() - harnessCache.at > HARNESS_TTL_MS) harnessCache = { at: Date.now(), ids: installedHarnesses() }
+  return harnessCache.ids
 }
 
 export interface MachineNeeds {
@@ -130,9 +141,20 @@ export async function machineNeeds(fresh = false): Promise<MachineNeeds> {
   const held = new Set(keychain.keys.filter(key => key.state === 'have').map(key => key.id))
   // A transcription key held in Keys counts too (the same names the Keychain finds), not only the server's environment.
   const tools = new Set(probe.tools)
-  if (held.has('elevenlabs') || held.has('openai')) tools.add('transcriber')
+  const cloud = Boolean(held.has('elevenlabs') || held.has('openai') || process.env.ELEVENLABS_API_KEY || process.env.OPENAI_API_KEY)
+  if (cloud) tools.add('transcriber')
+  // Moonshine can handle voice notes, but cannot supply Tyler's timestamped video transcripts.
+  const studioTools = new Set(tools)
+  if (probe.transcriberBy === 'moonshine' && !cloud) studioTools.delete('transcriber')
   const names = new Map(keychain.keys.map(key => [key.id, key.name]))
   const skills: Record<string, AcademyNeeds> = {}
-  for (const skill of snapshot.skills || []) skills[skill.id] = academySkillNeeds(skill, { keys: held, tools }, names)
+  for (const skill of snapshot.skills || []) {
+    const voice = skill.id === 'voicein'
+    const needs = academySkillNeeds(skill, { keys: held, tools: voice ? tools : studioTools }, names)
+    skills[skill.id] = voice && probe.localVoice ? { ...needs, localVoice: true } : needs
+  }
+  if (skills.body) skills.body = { ...skills.body, harnesses: harnessesHere(fresh) }
+  // A second skill set may offer Voice In even when the main set does not.
+  if (probe.localVoice && !skills.voicein) skills.voicein = { met: true, localVoice: true, missing: null, setup: null }
   return { checkedAt: Date.now(), tools: Object.fromEntries([...tools].map(tool => [tool, true])), skills }
 }

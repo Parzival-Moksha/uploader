@@ -21,6 +21,7 @@ import { getVrVolumes, stepVrVolume } from '@/lib/vr/vr-sound-bridge'
 import { VrDomTestPlane } from '@/lib/vr/vr-dom-test-plane'
 import { hudStart, stepHudFollow, type HudFollow } from '@/lib/vr/vr-hud-follow'
 import { useOasisVR, checkVRSupport, vrBrowserCanUseHeadset, vrFailureMessage } from '@/lib/vr-state'
+import { isQuestLiteActive } from '@/lib/quest-lite'
 import { takeVrReenter } from '@/lib/vr-reenter'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import {
@@ -1928,11 +1929,13 @@ export function OasisVR() {
         r.scale = vrFramebufferScale(getGraphicsPrefs())
         vrLog('enter-button', { worldId: currentWorldId(), ...vrPageContext(getCanvas().frameloop), scale: r.scale })
         const context = gl.getContext()
-        try {
-          const debug = context.getExtension('WEBGL_debug_renderer_info')
-          vrLog('context', { contextLost: context.isContextLost(),
-            renderer: debug ? String(context.getParameter(debug.UNMASKED_RENDERER_WEBGL)) : 'unavailable' })
-        } catch { vrLog('context-details-unavailable') }
+        if (!hosted && !isQuestLiteActive()) {
+          try {
+            const debug = context.getExtension('WEBGL_debug_renderer_info')
+            vrLog('context', { contextLost: context.isContextLost(),
+              renderer: debug ? String(context.getParameter(debug.UNMASKED_RENDERER_WEBGL)) : 'unavailable' })
+          } catch { vrLog('context-details-unavailable') }
+        }
         useOasisVR.setState({ message: hosted ? 'Starting VR. Check the headset for any prompt.' :
           'Connecting to the headset. This Link setup has taken about 35 seconds. Please wait for it to finish connecting.' })
         vrLog('request-session-begin')
@@ -1997,7 +2000,7 @@ export function OasisVR() {
         gl.xr.setReferenceSpaceType('local-floor')
         gl.xr.enabled = true
         gl.xr.setFramebufferScaleFactor(r.scale)
-        gl.xr.setFoveation(1)
+        if (typeof gl.xr.setFoveation === 'function') gl.xr.setFoveation(1)
         vrLog('renderer-set-session-begin', { frameloop: getCanvas().frameloop })
         vrLogFlush()
         // Three awaits this native GPU/context migration before it creates the XR layer. Log that boundary
@@ -2077,7 +2080,7 @@ export function OasisVR() {
       try { await activeSession.end() } catch { /* already ending */ }
     }
     useOasisVR.setState({ enter, exit, check })
-    void check()
+    if (!useOasisVR.getState().available) void check()
     const unregisterPortalTravel = registerVrPortalTravel({
       readPose: readPortalPose,
       go: (id, resolveArrival) => { void goWorld(id, resolveArrival) },

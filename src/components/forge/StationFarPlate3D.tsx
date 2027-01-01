@@ -15,7 +15,9 @@ import * as THREE from 'three'
 import {
   PANEL_PX_PER_M, PANEL_WIDTH_PX, chipWord, chipsWord, levelSteps, modesFor, panelLine, soonWord, type PanelKind, type PanelMode, type PanelState,
 } from '@/lib/studio/station-panel'
-import { hasPreview, previewPlan } from '@/lib/studio/station-preview'
+import { previewPlan } from '@/lib/studio/station-preview'
+import { pauseLimit, pauseRows, pauseDemo, DEMO_MS } from '@/lib/studio/pause-demo'
+import { AMOUNTS, SFX_TILES } from '@/lib/studio/sfx-tiles'
 
 export interface FarPlateModel {
   stationKey: string
@@ -36,8 +38,9 @@ export interface FarPlateModel {
   tag: { label: string; color: string } | null
   /** A level in milliseconds (Pacing): the pause length and its line. */
   ms?: { value: string; line: string } | null
-  /** Its preview plays now (Music, Sound effects): the HEAR row reads STOP. */
   playing?: boolean
+  previewLabel?: string | null
+  styleValue?: unknown
   conversation?: boolean
 }
 
@@ -66,13 +69,14 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.closePath()
 }
 
-function text(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, size: number, color: string, spacing = 0, align: CanvasTextAlign = 'center'): void {
+function text(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, size: number, color: string, spacing = 0, align: CanvasTextAlign = 'center', maxWidth?: number): void {
   ctx.font = `700 ${size}px ${FONT}`
   ctx.fillStyle = color
   ctx.textAlign = align
   ctx.textBaseline = 'middle'
   ;(ctx as unknown as { letterSpacing?: string }).letterSpacing = `${spacing * size}px`
-  ctx.fillText(s, x, y)
+  if (maxWidth) ctx.fillText(s, x, y, maxWidth)
+  else ctx.fillText(s, x, y)
   ;(ctx as unknown as { letterSpacing?: string }).letterSpacing = '0px'
 }
 
@@ -99,7 +103,101 @@ function button(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, 
   ctx.setLineDash(dashed ? [8, 6] : [])
   ctx.stroke()
   ctx.setLineDash([])
-  text(ctx, label, x + w / 2, y + h / 2, size, on ? C.dark : C.muted, 0.05)
+  text(ctx, label, x + w / 2, y + h / 2, size, on ? C.dark : C.muted, 0.05, 'center', w - 16)
+}
+
+/** All rows share the same source timeline. Green is spoken audio, yellow is discarded silence. */
+function drawPauseRows(ctx: CanvasRenderingContext2D, m: FarPlateModel, o: PaintOptions, x: number, y: number, width: number) {
+  const active = pauseLimit(m.state), speech = '#57edac', trimmed = '#ffce55'
+  text(ctx, 'MAX PAUSE', x, y + 22, 16, C.muted, 0.06, 'left')
+  text(ctx, 'SPEECH', x + width - 210, y + 22, 16, speech, 0.05)
+  text(ctx, 'TRIMMED PAUSE', x + width, y + 22, 16, trimmed, 0.05, 'right')
+  y += 42
+  for (const { key, ms } of pauseRows(m.state)) {
+    const selected = ms === active
+    o.hits?.push({ id: 'level:' + key, x, y, w: width, h: 54 })
+    roundRect(ctx, x, y, width, 54, 10)
+    ctx.fillStyle = selected ? '#183f42' : C.well; ctx.fill()
+    ctx.strokeStyle = selected ? C.cream : C.edge; ctx.lineWidth = selected ? 3 : 2; ctx.stroke()
+    roundRect(ctx, x + 5, y + 5, 96, 44, 7)
+    ctx.fillStyle = selected ? m.accent : C.face; ctx.fill()
+    text(ctx, ms === null ? 'OFF' : `${ms / 1000} s`, x + 53, y + 27, 21, selected ? C.dark : C.cream)
+    const unit = (width - 132) / DEMO_MS
+    let start = x + 116
+    for (const word of pauseDemo(ms)) {
+      const step = word.length * unit / word.peaks.length
+      ctx.fillStyle = speech
+      word.peaks.forEach((v, i) => ctx.fillRect(start + i * step, y + 27 - v * 0.6, step - 1, v * 1.2))
+      start += word.length * unit
+      ctx.fillStyle = '#73958f'
+      ctx.fillRect(start, y + 26, word.keep * unit, 2)
+      const from = start + word.keep * unit
+      const end = start + word.gap * unit
+      ctx.fillStyle = trimmed
+      for (let k = from; k < end; k += 4) ctx.fillRect(k, y + 18, Math.min(2.5, end - k), 18)
+      start = end
+    }
+    y += 62
+  }
+  button(ctx, x, y + 6, width, 56, m.playing ? 'STOP' : active === null ? 'PLAY ORIGINAL' : 'PLAY · MAX PAUSE ' + active / 1000 + ' s',
+    !!m.playing, m.accent, 21, false, { id: 'hear', o })
+  return y + 68
+}
+
+function drawTrack(ctx: CanvasRenderingContext2D, m: FarPlateModel, o: PaintOptions, x: number, y: number, width: number) {
+  const track = previewPlan('music', m.state, m.styleValue)?.label
+  text(ctx, track ? chipWord(track) : 'CHOOSE A TRACK', PANEL_WIDTH_PX / 2, y + 34, track ? 50 : 30, C.cream, 0.04, 'center', width)
+  y += 70
+  const seek = { id: 'seek', x: x + 154, y, w: width - 154, h: 56 }
+  button(ctx, x, y, 132, 56, m.playing ? 'STOP' : 'PLAY', !!track, track ? m.accent : C.edge, 23, false, track ? { id: 'hear', o } : undefined)
+  if (track) o.hits?.push(seek)
+  roundRect(ctx, seek.x, y + 23, seek.w, 10, 5)
+  ctx.fillStyle = track ? '#52756c' : C.edge; ctx.fill()
+  ctx.fillStyle = C.muted
+  for (let i = 0; i <= 10; ++i) ctx.fillRect(seek.x + seek.w * i / 10 - 1, y + 40, 2, i % 5 ? 4 : 8)
+  if (track && !m.playing) {
+    ctx.beginPath(); ctx.arc(seek.x, y + 28, 8, 0, 2 * Math.PI); ctx.fillStyle = C.cream; ctx.fill()
+  }
+  y += 72
+  const gap = 8, w = (width - gap * 2) / 3
+  for (const [i, mode] of (['off', 'auto', 'on'] as const).entries()) {
+    button(ctx, x + i * (w + gap), y, w, 44, MODE_WORD[mode], m.state.mode === mode, m.accent, 20, false, { id: 'mode:' + mode, o })
+  }
+  y += 54
+  // Keep the entire library visible so choosing a track is always one click.
+  m.details.forEach((name, i) => {
+    button(ctx, x + i % 3 * (w + gap), y + Math.floor(i / 3) * 68, w, 60, chipWord(name),
+      track === name, m.accent, 20, false, { id: 'chip:' + name, o })
+  })
+  return y + Math.ceil(m.details.length / 3) * 68
+}
+
+function drawEffects(ctx: CanvasRenderingContext2D, m: FarPlateModel, o: PaintOptions, x: number, y: number, width: number) {
+  const amount = m.state.mode === 'off' ? 'off' : m.state.choice || 'medium'
+  text(ctx, 'AMOUNT', x, y + 22, 17, C.brassHi, 0.09, 'left')
+  y += 42
+  const w = (width - 24) / 4
+  AMOUNTS.forEach(([key, title], i) => button(ctx, x + i * (w + 8), y, w, 48, title,
+    amount === key, m.accent, 20, false, { id: 'level:' + key, o }))
+  y += 60
+  text(ctx, 'PREVIEW SOUNDS', x, y + 19, 17, C.brassHi, 0.09, 'left')
+  y += 38
+  const tw = (width - 32) / 5
+  SFX_TILES.forEach(({ id, label, icon }, i) => {
+    const left = x + i % 5 * (tw + 8), top = y + Math.floor(i / 5) * 82
+    const playing = m.previewLabel === id
+    button(ctx, left, top, tw, 74, '', playing, m.accent, 16, false, { id: 'effect:' + id, o })
+    const ink = playing ? C.dark : '#ffd080'
+    ctx.save()
+    ctx.translate(left + tw / 2 - 15, top + 8)
+    ctx.scale(1.25, 1.25)
+    ctx.lineWidth = 1.8; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = ink
+    if (playing) { ctx.fillStyle = ink; ctx.fillRect(4, 4, 16, 16) }
+    else if (typeof Path2D !== 'undefined') ctx.stroke(new Path2D(icon))
+    ctx.restore()
+    text(ctx, playing ? 'Stop' : label, left + tw / 2, top + 55, 16, playing ? C.dark : C.cream)
+  })
+  return y + Math.ceil(SFX_TILES.length / 5) * 82
 }
 
 /** Paints the panel as the live one lays it out (panel pixels; the canvas is `px` times larger). Returns where its
@@ -110,8 +208,6 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
   ctx.setTransform(px, 0, 0, px, 0, 0)
   ctx.clearRect(0, 0, W, H)
   const at = (id: string) => ({ id, o })
-  // The live panel from afar is a little muted (its .far class); near, it is not.
-  ctx.filter = o.near ? 'none' : 'saturate(0.85) brightness(0.92)'
   // Walnut body with its brass edge.
   roundRect(ctx, 0, 0, W, H, 22)
   const wood = ctx.createLinearGradient(0, 0, W * 0.6, H)
@@ -134,8 +230,9 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
   const inner = fw - 44
   const left = fx + 22
   let y = fy + 18
-  text(ctx, m.title.toUpperCase(), W / 2, y + 20, 36, C.brassHi, 0.12)
-  y += 40
+  const music = m.stationKey === 'music'
+  text(ctx, m.title.toUpperCase(), W / 2, y + (music ? 26 : 20), music ? 44 : 36, C.brassHi, 0.12)
+  y += music ? 52 : 40
   if (m.tag) {
     ctx.font = `700 15px ${FONT}`
     const tw = ctx.measureText(m.tag.label).width + 24 + m.tag.label.length * 2
@@ -166,7 +263,8 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
     text(ctx, 'NEEDS', W / 2, y + 40, 72, C.cream, 0.04); y += 76
     text(ctx, 'A KEY', W / 2, y + 40, 72, C.cream, 0.04); y += 86
     text(ctx, m.needsKey, W / 2, y + 14, 26, C.brassHi, 0.04); y += 36
-    text(ctx, 'press F', W / 2, y + 10, 18, C.muted, 0.06); y += 28
+    button(ctx, left, y, inner, 48, `OPEN KEYS · ${o.keys?.focus ?? 'F'}`, false, m.accent, 20, false, at('keychain'))
+    y += 56
   } else if (m.status === 'soon' && !soonWord(m.statusLine)) {
     // Its own line big, as the live panel shows it (not the word SOON).
     for (const l of wrap(ctx, m.statusLine, 40, inner)) { text(ctx, l, W / 2, y + 30, 40, C.cream); y += 46 }
@@ -178,6 +276,12 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
     text(ctx, 'ALWAYS', W / 2, y + 18, 30, C.brassHi, 0.12); y += 36
     text(ctx, 'ON', W / 2, y + 44, 84, C.cream, 0.04); y += 92
     line(m.statusLine)
+  } else if (m.stationKey === 'pacing') {
+    y = drawPauseRows(ctx, m, o, left, y, inner)
+  } else if (music) {
+    y = drawTrack(ctx, m, o, left, y, inner)
+  } else if (m.stationKey === 'sfx') {
+    y = drawEffects(ctx, m, o, left, y, inner)
   } else {
     const s = m.state
     if (m.kind !== 'level') {
@@ -228,31 +332,24 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
         y += 76
         line(m.ms.line)
       }
-      button(ctx, left, y + 8, inner, 60, 'AUTO · Tyler decides', s.mode === 'auto', m.accent, 22, true, at('mode:auto'))
+      button(ctx, left, y + 8, inner, 60, 'AUTO', s.mode === 'auto', m.accent, 22, true, at('mode:auto'))
       y += 76
     }
     if (m.stationKey === 'diarization' && m.conversation) {
       button(ctx, left, y + 12, inner, 58, 'CONVERSATION', false, m.accent, 24, false, at('conversation'))
       y += 72
     }
-    // Music and Sound effects: the HEAR button, as the live panel has it (station-preview.ts).
-    if (hasPreview(m.stationKey)) {
-      const plan = previewPlan(m.stationKey, s)
-      button(ctx, left, y + 12, inner, 58, m.playing ? `■ STOP ${(plan?.label ?? '').toUpperCase()}` : plan ? `▶ HEAR ${plan.label.toUpperCase()}` : 'OFF · NOTHING TO HEAR', Boolean(m.playing), m.accent, 24, false, at('hear'))
-      y += 72
-    }
-    const said = panelLine(m.stationKey, s) || (m.kind === 'choice' && s.mode === 'on' && !m.details.length ? 'on' : '')
-    if (said && m.kind !== 'level') line(said)
+    const said = panelLine(m.stationKey, s)
+    if (said && said !== 'Tyler decides' && said !== 'off' && m.kind !== 'level') line(said)
   }
   // The hovered place: an outline in the light brass, as the live panel's :hover.
   const hovered = o.hover ? o.hits?.find(h => h.id === o.hover) : undefined
   if (hovered) { roundRect(ctx, hovered.x - 1, hovered.y - 1, hovered.w + 2, hovered.h + 2, 13); ctx.lineWidth = 3; ctx.strokeStyle = C.brassHi; ctx.stroke() }
   // The foot, at the face's bottom.
-  const use = o.keys?.use ?? 'E'
-  const footLeft = m.kind === 'level' && m.status === 'works' ? (m.ms ? 'a bar is a pause length: taller is longer' : 'a level is a bar: taller is louder') : 'click or tap'
+  const turn = o.keys?.focus ?? 'F'
+  const footLeft = music ? 'click a track or seek' : 'click or tap'
   text(ctx, footLeft, left, fy + fh - 26, 16, C.muted, 0.04, 'left')
-  text(ctx, o.open ? '▲ ▼ ◀ ▶ keys too' : `${use} for the mouse`, left + inner, fy + fh - 26, 16, C.muted, 0.04, 'right')
-  ctx.filter = 'none'
+  text(ctx, `${turn} quick change`, left + inner, fy + fh - 26, 16, C.muted, 0.04, 'right')
   return y
 }
 
@@ -278,10 +375,10 @@ function roundedRectPath(path: THREE.Path, w: number, h: number, r: number): voi
   path.quadraticCurveTo(x, y, x + r, y)
 }
 
-/** A band around a plate of w by h metres: from its rounded edge to EDGE_M outside it. */
-function edgeBand(w: number, h: number): THREE.ShapeGeometry {
+/** Follow the same rounded edge on the distant and interactive plates. All dimensions in metres. */
+export function edgeBand(w: number, h: number, edge = EDGE_M): THREE.ShapeGeometry {
   const outer = new THREE.Shape()
-  roundedRectPath(outer, w + 2 * EDGE_M, h + 2 * EDGE_M, CORNER_M + EDGE_M)
+  roundedRectPath(outer, w + 2 * edge, h + 2 * edge, CORNER_M + edge)
   const hole = new THREE.Path()
   roundedRectPath(hole, w, h, CORNER_M)
   outer.holes.push(hole)

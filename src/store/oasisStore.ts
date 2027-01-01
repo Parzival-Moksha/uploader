@@ -174,6 +174,7 @@ import { noteStationTurn } from '../lib/studio/studio-notes'
 import { applyShow, noteShowStation } from '../lib/studio/shows-client'
 import { readWorldSpawn, readZoneStarts, sameWorldSpawn, suppressSpawnTeleportForWorld, type WorldSpawn, type ZoneStart } from '../lib/world-spawn'
 import { SHOW_SWITCH_ID } from '../lib/studio/shows'
+import { fixedBoardId } from '../lib/studio/fixed-board'
 import { giveGift } from '../lib/forge/gift-bridge'
 import { RUN_STATUS_ID, followStudioJob, setStudioJobPhase, studioJobBusy } from '../lib/studio/studio-job-follow'
 import { BROWSER_ADDRESS_FOCUS_EVENT, BROWSER_FOCUS_DELAY_MS, markPlacedBrowserWindow } from '../lib/browser-window-arrival'
@@ -4537,13 +4538,14 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   // A Google Form world is static: its arches, panels and orbs are never selected as editable objects, so a click only ever answers the form.
   // A slide deck is a presentation: its boards cannot be picked up, moved or inspected (lib/presentation-mode.ts).
   selectObject: (selectedObjectId) => set(state => (
-    selectedObjectId !== null && (isGoogleFormWorldObjects(state.spatialWebObjects) || isSlideDeckWorld(state.placedCatalogAssets))
+    selectedObjectId !== null && (isGoogleFormWorldObjects(state.spatialWebObjects) || isSlideDeckWorld(state.placedCatalogAssets)
+      || fixedBoardId(state.spatialWebObjects, selectedObjectId))
       ? (state.selectedObjectId === null ? state : { selectedObjectId: null })
       : { selectedObjectId }
   )),
   // A slide deck's boards open no inspector either (a double-click in Build would otherwise reach it past selectObject).
   setInspectedObject: (inspectedObjectId) => set(state => (
-    inspectedObjectId !== null && isSlideDeckWorld(state.placedCatalogAssets)
+    inspectedObjectId !== null && (isSlideDeckWorld(state.placedCatalogAssets) || fixedBoardId(state.spatialWebObjects, inspectedObjectId))
       ? (state.inspectedObjectId === null ? state : { inspectedObjectId: null })
       : { inspectedObjectId }
   )),
@@ -4641,6 +4643,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     scheduleSave()
   },
   setObjectTransform: (id, transform) => {
+    if (fixedBoardId(get().spatialWebObjects, id)) return
     if (get().placedAgentAvatars.some(avatar => avatar.id === id)) {
       get().setAgentAvatarTransform(id, transform)
       return
@@ -4875,7 +4878,9 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         color: '#FFF5E6',
         intensity: 100,
         position,
-        ...(type === 'spot' ? { angle: 45, target: [position[0], 0, position[2]] } : {}),
+        // A light's target is the way it points, not a place: a new spot shines straight down. Spots saved with another
+        // target keep it, and so keep their look (Academy's C099).
+        ...(type === 'spot' ? { angle: 45, target: [0, -1, 0] } : {}),
         visible: true,
       }
       runLocalWorldCommand('light.add', { light })
@@ -5834,15 +5839,17 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     }
   },
 
-  // ─═̷─═̷─📄 SLIDE NAVIGATION — PgUp/PgDown cycles through images by X position ─═̷─═̷─📄
+  // ─═̷─═̷─📄 SLIDE NAVIGATION — PgUp/PgDown cycles a deck by slide number ─═̷─═̷─📄
   navigateSlide: (direction) => {
     const { placedCatalogAssets, transforms, focusedImageId } = get()
     // Collect all image + video placements (anything that's a "slide")
     const images = placedCatalogAssets.filter(a => a.imageUrl || a.videoUrl)
     if (images.length === 0) return
 
-    // Sort by X position (left to right), break ties by Z
-    const sorted = [...images].sort((a, b) => {
+    // A deck steps in the order slideDeckSlides already keeps. An ordinary picture
+    // whose name ends in a number is not a slide, so a gallery still steps left to right.
+    const deck = slideDeckSlides(placedCatalogAssets)
+    const sorted = deck.length > 0 ? deck : [...images].sort((a, b) => {
       const ax = transforms[a.id]?.position?.[0] ?? a.position[0]
       const bx = transforms[b.id]?.position?.[0] ?? b.position[0]
       if (Math.abs(ax - bx) > 0.5) return ax - bx

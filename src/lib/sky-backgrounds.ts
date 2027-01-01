@@ -49,6 +49,12 @@ export function skyPreviewPath(backgroundId: string | null | undefined): string 
   return sky?.path && sky.path.endsWith('.jpg') ? sky.path.replace(/.jpg$/, '_preview.jpg') : null
 }
 
+/** The files of a sky that drei's <Environment> loads (its light, and a picture that is not drawn on the sphere). */
+export function skyLoaderFiles(backgroundId: string): string[] {
+  const sky = SKY_BACKGROUNDS.find(entry => entry.id === backgroundId) as { path?: string | null; envPath?: string } | undefined
+  return [sky?.path, sky?.envPath].filter((file): file is string => Boolean(file))
+}
+
 /** The picker's landscape picture of a sky: 400x200 WebP, cut at the horizon (scripts/make-sky-thumbs.mjs), a few KB, for every sky. */
 export function skyThumbPath(backgroundId: string): string {
   return `/sky-thumbs/${backgroundId}.webp`

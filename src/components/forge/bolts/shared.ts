@@ -8,6 +8,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { QUEST_ZERO_WORLD_ID } from '@/lib/portal-gates'
 import { useAudioManager } from '@/lib/audio-manager'
 import { getLocalSessionId } from '@/lib/pvp-bridge'
+import { isOnlineCombatDisabled } from '@/lib/collab/collab-session'
 import { getVillageVitals } from '@/lib/village/village-combat'
 import { getPlayerManaRecharging } from '@/lib/player-avatar-runtime'
 
@@ -49,6 +50,8 @@ export function canCastBolt(): boolean {
   if (store.placementPending || store.paintHeldActive) return false
   // Refilling mana (holding M) or casting, never both (the owner, 5 Dec: 'you either hold the mana button... or you fire').
   if (getPlayerManaRecharging()) return false
+  // Online worlds with Fighting (PvP) off disable combat spells and the gun on the client too.
+  if (isOnlineCombatDisabled()) return false
   // Party combat: knocked down by another player, no casting until you are up.
   const sessionId = getLocalSessionId()
   if (sessionId && getVillageVitals(`pvp:${sessionId}`).downAt !== null) return false

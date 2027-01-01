@@ -9,4 +9,10 @@ only to name the service a key is for, are not under the Oasis's licence (MIT), 
 in one plain colour, unaltered in shape. Read Simple Icons' DISCLAIMER.md before using them elsewhere; several brands
 publish guidelines of their own.
 
+`playwright.svg` and `chrome-devtools.svg` are our own drawings of a browser window, no logo of anybody;
+`claude-extension.svg` is the Claude icon again.
+
+`claudecode.svg`, `opencode.svg`, `pidev.svg` (Pi, the coding agent; `pi.svg` is the Raspberry Pi) and `huggingface.svg`
+came from the same release on 1 Jan 2027, for the Academy's Body skill and the Hugging Face key.
+
 Keys without an icon here show their initials.

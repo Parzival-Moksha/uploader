@@ -1,18 +1,19 @@
 // ░▒▓ THIS MACHINE'S VOICE MESSAGE DEFAULTS — what Settings → Sound shows when this browser picked nothing ▓▒░
-// The owner, 9 Dec evening: on his machine voice messages are local, heard by Cohere Nano, without him ever flipping the
-// switch; a fresh install keeps the cloud and Moonshine. That is the machine's call (engine settings voiceMessagesEngine
-// and earsMessageModel, answered by the engine's voiceDefaults command), so the page only shows it: a voice message with
-// nothing picked on this browser carries no choice at all, and the engine decides (VoiceMessage.tsx). setAt is when they
-// were last set through the engine (its /voice-settings route): a browser pick older than that takes the machine's
-// choice once (voice-message-engine.ts adoptMachineVoiceDefaults). An engine that does not answer (offline, or older
-// than this) leaves the page's own defaults.
+// The engine's voiceDefaults command supplies the machine's service and local model. A change through /voice-settings
+// stamps setAt and replaces older browser picks once (voice-message-engine.ts). Keep the keyless fallback separate
+// from those choices so installing the helper or adding a key never overwrites a preference.
 // Merge Kid's hold on 78669dfd: read again every time the engine (re)connects (it may have restarted with other
 // settings), and after a failed read try again in 10 s, a few times, so the label matches what the engine will do.
 
 import { getAgentEngineClient } from '@/lib/agent-engine-client'
 import { useOasisStore } from '@/store/oasisStore'
 
-export interface MachineVoiceDefaults { messageEngine?: 'local' | 'elevenlabs'; messageModel?: string; setAt?: string }
+export interface MachineVoiceDefaults {
+  messageEngine?: 'local' | 'elevenlabs'
+  messageModel?: string
+  setAt?: string
+  autoLocal?: true
+}
 
 /** How the defaults are read and when the engine connects; replaced only by tests. */
 export interface MachineVoiceDefaultsDeps {
@@ -27,7 +28,15 @@ export const RETRY_MS = 10_000
 export const RETRIES = 6 // a minute of tries; after that the next connection asks again
 
 const browserDeps = (): MachineVoiceDefaultsDeps => ({
-  read: () => getAgentEngineClient().voiceDefaults(),
+  read: async () => {
+    const client = getAgentEngineClient()
+    const machine = await client.voiceDefaults()
+    // On a fresh install the engine reports ElevenLabs even without a key. Only override that unstamped
+    // default on a positive answer to both questions. Older engines may omit cloudReady or reject earsSetup.
+    if (machine.messageEngine !== 'elevenlabs' || machine.setAt) return machine
+    const setup = await client.earsSetup().catch(() => null)
+    return setup?.state === 'ready' && setup.cloudReady === false ? { ...machine, autoLocal: true } : machine
+  },
   onConnect: (connected) => {
     let last = useOasisStore.getState().agentEngine.connection.connectedAt
     return useOasisStore.subscribe((state) => {
@@ -56,8 +65,10 @@ export function setMachineVoiceDefaults(next: unknown): void {
     ...(n.messageEngine === 'local' || n.messageEngine === 'elevenlabs' ? { messageEngine: n.messageEngine } : {}),
     ...(typeof n.messageModel === 'string' && n.messageModel ? { messageModel: n.messageModel } : {}),
     ...(setAt ? { setAt } : {}),
+    ...(n.autoLocal === true ? { autoLocal: true } : {}),
   }
-  const same = fresh.messageEngine === defaults.messageEngine && fresh.messageModel === defaults.messageModel && fresh.setAt === defaults.setAt
+  const same = fresh.messageEngine === defaults.messageEngine && fresh.messageModel === defaults.messageModel
+    && fresh.setAt === defaults.setAt && fresh.autoLocal === defaults.autoLocal
   if (same) return // a stable object between changes (useSyncExternalStore)
   defaults = fresh // assigned before any send waiting on this read resolves, so it gets this answer (Merge Kid, b6c7adc1)
   listeners.forEach(listener => listener())

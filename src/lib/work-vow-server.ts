@@ -464,25 +464,74 @@ export function setWorkSettings(settings: { freeValor?: number }, now = Date.now
   })
 }
 
+// Before a first profile read or skill award can create a book, keep new-install
+// eligibility durable. Seeding reads claimedQuestIds(), so do this outside serial().
+export async function prepareFirstXpBook(): Promise<void> {
+  try {
+    await fs.access(workVowPath())
+    return
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  const { ensureWelcomeSeedIntentBeforeWorkBook } = await import('./first-quests/welcome-missions-server')
+  if (!await ensureWelcomeSeedIntentBeforeWorkBook()) throw new Error('Could not prepare welcome missions for the first XP award.')
+}
+
+type AcademyAward = { id: string; name: string; xp: number }
+
+// One entry per skill for the entire profile, including when a second agent learns it or
+// a mark is cleared and verified again. Quest entries already feed the work HUD and level.
+function addAcademyXp(book: WorkFile, skills: AcademyAward[], now: number): WorkFile {
+  if (!skills.length) return book
+  const paid = new Set(Object.values(book.days).flatMap(day => (day.questXp || []).map(quest => quest.id)))
+  for (const skill of skills) {
+    if (paid.has('academy:' + skill.id)) continue
+    book = addQuestXp(book, {
+      id: 'academy:' + skill.id, title: skill.name, date: localDay(now), xp: skill.xp,
+    }, now).file
+  }
+  return book
+}
+
+export function awardAcademyXp(skills: AcademyAward[], now = Date.now()): Promise<void> {
+  return serial(async () => {
+    const book = await readBook()
+    const updated = addAcademyXp(book, skills, now)
+    if (updated !== book) await writeBook(updated)
+  })
+}
+
 /**
  * The owner's one XP: his old Profile XP, taken once as a starting balance (the first call records
  * `currentOldXp`), plus every Mindcraft XP he earned (the same total Mindcraft shows, the commitment
  * included). The old Profile row in the database is left as it was.
  */
-export function foldedOwnerXp(currentOldXp: number, now = Date.now()): Promise<{ total: number; oldXp: number; mindcraftXp: number; onlineMissionXp: number; onlineMissionCount: number; foldedAt: number; since: string }> {
+export function foldedOwnerXp(currentOldXp: number, now = Date.now(), verified: AcademyAward[] = []): Promise<{ total: number; oldXp: number; mindcraftXp: number; academyXp: number; academyPending?: boolean; onlineMissionXp: number; onlineMissionCount: number; foldedAt: number; since: string }> {
   return serial(async () => {
-    const book = await readBook()
-    if (!book.profileFold) {
-      book.profileFold = { oldXp: Math.max(0, Math.floor(currentOldXp || 0)), at: now }
-      await writeBook(book)
+    const original = await readBook()
+    let book = addAcademyXp(original, verified, now)
+    const fold = book.profileFold ?? { oldXp: Math.max(0, Math.floor(currentOldXp || 0)), at: now }
+    let academyPending = false
+    if (!book.profileFold || book !== original) {
+      try {
+        await writeBook({ ...book, profileFold: fold })
+      } catch (error) {
+        if (book === original) throw error
+        // The Academy file still holds the proof. Report only already booked XP until a retry saves it.
+        book = original
+        academyPending = true
+      }
     }
+    const academyXp = Object.values(book.days).reduce((sum, day) => sum + (day.questXp || [])
+      .reduce((xp, quest) => xp + (quest.id.startsWith('academy:') ? quest.xp : 0), 0), 0)
     const mindcraftXp = mindcraftBook(book, localDay(now)).totals.owner.xp
     const online = onlineMissionXpSummary(book)
-    const fold = book.profileFold
     return {
       total: Math.max(0, Math.round(fold.oldXp + mindcraftXp + online.xp)),
       oldXp: fold.oldXp,
-      mindcraftXp,
+      mindcraftXp: mindcraftXp - academyXp,
+      academyXp,
+      ...(academyPending ? { academyPending } : {}),
       onlineMissionXp: online.xp,
       onlineMissionCount: online.count,
       foldedAt: fold.at,

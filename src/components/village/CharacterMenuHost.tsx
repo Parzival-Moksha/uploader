@@ -25,6 +25,7 @@ import {
   openCharacter,
   useCharacterState,
 } from './character-store'
+import { refreshKeychainIfOlder } from './keychain-store'
 import { isTypingTarget } from './village-actions'
 
 const PROFILE_URL = '/api/profile'
@@ -46,6 +47,22 @@ export function CharacterMenuHost() {
   const hosted = useIsHostedOasis()
   const academy = academyEnabled && !hosted
   const focusedAgentId = useOasisStore((s) => s.agentEngine.focusedAgentId)
+
+  const worldReady = useOasisStore(s => s._worldReady)
+  useEffect(() => {
+    if (!worldReady) return
+    const warm = () => {
+      // Share the lazy loader with K, including its retry after an idle failure.
+      void CharacterMenuContent.preload().catch(() => {})
+      if (!hosted) void refreshKeychainIfOlder()
+    }
+    if (typeof window.requestIdleCallback === 'function') {
+      const idle = window.requestIdleCallback(warm, { timeout: 1500 })
+      return () => window.cancelIdleCallback(idle)
+    }
+    const timer = window.setTimeout(warm, 1500)
+    return () => window.clearTimeout(timer)
+  }, [worldReady, hosted])
 
   useUILayer(CHARACTER_MENU_LAYER, open)
   usePhoneFullPanel(open, 'character-menu')

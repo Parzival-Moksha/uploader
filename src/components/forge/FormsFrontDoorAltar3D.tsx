@@ -11,6 +11,7 @@ import { useFrame, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { keyShort, controlCode } from '@/lib/controls/keybindings'
+import { isQuestLiteActive } from '@/lib/quest-lite'
 import { LettersNet, PlainLetters } from './LettersNet'
 
 const FONT = '/fonts/helvetiker_regular.typeface.json'
@@ -153,7 +154,7 @@ export function FormsFrontDoorAltar3D({ canClickInteract, runInteraction }: { ca
         })}
       </group>
 
-      <pointLight color="#ffe3a8" intensity={1.4} distance={8} position={[0, 1.2, 1]} />
+      {!isQuestLiteActive() && <pointLight color="#ffe3a8" intensity={1.4} distance={8} position={[0, 1.2, 1]} />}
 
       {/* The call to action: big, white and midnight blue, always facing the camera, right below the slate. */}
       <Billboard position={[0, 0.2, 1.5]}>

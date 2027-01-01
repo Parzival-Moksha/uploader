@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useConjure } from '@/hooks/useConjure'
-import { useCatalogThumbnailGenerator, useCraftedThumbnailGenerator, usePortalThumbnailGenerator } from '@/hooks/useThumbnailGenerator'
-import type { ConjuredAsset, CraftedScene } from '@/lib/conjure/types'
+import { useCatalogThumbnailGenerator, usePortalThumbnailGenerator } from '@/hooks/useThumbnailGenerator'
+import type { ConjuredAsset } from '@/lib/conjure/types'
 import { PORTAL_GATE_VARIANT_DEFS, type PortalAction, type PortalGateVariant } from '@/lib/portal-gates'
 import { portalThumbPath } from '@/lib/portal-thumbnails'
 import { useOasisStore } from '@/store/oasisStore'
@@ -18,7 +18,8 @@ import { KitChip, KitSelectField, KitTabs, KitTextField } from '@/components/ui-
 import { AssetCard } from './AssetCard'
 import { FunctionalCards, FUNCTIONAL_COUNT, MODEL_CATALOG } from './FunctionalCards'
 import { showNotice } from './GlobalNotice'
-import { CraftedPreviewPanel, ModelPreviewPanel } from './ModelPreview'
+import { CraftedGallery, useCraftedGalleryCount } from './CraftedGallery'
+import { ModelPreviewPanel } from './ModelPreview'
 import { CONJURE_PORTAL_URL } from '@/lib/oasis-origins'
 import { uploadToLibrary } from '@/lib/media/library-files'
 
@@ -97,7 +98,6 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
   const [portalLockedMessage, setPortalLockedMessage] = useState('This portal is not open yet.')
   const [previewAsset, setPreviewAsset] = useState<AssetDefinition | null>(null)
   const [previewConjured, setPreviewConjured] = useState<ConjuredAsset | null>(null)
-  const [previewCrafted, setPreviewCrafted] = useState<CraftedScene | null>(null)
   const [mediaItems, setMediaItems] = useState<MediaItem[]>([])
   const [mediaLoading, setMediaLoading] = useState(false)
   const [mediaKind, setMediaKind] = useState<'image' | 'video' | 'audio'>('image')
@@ -107,13 +107,11 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
   const enterPlacementMode = useOasisStore(s => s.enterPlacementMode)
   const worldConjuredAssetIds = useOasisStore(s => s.worldConjuredAssetIds)
   const placedCatalogAssets = useOasisStore(s => s.placedCatalogAssets)
-  const craftedScenes = useOasisStore(s => s.craftedScenes)
-  const sceneLibrary = useOasisStore(s => s.sceneLibrary)
+  const craftCount = useCraftedGalleryCount(tab === 'crafted')
   const worldRegistry = useOasisStore(s => s.worldRegistry)
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const behaviors = useOasisStore(s => s.behaviors)
 
-  useCraftedThumbnailGenerator()
   const catalogThumbGen = useCatalogThumbnailGenerator()
   const portalThumbVersion = usePortalThumbnailGenerator()
 
@@ -126,9 +124,9 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
     { key: 'portal' as const, label: 'Portal', count: PORTAL_GATE_VARIANT_DEFS.length },
     { key: 'spatial' as const, label: 'Functional', count: FUNCTIONAL_COUNT },
     ...(showConjured ? [{ key: 'conjured' as const, label: 'Conjured', count: readyConjured.length }] : []),
-    { key: 'crafted' as const, label: 'Crafted', count: sceneLibrary.length },
+    { key: 'crafted' as const, label: 'Crafted', count: craftCount },
     { key: 'media' as const, label: 'Media', count: mediaItems.length },
-  ]), [mediaItems.length, readyConjured.length, sceneLibrary.length, showConjured])
+  ]), [mediaItems.length, readyConjured.length, craftCount, showConjured])
 
   // The conjured list is loaded only on demand (WorldObjects.tsx useWorldLoader): in a world with nothing conjured
   // placed it never came, and the gallery said "No conjured assets yet" over a full registry (the owner, 16 Dec).
@@ -250,22 +248,6 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
           finishPlacement()
         }}
         accentColor="#F97316"
-        canvasHeight={360}
-      />
-    )
-  }
-
-  if (previewCrafted) {
-    return (
-      <CraftedPreviewPanel
-        scene={previewCrafted}
-        onBack={() => setPreviewCrafted(null)}
-        onPlace={(scene) => {
-          enterPlacementMode({ type: 'crafted', sceneId: scene.id, name: scene.name })
-          setPreviewCrafted(null)
-          finishPlacement()
-        }}
-        accentColor="#3B82F6"
         canvasHeight={360}
       />
     )
@@ -454,28 +436,7 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
         )
       )}
 
-      {tab === 'crafted' && (
-        sceneLibrary.length === 0 ? (
-          <div className="py-10 text-center text-xs text-white/40">No crafted scenes yet.</div>
-        ) : (
-          <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-            {[...sceneLibrary].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).map(scene => (
-              <AssetCard
-                key={scene.id}
-                id={scene.id}
-                name={scene.name}
-                type="crafted"
-                thumbnailUrl={scene.thumbnailUrl || `/crafted-thumbs/${scene.id}.jpg`}
-                isInWorld={craftedScenes.some(item => item.id === scene.id)}
-                accentColor="#3B82F6"
-                subtitle={`${scene.objects.length} primitives`}
-                compact
-                onClick={() => setPreviewCrafted(scene)}
-              />
-            ))}
-          </div>
-        )
-      )}
+      {tab === 'crafted' && <CraftedGallery defaultColumns={columns} previewHeight={260} onPlaced={finishPlacement} />}
 
       {tab === 'media' && (
         <div className="space-y-2">

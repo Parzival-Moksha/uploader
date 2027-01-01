@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
+import { isHostedOasis } from '@/lib/oasis-profile'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -13,6 +14,7 @@ export const runtime = 'nodejs'
 let cached: { at: number; data: { used: number; limit: number; resetAt: number | null; tier: string | null } } | null = null
 
 export async function GET(request: NextRequest) {
+  if (isHostedOasis()) return new NextResponse(null, { status: 404 })
   const denied = guardAgentRoute(request)
   if (denied) return denied
   const key = process.env.ELEVENLABS_API_KEY

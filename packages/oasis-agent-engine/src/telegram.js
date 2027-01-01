@@ -273,6 +273,9 @@ export class TelegramLine {
     this.pingMs = o.pingMs ?? PING_MS;
     this.listAgents = o.listAgents;
     this.sendToAgent = o.send;
+    this.sendOutside = o.sendOutside || null;
+    this.outsidePending = new Set();
+    this.retryOutsideAt = 0;
     this.interruptAgent = o.interrupt || null;
     this.respondFn = o.respond || null; // (agentId, requestId, {behavior, message, answers, always}) -> engine's respond
     this.pages = o.pages || (() => 0); // Oasis pages connected to the engine (0: unknown, never holds a ping back)
@@ -556,6 +559,7 @@ export class TelegramLine {
   }
 
   async loop() {
+    const handledWhileBlocked = new Set();
     let backoff = 1000;
     let said409 = false;
     this.log(`polling (pings ${this.state.pings ? 'on' : 'off'}, offset ${this.state.offset || 'none'})`);
@@ -571,24 +575,53 @@ export class TelegramLine {
         await this.handleLeft();
       }
       try {
+        this.retryOutside();
         this.stats.lastPollAt = Date.now();
         const params = { timeout: this.pollTimeoutS, allowed_updates: ['message'] };
         if (this.state.offset) params.offset = this.state.offset;
+        const receiver = this.cfg;
         const updates = await this.api('getUpdates', params, { timeoutMs: (this.pollTimeoutS + 15) * 1000, signal: this.abort.signal });
         this.stats.lastOkAt = Date.now();
         this.stats.lastError = null;
         backoff = 1000;
         said409 = false;
-        for (const u of updates || []) {
-          // Confirm first (the bot never gives it out again), but keep it in the journal until it is handled: a
-          // restart in between handles it at the next start, twice at most (a message that crashes its handler
-          // is not tried again at every restart).
-          this.journal?.telegramTook(u);
-          this.state.offset = u.update_id + 1;
-          this.saveState();
+        let outsideBlocked = false;
+        for (const update of updates || []) {
+          const outside = this.isOutsideUpdate(update, receiver.chatId);
+          const u = outside ? {
+            ...update,
+            outsideReceiver: {
+              bot: /^(\d+):/.exec(receiver.token || '')?.[1] || '',
+              chat: receiver.chatId,
+            },
+          } : update;
+          const id = u.update_id;
+          const key = JSON.stringify([receiver.chatId, /^(\d+):/.exec(receiver.token || '')?.[1] || '', id]);
+          if (handledWhileBlocked.has(key)) {
+            if (!outsideBlocked) {
+              handledWhileBlocked.delete(key);
+              this.state.offset = id + 1;
+              this.saveState();
+            }
+            continue;
+          }
+          // Do not advance Telegram past an outside original that is still missing from disk.
+          // Keep dispatching the rest of the batch and ignore its repeats until that original is saved.
+          const journaled = this.journal?.telegramTook(u);
+          if (outside && journaled === false) {
+            outsideBlocked = true;
+            continue;
+          }
+          if (outsideBlocked) handledWhileBlocked.add(key);
+          else {
+            this.state.offset = id + 1;
+            this.saveState();
+          }
+          if (this.isOutsideUpdate(u)) { this.checkOutside(u); continue; }
           try { await this.onUpdate(u); } catch (e) { this.log(`update ${u.update_id} failed: ${e.message}`); }
           this.journal?.telegramHandled(u.update_id);
         }
+        if (outsideBlocked) await sleep(1000, this.abort.signal);
       } catch (e) {
         if (!this.running) break;
         this.stats.lastError = e.message;
@@ -610,6 +643,7 @@ export class TelegramLine {
   async handleLeft() {
     for (const u of this.journal?.telegramLeft() || []) {
       const id = u.update_id;
+      if (this.isOutsideUpdate(u)) { this.checkOutside(u); continue; }
       if ((u.tries || 0) >= 2) this.log(`update ${id} given up on: two starts did not get through it`);
       else if (this.journal.hasSource(`tg:${id}`)) { /* already with its agent: that queue delivers it */ }
       else {
@@ -620,10 +654,51 @@ export class TelegramLine {
     }
   }
 
-  async onUpdate(u) {
+  senderContext(m, chat = this.cfg.chatId) {
+    return {
+      messageId: Number(m.message_id) || 0,
+      verified: m.chat?.type === 'private' && String(m.from?.id) === chat && m.from?.is_bot !== true && !m.via_bot,
+      forwarded: Boolean(m.forward_origin || m.forward_date || m.forward_from || m.forward_from_chat),
+    };
+  }
+
+  isOutsideUpdate(u, chat = u.outsideReceiver?.chat ?? this.cfg.chatId) {
+    const m = u.message;
+    if (!m || String(m.chat?.id) !== chat) return false;
+    const ctx = this.senderContext(m, chat);
+    return !ctx.verified || ctx.forwarded;
+  }
+
+  checkOutside(u) {
+    const id = u.update_id;
+    const receiver = u.outsideReceiver;
+    const key = JSON.stringify([receiver?.bot, receiver?.chat, id]);
+    if (this.outsidePending.has(key)) return;
+    this.outsidePending.add(key);
+    let acknowledged = false;
+    const acknowledge = () => {
+      if (acknowledged) return;
+      this.journal?.telegramHandled(id, receiver);
+      acknowledged = true;
+    };
+    void this.onUpdate(u, acknowledge).then(acknowledge, () => {
+      this.log('Outside Telegram text remains in the retry journal because intake did not complete.');
+    }).finally(() => this.outsidePending.delete(key));
+  }
+
+  retryOutside() {
+    if (Date.now() < this.retryOutsideAt) return;
+    this.retryOutsideAt = Date.now() + 30_000;
+    for (const u of this.journal?.telegramPending?.() || []) {
+      if (this.isOutsideUpdate(u)) this.checkOutside(u);
+    }
+  }
+
+  async onUpdate(u, onStored) {
     const m = u.message;
     if (!m) return;
-    if (String(m.chat?.id) !== this.cfg.chatId) {
+    const chat = u.outsideReceiver?.chat ?? this.cfg.chatId;
+    if (String(m.chat?.id) !== chat) {
       this.log(`ignored a message from chat ${m.chat?.id} (${m.from?.username || 'no username'})`);
       return;
     }
@@ -633,11 +708,28 @@ export class TelegramLine {
     // What may answer an agent's request (decide()): the configured chat is a private chat, and its owner wrote this
     // himself (Telegram's own `from`), not a bot, not a message forwarded from elsewhere. Only `message` updates are
     // asked for (no edited messages, channel posts or button callbacks), so nothing else can carry an answer.
-    const ctx = {
-      messageId: Number(m.message_id) || 0,
-      verified: m.chat?.type === 'private' && String(m.from?.id) === this.cfg.chatId && m.from?.is_bot !== true && !m.via_bot,
-      forwarded: Boolean(m.forward_origin || m.forward_date || m.forward_from || m.forward_from_chat),
-    };
+    const ctx = this.senderContext(m, chat);
+    // The configured chat may contain a forward, a bot, or a group member. Treat that text as
+    // incoming data before command parsing or agent-name routing. Other chats are still refused above.
+    if (!ctx.verified || ctx.forwarded) {
+      const text = m.text ?? m.caption;
+      if (typeof text !== 'string' || !text.trim()) {
+        if (ctx.verified && chat === this.cfg.chatId) this.say('Outside messages can carry plain text only. I left this item in Telegram.');
+        return;
+      }
+      if (!this.sendOutside) return;
+      const author = ctx.forwarded
+        ? m.forward_origin?.sender_user?.id ?? m.forward_origin?.sender_chat?.id ?? m.forward_origin?.chat?.id ?? m.forward_from?.id ?? m.forward_from_chat?.id
+        : m.via_bot?.id ?? m.from?.id;
+      const sender = Number.isSafeInteger(author) ? String(author) : 'unknown';
+      const recipient = chat === this.cfg.chatId ? defaultAgent(this.listAgents()) : null;
+      const bot = u.outsideReceiver?.bot ?? (/^(\d+):/.exec(this.cfg.token || '')?.[1] || '');
+      const sent = Number.isSafeInteger(m.date) && m.date >= 0 && m.date < 10_000_000_000 ? m.date * 1000 : 0;
+      const telegramUpdate = Number.isSafeInteger(u.update_id)
+        ? { id: u.update_id, at: sent, key: JSON.stringify([bot, chat, u.update_id]) }
+        : undefined;
+      return this.sendOutside(recipient?.id ?? null, { channel: 'telegram', sender, text, telegramUpdate }, onStored);
+    }
     if (m.voice || m.audio || m.video_note) return this.onVoice(m, late, u.update_id, ctx);
     const text = m.text ?? m.caption;
     if (!text) { this.say('I can take text and voice notes for now.'); return; }
@@ -1210,7 +1302,7 @@ export class TelegramLine {
  * The engine's Telegram line, or null when it should stay off: test engines (any port but 4530) unless OASIS_TELEGRAM=1,
  * OASIS_TELEGRAM=0, or no usable bot config. Paths and the API base can be overridden for tests.
  */
-export function startTelegram({ port, root, log, listAgents, send, interrupt, respond, confirm, pages, journal = null }) {
+export function startTelegram({ port, root, log, listAgents, send, sendOutside, interrupt, respond, confirm, pages, journal = null }) {
   const flag = process.env.OASIS_TELEGRAM;
   if (flag === '0' || (flag !== '1' && Number(port) !== 4530)) return null;
   const line = new TelegramLine({
@@ -1221,7 +1313,7 @@ export function startTelegram({ port, root, log, listAgents, send, interrupt, re
     checkinEveryMs: process.env.OASIS_TELEGRAM_CHECKIN_MS != null ? Number(process.env.OASIS_TELEGRAM_CHECKIN_MS) : undefined, // 0: no timer (tests)
     batchMs: process.env.OASIS_TELEGRAM_BATCH_MS != null ? Number(process.env.OASIS_TELEGRAM_BATCH_MS) : undefined,
     presentMs: process.env.OASIS_TELEGRAM_PRESENT_MS != null ? Number(process.env.OASIS_TELEGRAM_PRESENT_MS) : undefined,
-    listAgents, send, interrupt, respond, pages, log, journal,
+    listAgents, send, sendOutside, interrupt, respond, pages, log, journal,
   });
   line.confirm = typeof confirm === 'function' ? confirm : null;
   line.pinnedChatId = line.cfg.chatId;

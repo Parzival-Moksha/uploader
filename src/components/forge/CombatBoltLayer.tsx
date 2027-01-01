@@ -100,6 +100,7 @@ import {
 } from './bolts/ice-bolt/boreal-spiral'
 import { cursorAimNdc, freeMouseCasting, ndcFromEvent, setCursorAim } from '@/lib/cursor-aim'
 import { isFreeMouseHeld } from '@/lib/free-mouse-turn'
+import { claimStudioPress } from '@/lib/studio/board-press'
 
 // ─═̷─═̷─🔮 SPELLS AND DESIGNS ─═̷─═̷─🔮
 type FlightKind = 'comet' | 'solar' | 'phoenix' | 'crystal' | 'frozen' | 'boreal'
@@ -596,6 +597,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
     }
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || isTouchInput(event) || !isCanvasEvent(event) || isTypingTarget(event.target)) return
+      if (claimStudioPress(event)) return
       // Mouse-look or a phone, as before; or third person, free mouse: a left click on the world casts at the cursor.
       const free = freeMouseCasting()
       if (document.pointerLockElement !== canvas && !isProbablyMobileDevice() && !free) return
@@ -614,6 +616,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
     // mouse I should be able to shoot wherever the crosshair is, and when I release, shoot wherever I click').
     const onMouseDown = (event: MouseEvent) => {
       if (event.button !== 0 || isTouchInput(event) || !isFreeMouseHeld() || !isCanvasEvent(event) || isTypingTarget(event.target)) return
+      if (claimStudioPress(event)) return
       if (!canCastBolt() || !resolveActiveSpell()) return
       setCursorAim(null)
       suppressCastFollowupUntilRef.current = Date.now() + 700

@@ -1,23 +1,23 @@
-// ░▒▓ ACADEMY SAMPLE — the skills this repo ships: the film's 13 and Tyler's ▓▒░
+// ░▒▓ ACADEMY SAMPLE — the skills this repo ships: starter skills and Tyler's ▓▒░
 // The Academy reads its skill list from a folder outside this repo (Settings, or OASIS_ACADEMY_DIR).
-// When that folder is missing, the tree shows these: the 13 skills Rick earns in the film, so a
+// When that folder is missing, the tree shows these: the starter skills, so a
 // newcomer finds the tree they saw. Same shape as that folder's skills.json and keys.json.
 // The level names are the Oasis's own.
 
-export const ACADEMY_SAMPLE_SKILLS = [
+import publicCatalog from './academy-public-catalog.json'
+import type { AcademyKeyCombo, AcademySkill } from './village-academy'
+
+const STARTER_SKILLS: StarterSkill[] = [
   {
     order: 1,
     id: 'spirit',
     name: 'Spirit',
     tier: 0,
     lane: 'core',
-    what: 'ChatGPT, Claude or Codex: a subscription you already pay for. Only an API key? That counts here too.',
-    prompt: 'Hi! I want to raise you into my co-founder, one skill at a time. First tell me which model you are, what you\'re good at, and what you can\'t do on my plan. Five lines, no more.',
-    proof: 'Show your plan, then ask it something and get a good answer.',
     xp: 10,
     mins: 10,
-    keys: ['chatgpt', 'claude', 'openrouter', 'openai', 'anthropic', 'google', 'xai'],
-    way: 'Subscribed',
+    keys: ['chatgpt', 'claude', 'gemini', 'grok', 'openrouter'],
+    way: 'Subscription or OpenRouter',
     needs: [],
   },
   {
@@ -26,54 +26,31 @@ export const ACADEMY_SAMPLE_SKILLS = [
     name: 'Body',
     tier: 0,
     lane: 'core',
-    what: 'The ChatGPT or Claude app, or Claude Code or Codex on your laptop. It lives on your subscription or your key.',
-    prompt: 'I\'m starting with you on my laptop. Show me in five lines what you can do on my machine that a chat app can\'t. Then make a folder called my-agent where we keep everything we build together, with a short README that says what\'s in it.',
-    proof: 'Show where you talk to it: the app, or the terminal on your laptop.',
     xp: 10,
     mins: 10,
-    keys: ['chatgpt', 'claude', 'openrouter', 'openai', 'anthropic', 'google', 'xai'],
-    way: 'Borrowed',
+    keys: [],
+    way: 'Terminal',
     needs: [],
   },
   {
     order: 3,
-    id: 'soul',
-    name: 'Name and soul',
-    tier: 0,
-    lane: 'core',
-    what: 'You name it. It knows who it is and three facts about you.',
-    prompt: 'Let\'s write your soul. Ask me five short questions, one at a time. Then suggest a name for yourself and a SOUL.md that fits, and save three facts about me to your memory.',
-    proof: 'Ask it who it is and what it knows about you. It gets its name and all three facts right.',
+    id: 'voicein',
+    name: 'Voice in',
+    tier: 1,
+    lane: 'ears',
     xp: 20,
-    mins: 20,
-    keys: [],
+    mins: 30,
+    keys: ['elevenlabs', 'openai', 'openrouter', 'groq'],
+    tools: ['transcriber'],
     way: null,
     needs: [],
   },
   {
     order: 4,
-    id: 'voicein',
-    name: 'Voice in',
-    tier: 1,
-    lane: 'ears',
-    what: 'Send it a voice message. It turns it into text and acts on it.',
-    prompt: 'Make my agent understand voice notes. Help me pick how: the app\'s own microphone, a cloud key (OpenRouter or Groq; ElevenLabs and OpenAI work too) or a local model on my laptop (faster-whisper, or the Handy app). Add the key safely if we need one, then I\'ll send a voice note with a task to test it.',
-    proof: 'Talk to it in the app. It does the task you said.',
-    xp: 20,
-    mins: 30,
-    keys: ['chatgpt', 'claude'],
-    way: 'Built into the app',
-    needs: [],
-  },
-  {
-    order: 5,
     id: 'website',
     name: 'Website',
     tier: 1,
     lane: 'builder',
-    what: 'One voice prompt, and a live site at a public link.',
-    prompt: 'Help me put a website online from one voice prompt. Use Vercel: a token kept in the environment (VERCEL_TOKEN, never on the command line) or vercel login, the Vercel connector, or for a first try with no account, vercel deploy --temporary. Then build a one-page site for my project: what it is, who it\'s for and how to reach me. Deploy it and send me the link.',
-    proof: 'Record one voice prompt. Minutes later the site is live at a link anyone can open.',
     xp: 20,
     mins: 30,
     keys: ['vercel', 'netlify'],
@@ -81,14 +58,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
     needs: [],
   },
   {
-    order: 6,
+    order: 5,
     id: 'ships',
     name: 'Ship it',
     tier: 2,
     lane: 'builder',
-    what: 'Your code lives on GitHub. Every change gets a preview link first, and you decide when it goes live.',
-    prompt: 'My code is on GitHub and my site is on Vercel. Connect them so every branch gets a preview link and the main branch goes live by itself. Then make one small text change on a new branch, send me its preview link, and wait for my yes before you merge.',
-    proof: 'Ask for a small change. Open its preview link, merge it on GitHub, and see it live minutes later.',
     xp: 60,
     mins: 45,
     keys: ['github'],
@@ -96,14 +70,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
     needs: ['website'],
   },
   {
-    order: 7,
+    order: 6,
     id: 'domain',
     name: 'Domain',
     tier: 2,
     lane: 'builder',
-    what: 'Your site on a name of its own, like yourname.com.',
-    prompt: 'Help me get a domain for my site. Suggest five short names that fit, check which ones are free, and tell me what each costs a year. When I\'ve bought one, connect it to my site and check that https works.',
-    proof: 'Open your site at its own domain, with the lock in the address bar.',
     xp: 50,
     mins: 30,
     keys: ['registrar', 'vercel'],
@@ -111,14 +82,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
     needs: ['website'],
   },
   {
-    order: 8,
+    order: 7,
     id: 'users',
     name: 'Users',
     tier: 3,
     lane: 'builder',
-    what: 'People can sign up and log in to your site.',
-    prompt: 'Add sign up and log in to my site with Supabase: email and password first, a magic link as an option. Make every user\'s data visible only to them (row level security), and show me where I see who signed up.',
-    proof: 'Sign up on your site with a new email, log out, and log in again.',
     xp: 80,
     mins: 60,
     keys: ['supabase'],
@@ -126,14 +94,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
     needs: ['website'],
   },
   {
-    order: 9,
+    order: 8,
     id: 'sitemail',
     name: 'Site mail',
     tier: 3,
     lane: 'builder',
-    what: 'Your site sends its own mail from your own domain: sign-in codes, receipts and reminders.',
-    prompt: 'My site needs to send email from my own domain. Help me set up Resend: add its DNS records, confirm the domain, and connect it to my sign-in emails and my server functions. Keep the key out of the code and out of this chat. Then send me a test.',
-    proof: 'Sign in with a new email address. The code arrives from your domain, and not in spam.',
     xp: 70,
     mins: 45,
     keys: ['resend'],
@@ -141,14 +106,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
     needs: ['domain', 'users'],
   },
   {
-    order: 10,
+    order: 9,
     id: 'safetynet',
     name: 'Safety net',
     tier: 4,
     lane: 'builder',
-    what: 'Backups you can restore, and one click back to yesterday\'s site, so nothing your agent does is final.',
-    prompt: 'Build my safety net. First tell me in five lines what could go wrong on my site and what would bring it back. Then make sure I have a daily database backup, show me where it is, and show me how to put my site back to an older version with one click. Test that a backup can actually be read.',
-    proof: 'Show last night\'s backup, then put your site back to the version before and forward again.',
     xp: 40,
     mins: 45,
     keys: ['supabase'],
@@ -156,14 +118,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
     needs: ['users', 'ships'],
   },
   {
-    order: 11,
+    order: 10,
     id: 'payments',
     name: 'Payments in',
     tier: 3,
     lane: 'builder',
-    what: 'A payment link on your site. A friend pays €1 and it lands in your account.',
-    prompt: 'Add a payment link for a €1 test product to my website. Set up the payment account in test mode first, then switch to live once it works.',
-    proof: 'A friend pays €1 through your link, and you show it arriving in your account.',
     xp: 100,
     mins: 60,
     keys: ['stripe'],
@@ -171,14 +130,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
     needs: ['website'],
   },
   {
-    order: 12,
+    order: 11,
     id: 'legalpages',
     name: 'Legal pages',
     tier: 2,
     lane: 'sally',
-    what: 'The pages your site needs in Austria: an Impressum, a privacy policy and short terms, from your real details.',
-    prompt: 'Draft the legal pages my site needs in Austria: an Impressum, a privacy policy and short terms, from my real details. Mark every line I have to check myself, tell me which ones a lawyer should look at, and publish nothing until I say yes.',
-    proof: 'Show your site\'s Impressum and privacy page, and the lines it asked you to check.',
     xp: 50,
     mins: 45,
     keys: [],
@@ -186,14 +142,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
     needs: ['website'],
   },
   {
-    order: 13,
+    order: 12,
     id: 'clouddev',
     name: 'Works in the cloud',
     tier: 2,
     lane: 'builder',
-    what: 'It works on its own computer in the cloud. Start a job from your phone, close your laptop, and later a branch is waiting.',
-    prompt: 'I want you to work without my laptop. Show me how to connect my GitHub repository to a cloud environment, which settings it needs, and how to start a job from my phone. Then I\'ll start one from my phone: change one small thing on a new branch.',
-    proof: 'With your laptop closed, start a job from your phone. A branch with the change appears on GitHub.',
     xp: 20,
     mins: 30,
     keys: ['chatgpt'],
@@ -201,21 +154,22 @@ export const ACADEMY_SAMPLE_SKILLS = [
     needs: ['ships'],
   },
   {
-    order: 14,
+    order: 13,
     id: 'transcription',
     name: 'Transcription',
     short: 'Transcription',
     tier: 1,
     lane: 'tyler',
-    what: 'Your agent turns speech into text, timed to the word: the start of every other video skill.',
+    what: 'Your recording becomes text, timed to the word. Every other video skill stands on this one.',
     menu: [
       {
         label: 'Where it runs',
         options: 'on this computer (faster-whisper), or a key (ElevenLabs, OpenAI)',
       },
     ],
-    prompt: 'Transcribe a clip recorded in my Oasis. Ask me for the clip if none is attached, use an available transcriber, then show me the text with timestamps and the saved transcript path.',
-    proof: 'The conversation shows the agent transcribing the Oasis clip, with timestamped text and the saved transcript path. Having the tools installed is not proof of doing the task.',
+    prompt: 'Transcribe a recording of mine, timed to the word. Ask me for the file if I haven\'t given you one, use the transcriber on this computer or my ElevenLabs or OpenAI key, save the transcript next to the recording, and show me the text with its timestamps.',
+    proof: 'The text with timestamps shows here, and the transcript lies next to your recording.',
+    tryIt: 'Pick any sentence, jump to its time in the recording, and hear yourself say it.',
     xp: 20,
     mins: 20,
     keys: [],
@@ -224,13 +178,12 @@ export const ACADEMY_SAMPLE_SKILLS = [
     tools: ['ffmpeg', 'transcriber'],
   },
   {
-    order: 15,
+    order: 14,
     id: 'imagegen',
     name: 'Image gen',
     short: 'Image gen',
     tier: 1,
     lane: 'tyler',
-    what: 'Pictures from a sentence: illustrations for your video, the start of every thumbnail.',
     menu: [
       {
         label: 'Style',
@@ -241,8 +194,6 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'two versions every time',
       },
     ],
-    prompt: 'Make a picture for a sign in my Oasis world. Ask me what the sign should show and its style, make two versions, show them here and give me their paths. Name the model if the tool reports it; if it reports no price, say "price not reported by the tool".',
-    proof: 'The thread shows the agent making two pictures and giving their paths. Earlier completed image tasks count. Missing tool pricing does not fail the proof: say "price not reported by the tool".',
     xp: 30,
     mins: 20,
     keys: ['openai', 'google', 'openrouter', 'xai'],
@@ -251,13 +202,13 @@ export const ACADEMY_SAMPLE_SKILLS = [
     tools: [],
   },
   {
-    order: 16,
+    order: 15,
     id: 'aivoice',
     name: 'AI voice',
     short: 'AI voice',
     tier: 1,
     lane: 'tyler',
-    what: 'A voice for your video: a narrator, a character, or your own voice cloned.',
+    what: 'A voice for your video: a narrator, a character, or your own voice, cloned.',
     menu: [
       {
         label: 'Voice',
@@ -268,8 +219,9 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'narration, a character, or fixing a line',
       },
     ],
-    prompt: 'Give this script a voice: ask me which voice, make it, play it here and tell me where the file is.',
-    proof: 'The voice plays in its thread, and you get the path.',
+    prompt: 'Give my script a voice. Let me hear the first line in three voices, and offer mine if I want to clone it. Read the whole script in the one I pick, play it here and tell me where the file is.',
+    proof: 'The whole script, read out loud in the voice you picked.',
+    tryIt: 'Play it to somebody and ask whether a human read it.',
     xp: 30,
     mins: 20,
     keys: ['elevenlabs', 'openai', 'google'],
@@ -281,7 +233,7 @@ export const ACADEMY_SAMPLE_SKILLS = [
     id: 'musicbed',
     name: 'Music',
     short: 'Music',
-    what: 'Music under the voice, quiet where you talk and up where you do not.',
+    what: 'Music under your voice that gets out of the way when you talk and comes up when you don\'t.',
     menu: [
       {
         label: 'Music',
@@ -296,8 +248,33 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'free music it finds, a track you have, or one it makes if you add a music key',
       },
     ],
-    prompt: 'Put music under this clip. Ask me the mood and whether to use my own track or make one, duck it under my voice, and play the result here.',
-    proof: 'The clip plays with music that drops under the voice, and you get the path.',
+    prompt: 'Put music under my clip. Ask me the mood, and whether I bring a track or you find or make one. Duck it under my voice, bring it up in the pauses, and play the result here.',
+    proof: 'You hear every word, and the music still does its job.',
+    tryIt: 'Turn your speakers down low. You should lose the music before you lose the voice.',
+    xp: 30,
+    mins: 30,
+    keys: [],
+    needs: [],
+    order: 16,
+    tier: 1,
+    lane: 'tyler',
+    way: null,
+    tools: ['ffmpeg'],
+  },
+  {
+    id: 'soundfx',
+    name: 'Sound effects',
+    short: 'Sound effects',
+    menu: [
+      {
+        label: 'Amount',
+        options: 'auto (default), a little, or a lot',
+      },
+      {
+        label: 'Kind',
+        options: 'whooshes and risers, pops, or hits',
+      },
+    ],
     xp: 30,
     mins: 30,
     keys: [],
@@ -309,40 +286,12 @@ export const ACADEMY_SAMPLE_SKILLS = [
     tools: ['ffmpeg'],
   },
   {
-    id: 'soundfx',
-    name: 'Sound effects',
-    short: 'Sound effects',
-    what: 'Whooshes on cuts, a hit on the big line: on by default, your agent decides where.',
-    menu: [
-      {
-        label: 'Amount',
-        options: 'auto (default), a little, or a lot',
-      },
-      {
-        label: 'Kind',
-        options: 'whooshes and risers, pops, or hits',
-      },
-    ],
-    prompt: 'Add sound effects to this clip where they help: whooshes on cuts, a hit on the big line. Use free sounds or make them, keep it tasteful, and play it here.',
-    proof: 'The clip plays with effects on its cuts, and you get the path.',
-    xp: 30,
-    mins: 30,
-    keys: [],
-    needs: [],
     order: 18,
-    tier: 1,
-    lane: 'tyler',
-    way: null,
-    tools: ['ffmpeg'],
-  },
-  {
-    order: 19,
     id: 'vfx',
     name: 'Video effects',
     short: 'Video effects',
     tier: 1,
     lane: 'tyler',
-    what: 'Zooms on the big words, transitions between scenes: on auto, your agent picks the moments.',
     menu: [
       {
         label: 'Amount',
@@ -353,8 +302,6 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'punch-in zooms, whip or glitch transitions, a slow push',
       },
     ],
-    prompt: 'Add video effects to this clip where they help: punch-in zooms on the key words, a few transitions. Ask me how much, then play it here.',
-    proof: 'The clip plays with zooms and transitions on the right moments, and you get the path.',
     xp: 30,
     mins: 30,
     keys: [],
@@ -366,7 +313,6 @@ export const ACADEMY_SAMPLE_SKILLS = [
     id: 'broll',
     name: 'B-roll',
     short: 'B-roll',
-    what: 'Stock clips over what you are talking about, from Pexels (a free key).',
     menu: [
       {
         label: 'How much',
@@ -377,13 +323,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'full screen, or a picture-in-picture box',
       },
     ],
-    prompt: 'Add B-roll to this clip: find short stock clips on Pexels that fit what I say, place them over those moments, and play it here. Ask me how much and full screen or a box.',
-    proof: 'The clip plays with stock footage over the right moments, and you get the path.',
     xp: 40,
     mins: 45,
     keys: ['pexels'],
     needs: [],
-    order: 20,
+    order: 19,
     tier: 1,
     lane: 'tyler',
     way: null,
@@ -393,7 +337,6 @@ export const ACADEMY_SAMPLE_SKILLS = [
     id: 'captions',
     name: 'Captions',
     short: 'Captions',
-    what: 'Words on screen, timed to the speech, in the style you pick.',
     menu: [
       {
         label: 'Style',
@@ -404,13 +347,11 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'one at a time, two-word blocks, or full lines',
       },
     ],
-    prompt: 'Add captions to this clip. Show me the styles (clean or bold) and how many words at a time, then burn in the one I pick and play it here.',
-    proof: 'The captioned clip plays in its thread, with the words on time, and you get the path.',
     xp: 30,
     mins: 30,
     keys: [],
     needs: [],
-    order: 21,
+    order: 20,
     tier: 1,
     lane: 'tyler',
     way: null,
@@ -420,7 +361,7 @@ export const ACADEMY_SAMPLE_SKILLS = [
     id: 'cleancut',
     name: 'Style',
     short: 'Style',
-    what: 'How your video moves: vanilla (calm, every breath kept) up to machine gun (every pause gone, a cut every second).',
+    what: 'How fast your video moves: calm with every breath in it, or machine gun with a cut every second.',
     menu: [
       {
         label: 'Style',
@@ -431,26 +372,27 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'keep them, cut the long ones, or cut them all',
       },
     ],
-    prompt: 'Cut this recording in a style: ask me vanilla, medium or machine gun, cut it, play it in our thread and tell me where the file is.',
-    proof: 'The cut plays in its thread in the style you picked, and you get the path.',
+    prompt: 'Cut my recording in a style: vanilla, medium or machine gun. Ask me which one, and what to do with the ums. Cut it, play it here and tell me where the file is.',
+    proof: 'The cut plays here, and the speed fits the way you wanted it.',
+    tryIt: 'Cut the same minute once in vanilla and once in machine gun and see which one you watch to the end.',
     xp: 30,
     mins: 30,
     keys: [],
     needs: [],
-    order: 22,
+    order: 21,
     tier: 1,
     lane: 'tyler',
     way: null,
     tools: ['ffmpeg', 'transcriber'],
   },
   {
-    order: 23,
+    order: 22,
     id: 'hook',
     name: 'Hook and hot takes',
     short: 'Hook',
     tier: 1,
     lane: 'tyler',
-    what: 'The first three seconds that stop the scroll, and the boldest lines pulled to the front.',
+    what: 'The first three seconds that stop the thumb, and your boldest lines pulled to the front.',
     menu: [
       {
         label: 'Hook',
@@ -461,8 +403,9 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'find the three strongest lines',
       },
     ],
-    prompt: 'Find the hook in this recording: show me three options for the first three seconds and the strongest lines, then cut the one I pick to the front and play it here.',
-    proof: 'The clip plays opening on the hook you picked, and you get the path.',
+    prompt: 'Find the hook in my recording. Show me three ways to open it and the strongest lines I say. I pick one, you cut it to the front and play it here.',
+    proof: 'The clip opens on the line you picked, and you want to hear the next one.',
+    tryIt: 'Show somebody the first three seconds, stop, and see if they ask you to go on.',
     xp: 40,
     mins: 30,
     keys: [],
@@ -471,29 +414,26 @@ export const ACADEMY_SAMPLE_SKILLS = [
     tools: ['ffmpeg', 'transcriber'],
   },
   {
-    order: 24,
+    order: 23,
     id: 'uploadtext',
-    name: 'Upload text',
-    short: 'Upload text',
+    name: 'Upload Text',
+    short: 'Upload Text',
     tier: 1,
     lane: 'tyler',
-    what: 'The words that go with the video: title, description, timestamps, tags.',
     menu: [
       {
         label: 'Title',
-        options: 'three options to pick from',
+        options: 'five to pick from',
       },
       {
         label: 'Description',
-        options: 'short, or long with links',
+        options: 'one strong line, or long with links',
       },
       {
         label: 'Timestamps',
         options: 'chapters from what was said',
       },
     ],
-    prompt: 'Write the upload text for this video: three titles to pick from, a description and timestamps from the transcript. Show me here.',
-    proof: 'The title, description and timestamps show in its thread, matching the video.',
     xp: 30,
     mins: 20,
     keys: [],
@@ -502,21 +442,18 @@ export const ACADEMY_SAMPLE_SKILLS = [
     tools: ['transcriber'],
   },
   {
-    order: 25,
+    order: 24,
     id: 'diarization',
     name: 'Diarization',
     short: 'Diarization',
     tier: 2,
     lane: 'tyler',
-    what: 'Who said what: each speaker named in the transcript.',
     menu: [
       {
         label: 'Speakers',
         options: 'found by themselves, or names you give',
       },
     ],
-    prompt: 'Transcribe this recording of two people with who said what, and ask me their names.',
-    proof: 'The transcript shows each line with the right speaker.',
     xp: 40,
     mins: 30,
     keys: ['elevenlabs'],
@@ -526,30 +463,27 @@ export const ACADEMY_SAMPLE_SKILLS = [
   },
   {
     id: 'thumbnails',
-    name: 'Thumbnail',
-    short: 'Thumbnail',
-    what: 'The picture people click: the clip\'s best frame, a big title, in one of five styles. No key needed; with an image key it can draw one too.',
+    name: 'Title & Thumbnails',
+    short: 'Title & Thumbs',
     menu: [
       {
-        label: 'Frame',
-        options: 'the best frames to choose from',
+        label: 'How many',
+        options: 'any number of title and picture pairs, five if you do not say',
       },
       {
-        label: 'Title',
-        options: 'short and big, a question, or a number',
+        label: 'On the picture',
+        options: 'one word, two words, or three at most',
       },
       {
-        label: 'Style',
-        options: 'five looks, from clean to loud',
+        label: 'Picture',
+        options: 'your face, the best frame of the video, or a new picture',
       },
     ],
-    prompt: 'Make me a thumbnail for this video: show me three frames, ask me the title and the look, then make two versions and show them here.',
-    proof: 'Two thumbnails show in its thread, and you get their paths.',
     xp: 30,
     mins: 30,
     keys: [],
-    needs: [],
-    order: 26,
+    needs: ['imagegen'],
+    order: 25,
     tier: 1,
     lane: 'tyler',
     way: null,
@@ -559,7 +493,6 @@ export const ACADEMY_SAMPLE_SKILLS = [
     id: 'shorts',
     name: 'Shorts',
     short: 'Shorts',
-    what: 'One moment, cut for a phone: tall, captioned, in three lengths.',
     menu: [
       {
         label: 'Length',
@@ -570,26 +503,23 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'tight on the face, or the whole shot with something above and below',
       },
     ],
-    prompt: 'Make me a short from this recording: find the best moment, cut it tall (9:16) with captions in three lengths, and play them here.',
-    proof: 'Three tall clips play in its thread, and you get their paths.',
     xp: 60,
     mins: 60,
     keys: [],
     needs: [],
-    order: 27,
+    order: 26,
     tier: 2,
     lane: 'tyler',
     way: null,
     tools: ['ffmpeg', 'transcriber', 'libass'],
   },
   {
-    order: 28,
+    order: 27,
     id: 'videogen',
     name: 'Video gen',
     short: 'Video gen',
     tier: 2,
     lane: 'tyler',
-    what: 'A short clip from a sentence: a scene you did not film.',
     menu: [
       {
         label: 'Length',
@@ -600,23 +530,19 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'realistic, animated, or your own style',
       },
     ],
-    prompt: 'Make me a 5-second video clip: ask me what of and the look, make it, and play it here.',
-    proof: 'The clip plays in its thread, and you get the path.',
     xp: 60,
     mins: 30,
-    keys: ['google', 'xai', 'openrouter'],
     way: null,
     needs: [],
     tools: [],
   },
   {
-    order: 29,
+    order: 28,
     id: 'youtube',
     name: 'YouTube upload',
     short: 'YouTube upload',
     tier: 2,
     lane: 'tyler',
-    what: 'The finished video on your channel, uploaded in your own browser (Claude in Chrome, signed in to YouTube). Without it, you get the file and the text to drop in yourself.',
     menu: [
       {
         label: 'Visibility',
@@ -627,23 +553,19 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'now, or at a time you pick',
       },
     ],
-    prompt: 'Upload this video to my YouTube channel as private, with the title, description and thumbnail we made. Send me the link.',
-    proof: 'The video is on your channel (private is fine) with its title, description and thumbnail.',
     xp: 60,
     mins: 30,
-    keys: [],
     way: null,
-    needs: [],
-    tools: ['chrome-ext'],
+    needs: ['uploadtext', 'browser'],
+    tools: [],
   },
   {
-    order: 30,
+    order: 29,
     id: 'prompt',
     name: 'Prompt inside the video',
     short: 'Prompt in video',
     tier: 3,
     lane: 'tyler',
-    what: 'Say what you want while you record ("Tyler, cut this part", "zoom here") and Tyler follows it.',
     menu: [
       {
         label: 'How you say it',
@@ -654,8 +576,6 @@ export const ACADEMY_SAMPLE_SKILLS = [
         options: 'cuts, zooms, music, captions',
       },
     ],
-    prompt: 'From now on, read my instructions inside the video: when I say Tyler and what to do while recording, do it in the edit and take the instruction out. Show me on this recording.',
-    proof: 'The edited clip plays with what you asked for in the recording done, and the instructions gone.',
     xp: 100,
     mins: 60,
     keys: [],
@@ -665,8 +585,43 @@ export const ACADEMY_SAMPLE_SKILLS = [
   },
 ]
 
+/**
+ * The starter path and the full tree share one set of words: a starter skill reads what the tree's skill says.
+ * starter id -> tree id. The rest of a starter skill (its place, XP, menu, tools) is its own.
+ */
+const TREE_SKILL: Record<string, string> = {
+  spirit: 'spirit', body: 'body', voicein: 'voicein', website: 'website', ships: 'ships', domain: 'domain', users: 'users',
+  sitemail: 'sitemail', safetynet: 'safetynet', payments: 'payments', legalpages: 'legalpages', clouddev: 'clouddev',
+  imagegen: 'draw', soundfx: 'sfx', vfx: 'vfx', broll: 'broll', captions: 'captions', uploadtext: 'uploadtext', diarization: 'whospeaks',
+  thumbnails: 'thumbs', shorts: 'shorts', videogen: 'films', youtube: 'youtube', prompt: 'vidprompt',
+}
+/** These open with the same keys in both. */
+const TREE_KEYS = new Set(['videogen', 'youtube'])
+
+type Words = { what: string; prompt: string; proof: string; tryIt?: string }
+type TreeSkill = Words & { keys: string[]; combos?: AcademyKeyCombo[]; good?: Array<{ skill: string; text: string }> }
+/** A starter skill with the tree's words leaves its own out here. */
+type StarterSkill = Omit<AcademySkill, 'check' | keyof Words | 'keys'> & Partial<TreeSkill>
+
+const STARTER_PATH = STARTER_SKILLS.map((skill): AcademySkill => {
+  const tree = publicCatalog.skills.find(item => item.id === TREE_SKILL[skill.id]) as TreeSkill | undefined
+  if (!tree) return skill as AcademySkill
+  const { what, prompt, proof, tryIt } = tree
+  const starterId = (id: string) => Object.keys(TREE_SKILL).find(own => TREE_SKILL[own] === id) || id
+  const good = tree.good?.map(item => ({ ...item, skill: starterId(item.skill) }))
+  return { ...skill, what, prompt, proof, tryIt, good, ...(TREE_KEYS.has(skill.id) ? { keys: tree.keys, combos: tree.combos } : { keys: skill.keys || [] }) }
+})
+
+/** Using a browser opens the uploads, and a safe, tidy computer is for everybody: both stand on the starter path too, as the tree has them. */
+export const ACADEMY_SAMPLE_SKILLS: AcademySkill[] = [
+  ...STARTER_PATH,
+  ...(publicCatalog.skills as unknown as AcademySkill[]).filter(skill => skill.id === 'browser' || skill.lane === 'hacker'),
+]
+
 export const ACADEMY_SAMPLE_KEYS = {
   keys: [
+    ...publicCatalog.keys.filter(key => ['fal', 'gpu', 'claude-extension', 'playwright', 'chrome-devtools'].includes(key.id)),
+    ...publicCatalog.keys.filter(key => ['gemini', 'grok', 'groq'].includes(key.id)),
     {
       id: 'anthropic',
       name: 'Anthropic API',
@@ -767,7 +722,7 @@ export const ACADEMY_SAMPLE_KEYS = {
       kind: 'account',
       cost: 'No monthly fee, a small fee per payment',
       link: 'https://dashboard.stripe.com/register',
-      note: 'Money in. Test mode first.',
+      note: 'Money in.',
     },
     {
       id: 'supabase',

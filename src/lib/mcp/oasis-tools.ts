@@ -77,6 +77,7 @@ import {
   type WorldAccessContext,
   type WorldAccessSubject,
 } from '../forge/world-access'
+import { CRAFT_INTERRUPT_HEADER, craftStreamEnd, craftStopLine } from '../craft-limits'
 import { DEFAULT_CRAFT_MODEL, normalizeCraftModelId } from '../craft-models'
 import { generateWorldShortCode, isWorldShortCodeCollision, readVisibilityRevision, writeWorldVisibility } from '../world-short-codes'
 import { addressBarCode } from '../world-code-format'
@@ -1356,6 +1357,7 @@ type CraftJobStatus = 'queued' | 'running' | 'completed' | 'failed'
 interface CraftJobRecord {
   id: string
   status: CraftJobStatus
+  note?: string
   worldId: string
   sceneId: string
   prompt: string
@@ -2816,7 +2818,7 @@ async function startPromptCraftJob(
 
       const response = await fetch(`${INTERNAL_OASIS_BASE_URL}/api/craft/stream`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', [CRAFT_INTERRUPT_HEADER]: 'rs' },
         body: JSON.stringify({ prompt, model }),
       })
 
@@ -2834,11 +2836,13 @@ async function startPromptCraftJob(
       let lastObjectCount = 0
       let lastSceneName = placeholderScene.name
 
+      let readFailed = false
       while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
+        let chunk: ReadableStreamReadResult<Uint8Array>
+        try { chunk = await reader.read() } catch { readFailed = true; break }
+        if (chunk.done) break
 
-        accumulated += decoder.decode(value, { stream: true })
+        accumulated += decoder.decode(chunk.value, { stream: true })
         const partial = extractPartialCraftData(accumulated)
         const nextName = partial.name || name || placeholderScene.name
 
@@ -2860,25 +2864,15 @@ async function startPromptCraftJob(
         }
       }
 
-      const finalParsed = extractPartialCraftData(accumulated)
-      if (finalParsed.objects.length === 0) {
-        await removeCraftedSceneFromWorld(worldId, sceneId, args)
-        const failedAt = new Date().toISOString()
-        updateCraftJob(jobId, current => ({
-          ...current,
-          status: 'failed',
-          name: name || current.name,
-          objectCount: 0,
-          updatedAt: failedAt,
-          error: 'Craft stream returned no valid objects.',
-        }))
-        return {
-          ok: false,
-          message: 'Craft stream returned no valid objects.',
-          data: { jobId, status: 'failed', sceneId },
-        }
+      const end = craftStreamEnd(accumulated)
+      const interrupted = readFailed || end.interrupted
+      const finalParsed = extractPartialCraftData(end.text)
+      if (!finalParsed.objects.length) {
+        // Only the empty placeholder is removed by the failure path below.
+        throw new Error(interrupted ? 'The craft was interrupted before the first piece arrived.' : 'Craft stream returned no valid objects.')
       }
-
+      const note = end.timedOut ? craftStopLine('time')
+        : interrupted ? 'The craft was interrupted. The pieces built so far were kept.' : ''
       const finalScene: CraftedScene = {
         ...placeholderScene,
         name: finalParsed.name || name || 'Crafted Scene',
@@ -2892,14 +2886,16 @@ async function startPromptCraftJob(
         name: finalScene.name,
         objectCount: finalScene.objects.length,
         updatedAt: completedAt,
+        ...(note && { note }),
       }))
       return {
         ok: true,
-        message: `Crafted "${finalScene.name}" (${finalScene.objects.length} primitives) as ${sceneId}.`,
+        message: `Crafted "${finalScene.name}" (${finalScene.objects.length} primitives) as ${sceneId}.` + (note ? ` ${note}` : ''),
         data: {
           jobId,
           status: 'completed',
           id: sceneId,
+          ...(note && { note }),
           name: finalScene.name,
           objectCount: finalScene.objects.length,
         },
@@ -3061,7 +3057,7 @@ tools.get_craft_job = async (args) => {
   }
   return {
     ok: true,
-    message: `Craft job ${jobId} is ${job.status}.`,
+    message: `Craft job ${jobId} is ${job.status}.` + (job.note ? ` ${job.note}` : ''),
     data: {
       ...job,
     },

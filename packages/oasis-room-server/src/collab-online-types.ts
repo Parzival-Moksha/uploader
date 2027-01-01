@@ -12,6 +12,33 @@ export const ONLINE_VISIBILITIES: readonly OnlineVisibility[] = ['private', 'unl
 export const ONLINE_SPEAK = ['everyone', 'owner', 'nobody'] as const
 export type OnlineSpeak = (typeof ONLINE_SPEAK)[number]
 
+/** Who may talk by voice in an Online World. Everybody who can come in can always listen. */
+export const ONLINE_VOICE = ['everyone', 'installed', 'owner', 'nobody'] as const
+export type OnlineVoice = (typeof ONLINE_VOICE)[number]
+
+/** Equivalent separate voice rule for legacy worlds that only stored speak + visitorVoice. */
+export function legacyVoiceRule(speak: OnlineSpeak = 'everyone', visitorVoice = false): OnlineVoice {
+  if (speak === 'nobody') return 'nobody'
+  if (speak === 'owner') return 'owner'
+  return visitorVoice ? 'everyone' : 'installed'
+}
+
+/**
+ * The voice rule after a save from a page that knows only speak + visitorVoice. Such a page sends both along on every
+ * save, so only a real change counts, and it never opens voice further than it was, unless the owner just let visitors talk.
+ */
+export function voiceRuleFromOlderPage(
+  now: { speak: OnlineSpeak; voice: OnlineVoice; visitorVoice: boolean },
+  sent: { speak?: OnlineSpeak; visitorVoice?: boolean },
+): OnlineVoice {
+  const speak = sent.speak ?? now.speak
+  const visitorVoice = sent.visitorVoice ?? now.visitorVoice
+  if (speak === now.speak && visitorVoice === now.visitorVoice) return now.voice
+  const meant = legacyVoiceRule(speak, visitorVoice)
+  const opens = ONLINE_VOICE.indexOf(meant) < ONLINE_VOICE.indexOf(now.voice)
+  return opens && !(visitorVoice && !now.visitorVoice) ? now.voice : meant
+}
+
 /** What the owner sees (mine: true) or what a seated visitor sees. */
 export interface OnlineWorldMeta {
   /** 22 base64url, server-made (128 random bits, never derived from a local id). */
@@ -21,9 +48,11 @@ export interface OnlineWorldMeta {
   visibility: OnlineVisibility
   anyoneCanEdit: boolean
   pvp: boolean
-  /** Who may write in this world (and paste a picture). An older server does not say: everyone. */
+  /** Who may write in text chat (and paste a picture). An older server does not say: everyone. */
   speak?: OnlineSpeak
-  /** Browser visitors may use a microphone only when explicitly granted. */
+  /** Who may talk by voice (separate from text chat). Everybody who can come in can always listen. */
+  voice?: OnlineVoice
+  /** Legacy compatibility mirror: true iff voice === 'everyone' (browser visitors may talk). */
   visitorVoice?: boolean
   hasPassword: boolean
   mine: boolean

@@ -285,7 +285,7 @@ function TurnControls() {
   )
 }
 
-export function BodyShowcase({ url, className }: { url: string; className?: string }) {
+export function BodyShowcase({ active = true, url, className }: { active?: boolean; url: string; className?: string }) {
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
   return (
@@ -295,6 +295,7 @@ export function BodyShowcase({ url, className }: { url: string; className?: stri
       {/* A soft pool of light under the body, behind the canvas. */}
       <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(ellipse 60% 42% at 50% 62%, rgba(245,201,106,0.16), rgba(0,0,0,0) 70%)' }} />
       <Canvas
+        frameloop={active ? 'always' : 'never'}
         className="!absolute inset-0"
         dpr={[1, 2]}
         camera={{ fov: 28, near: 0.05, far: 50 }}

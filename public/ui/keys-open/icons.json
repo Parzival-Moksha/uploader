@@ -120,6 +120,22 @@
   "mac": {
    "slug": "apple",
    "title": "Apple"
+  },
+  "claudecode": {
+   "slug": "claudecode",
+   "title": "Claude Code"
+  },
+  "opencode": {
+   "slug": "opencode",
+   "title": "OpenCode"
+  },
+  "pidev": {
+   "slug": "pi",
+   "title": "Pi"
+  },
+  "huggingface": {
+   "slug": "huggingface",
+   "title": "Hugging Face"
   }
  }
 }

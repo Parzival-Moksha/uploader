@@ -304,8 +304,7 @@ interface Room {
 
 interface OnlineRoom {
   worldId: string
-  voiceSpeak: WorldRow['speak'] | undefined
-  voiceVisitorVoice: boolean
+  voiceRule: WorldRow['voice'] | undefined
   copy: OnlineWorldCopy
   /** Keys removed from this room: they stay out until it closes. */
   kicked: Set<string>
@@ -810,8 +809,7 @@ export class CollabHub {
       grabLeases: new GrabLeaseTable(),
       online: {
         worldId,
-        voiceSpeak: world?.speak,
-        voiceVisitorVoice: world?.visitorVoice ?? false,
+        voiceRule: world?.voice,
         copy: new OnlineWorldCopy(snapshot, this.options.onlineWorldBytes, worldObj => {
           this.online?.assets.canonicalizeWorld(worldId, worldObj)
         }),
@@ -1127,9 +1125,8 @@ export class CollabHub {
     const room = this.onlineRooms.get(world.id)
     if (!room?.online) return
     room.online.dm.worldIs(world.visibility === 'public')
-    const ruleChanged = room.online.voiceSpeak !== world.speak || room.online.voiceVisitorVoice !== world.visitorVoice
-    room.online.voiceSpeak = world.speak
-    room.online.voiceVisitorVoice = world.visitorVoice
+    const ruleChanged = room.online.voiceRule !== world.voice
+    room.online.voiceRule = world.voice
     // Before the card: a page that hears "PvP is off" finds everybody up and whole in the next list.
     room.online.combat.setOn(world.pvp)
     for (const member of room.members.values()) {
@@ -2026,8 +2023,15 @@ export class CollabHub {
       (!member.visit || this.online.sessions.isLive(member.visit))
   }
 
+  /** May this seat talk by voice now, by the world's separate voice rule? Everybody who can come in can always listen. */
   private mayTalk(room: Room, member: Member, world = this.voiceWorld(room)): boolean {
-    return this.mayListen(room, member, world) && (!member.visit || world?.visitorVoice === true) && this.maySpeak(room, member, world)
+    if (!this.mayListen(room, member, world)) return false
+    if (!room.online) return true
+    const rule = world?.voice ?? 'installed'
+    if (rule === 'everyone') return true
+    if (rule === 'installed') return !member.visit
+    if (rule === 'owner') return member.host
+    return false
   }
 
   private sendVoiceToken(room: Room, member: Member): CollabVoiceOffWhy | null {

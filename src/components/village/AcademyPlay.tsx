@@ -1,6 +1,6 @@
 'use client'
 
-// ░▒▓ ACADEMY PLAY — the first three lessons as something you do ▓▒░
+// ░▒▓ ACADEMY PLAY — the first two lessons as something you do ▓▒░
 // Lives inside the hosted skill sheet, in the visitor's own Oasis theme (the UI kit). The only page the
 // lesson loads is its own sandbox. The visitor copies a line and opens their AI by their own tap.
 
@@ -8,30 +8,25 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { KitButton, KitCard, KitProgress, KitTextField, useKitStyle } from '@/components/ui-kit'
 import { copyText } from '@/lib/copy-text'
 import {
-  POSTER_DETAILS, RACE_GAMES, RACE_TITLE_MAX, posterDetailFeedback, racePoster, slipsFor, auditedTotal, lampStalls, answerFor, marketPrint,
-  printArt, putRacePrize, racePrize, type PosterDetailId, type RaceGame, type RacePrize,
+  RACE_GAMES, slipsFor, auditedTotal, lampStalls, answerFor, marketPrint,
+  putRacePrize, racePrize, type RaceGame, type RacePrize,
 } from '@/lib/village/academy-mini'
-import { FILM_SECONDS, signalFile, signalFilm, type FilmRescue, type FilmWorld } from '@/lib/village/academy-film'
 import { playSoundMoment } from '@/lib/sound-moments'
 import {
   ACADEMY_DOOR_PAGE,
   ACADEMY_DOOR_READY,
   ACADEMY_DOOR_WAIT_MS,
-  AGENT_DECOYS,
   AGENT_IN_SHORT,
-  AGENT_MISSES,
   AGENT_PARTS,
-  AGENT_ROUNDS,
   APP_BROKEN_LINE,
   APP_WHO_MAX,
   DOOR_BROKEN_LINE,
   DOOR_LINE,
   FIRST_APPS,
-  NEW_AGENT_BUILD,
   TALKING_AIS,
+  TERMINAL_HARNESSES,
   WAKE_AGAIN_LINE,
   WAKE_LINE,
-  agentIsBuilt,
   appIsForMe,
   appLine,
   appWho,
@@ -40,10 +35,7 @@ import {
   isMagicWord,
   keptName,
   keptPage,
-  nextAgentRound,
   pageInAnswer,
-  partsOn,
-  placeAgentPart,
   readAppOrder,
   readPlayEnd,
   readPlayPlace,
@@ -55,7 +47,6 @@ import {
   writePlayPlace,
   type AcademyPlayEnd,
   type AcademyPlayId,
-  type AgentDecoyId,
   type AgentPartId,
   type AppOrder,
 } from '../../lib/village/academy-play'
@@ -74,7 +65,7 @@ const FIGURE_CSS = `
 `
 
 /** The agent being built: what it still lacks is a dashed outline. Lines take the theme's ink. */
-export function AgentFigure({ parts, joke = null, jokeTick = 0 }: { parts: readonly AgentPartId[]; joke?: AgentDecoyId | null; jokeTick?: number }) {
+export function AgentFigure({ parts }: { parts: readonly AgentPartId[] }) {
   const on = (id: AgentPartId) => (parts.includes(id) ? 1 : 0)
   const awake = on('spirit') === 1
   return (
@@ -90,13 +81,6 @@ export function AgentFigure({ parts, joke = null, jokeTick = 0 }: { parts: reado
       {awake
         ? <><circle cx="100" cy="52" r="3.6" fill="currentColor" stroke="none" /><circle cx="120" cy="52" r="3.6" fill="currentColor" stroke="none" /><path d="M102 60q8 6 16 0" /></>
         : <path d="M96 52h8M116 52h8" opacity="0.5" />}
-      {joke === 'hat' && (
-        <g key={`hat-${jokeTick}`} className="play-part" data-on="1" data-joke="hat">
-          <path d="M84 36h52" stroke="#f59e0b" strokeWidth="4" />
-          <path d="M94 36 98 15h24l4 21Z" fill="#7c3aed" stroke="#f59e0b" strokeWidth="2.5" />
-          <path d="M96 30h28" stroke="#fbbf24" strokeWidth="3" />
-        </g>
-      )}
       <g key={`body${on('body')}`} className="play-part" data-on={on('body')}>
         <rect x="88" y="74" width="44" height="36" rx="9" stroke={on('body') ? '#4c9be8' : 'currentColor'} />
         <path d="M88 82 70 94M132 82l18 12M100 110v12M120 110v12" stroke={on('body') ? '#4c9be8' : 'currentColor'} />
@@ -108,15 +92,6 @@ export function AgentFigure({ parts, joke = null, jokeTick = 0 }: { parts: reado
       <g key={`keys${on('keys')}`} className="play-part" data-on={on('keys')}>
         <path d="M161 88a6 6 0 1 0-12 0 6 6 0 0 0 12 0zM155 94v17M155 104h6M155 111h5" stroke={on('keys') ? '#d39a1c' : 'currentColor'} />
       </g>
-      {joke === 'cake' && (
-        <g key={`cake-${jokeTick}`} className="play-part" data-on="1" data-joke="cake">
-          <path d="M148 100h34" stroke="currentColor" strokeWidth="2.5" />
-          <rect x="152" y="85" width="26" height="14" rx="3" fill="#f9a8d4" stroke="#be185d" strokeWidth="2" />
-          <path d="M152 90q6.5 4 13 0t13 0" stroke="#fff7ed" strokeWidth="2.2" />
-          <path d="M165 85v-8" stroke="#fbbf24" strokeWidth="2.5" />
-          <path className="play-flame" d="M165 69c1 3 3 4 3 6a3 3 0 0 1-6 0c0-2 2-3 3-6z" fill="#ff9b3d" stroke="#e0701a" strokeWidth="1.2" />
-        </g>
-      )}
     </svg>
   )
 }
@@ -142,13 +117,15 @@ function GiveLine({ line, ai, sent = false, sameTalk, code = null, anyTalk = fal
   const alone = carries || anyTalk
   useEffect(() => setState('idle'), [whole])
   const target = TALKING_AIS.find(item => item.id === ai)
-  const name = target?.name ?? 'your AI'
+  const harness = TERMINAL_HARNESSES.find(item => item.id === ai)
+  const name = target?.name ?? harness?.name ?? 'your AI'
   const copy = async () => {
     onCopy?.()
     const ok = await copyText(whole)
     // No clipboard here: the line is marked, so the visitor's own copy takes it.
     if (!ok && text.current) window.getSelection()?.selectAllChildren(text.current)
     if (ok) ding()
+    if (ok && harness && !sent) onOpened?.()
     setState(ok ? 'copied' : 'failed')
   }
   const copyFirst = state === 'idle' && !sent
@@ -161,6 +138,7 @@ function GiveLine({ line, ai, sent = false, sameTalk, code = null, anyTalk = fal
       ? state === 'copied'
         ? `Now go back to the conversation where ${name} ${sameTalk}, and paste it there.`
         : `It goes into the same conversation, where ${name} ${sameTalk}.`
+      : harness ? `Start ${name} in an empty folder in your terminal. Paste this request there, then bring the HTML back here.`
       : 'Paste the line in your AI, send it, then come back here.'
   return (
     <div className="flex flex-col gap-2">
@@ -200,59 +178,6 @@ function PickAi({ onPick }: { onPick: (id: string) => void }) {
         ))}
       </div>
       <p className="text-[12.5px]">Never used one? Take the first. If you have one already, take yours.</p>
-    </>
-  )
-}
-
-function BuildAgent({ onWin }: { onWin: () => void }) {
-  const [build, setBuild] = useState(NEW_AGENT_BUILD)
-  const [joke, setJoke] = useState<AgentDecoyId | null>(null)
-  const [jokeTick, setJokeTick] = useState(0)
-  const jokeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => () => { if (jokeTimer.current) clearTimeout(jokeTimer.current) }, [])
-  const parts = partsOn(build)
-  const round = AGENT_ROUNDS[Math.min(build.round, AGENT_ROUNDS.length - 1)]
-  const last = build.round === AGENT_ROUNDS.length - 1
-  const place = (id: AgentPartId | AgentDecoyId) => {
-    const next = placeAgentPart(build, id)
-    if (next.shown && !build.shown) ding()
-    if (jokeTimer.current) { clearTimeout(jokeTimer.current); jokeTimer.current = null }
-    if (!next.shown && (id === 'hat' || id === 'cake')) {
-      setJoke(id)
-      setJokeTick(value => value + 1)
-      jokeTimer.current = setTimeout(() => { setJoke(null); jokeTimer.current = null }, 2600)
-    } else {
-      setJoke(null)
-    }
-    setBuild(next)
-  }
-  const goOn = () => {
-    if (jokeTimer.current) { clearTimeout(jokeTimer.current); jokeTimer.current = null }
-    setJoke(null)
-    const next = nextAgentRound(build)
-    if (agentIsBuilt(next)) onWin()
-    else setBuild(next)
-  }
-  const has = (id: AgentPartId | AgentDecoyId) => parts.some(part => part === id)
-  return (
-    <>
-      <AgentFigure parts={parts} joke={joke} jokeTick={jokeTick} />
-      <Say>{build.shown ? round.works : round.trouble}</Say>
-      {build.shown ? (
-        <KitButton autoFocus variant="primary" data-play-next className="min-h-[46px] w-full" onClick={goOn}>{last ? 'Let it run' : 'Go on'}</KitButton>
-      ) : (
-        <>
-          <p role="status" className="text-[12.5px] font-bold">{build.missed ? AGENT_MISSES[build.missed] : 'Which part does it need?'}</p>
-          <div className="grid grid-cols-3 gap-2">
-            {[...AGENT_PARTS, ...AGENT_DECOYS].map(part => (
-              <KitButton key={part.id} data-play-part={part.id} disabled={has(part.id)} className="min-h-[52px] w-full" onClick={() => place(part.id)}>
-                {part.name}
-                <span className="block whitespace-nowrap text-[11px] font-normal normal-case tracking-normal">{has(part.id) ? 'has it' : part.hint}</span>
-              </KitButton>
-            ))}
-          </div>
-        </>
-      )}
     </>
   )
 }
@@ -424,7 +349,16 @@ function BuildDoor({ onWin, reward }: { onWin: () => void; reward: ReactNode }) 
       </>
     )
   }
-  if (!place.ai) return <PickAi onPick={ai => move({ ai, step: 0 })} />
+  if (!place.ai) return (
+    <>
+      <Say>Which tool will build your door in the terminal?</Say>
+      {TERMINAL_HARNESSES.map(tool => (
+        <KitButton key={tool.id} data-play-harness={tool.id} className="min-h-[44px] w-full" onClick={() => move({ ai: tool.id, step: 0 })}>
+          {tool.name}
+        </KitButton>
+      ))}
+    </>
+  )
   if (place.step < 2) {
     const sent = place.step === 1
     const retry = sent && !broken && !code && !preview
@@ -629,168 +563,6 @@ function KeepIt({ page, gift: { name, mine, quiet }, compact }: { page: string; 
 
 type RaceProps = { reward: ReactNode; onWin: (prize: RacePrize) => void }
 
-/** A silent scene made on this device. The take only starts when the director asks. */
-function DirectFilm({ reward, onWin }: RaceProps) {
-  const [world, setWorld] = useState<FilmWorld>('ice')
-  const [rescue, setRescue] = useState<FilmRescue>('ship')
-  const [take, setTake] = useState(0)
-  const [loaded, setLoaded] = useState(false)
-  const [finished, setFinished] = useState(false)
-  const finish = useRef(onWin)
-  useEffect(() => { finish.current = onWin }, [onWin])
-  useEffect(() => {
-    if (!take || !loaded) return
-    const timer = setTimeout(() => {
-      setFinished(true)
-      if (take === 1) finish.current({
-        page: signalFile(world, rescue), name: `homeward-${world}-${rescue}.html`, art: signalFilm(world, rescue, false),
-        caption: `Homeward · ${rescue === 'ship' ? 'Saucer' : 'Sky whale'}`,
-      })
-    }, FILM_SECONDS * 1000)
-    return () => clearTimeout(timer)
-  }, [take, loaded, world, rescue])
-  const show = (next: number) => { setLoaded(false); setFinished(false); setTake(next) }
-  if (reward && !take) return <>{reward}</>
-  const svg = signalFilm(world, rescue, take > 0)
-  const caption = `A robot signals a ${rescue === 'ship' ? 'flying saucer' : 'sky whale'} over ${world === 'ice' ? 'ice peaks' : 'red dunes'}.`
-  return (
-    <>
-      {!take && <Say>A robot is stranded. Give Tyler two directions for a seven-second rescue film.</Say>}
-      {/* A static or animated SVG generated entirely from the two fixed choices. */}
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img key={take} data-film-shot={take} className="block w-full rounded-lg" width={512} height={296}
-        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}#take${take}`} alt={caption} onLoad={() => setLoaded(true)} />
-      {take === 0 ? (
-        <>
-          <fieldset>
-            <legend className="mb-1 text-[13px] font-bold">Where are we?</legend>
-            <div className="grid grid-cols-2 gap-2">
-              {(['ice', 'sand'] as const).map(item => (
-                <KitButton key={item} data-film-world={item} className="min-h-[46px] whitespace-normal" aria-pressed={world === item}
-                  variant={world === item ? 'primary' : 'plain'} onClick={() => setWorld(item)}>{item === 'ice' ? 'Ice peaks' : 'Red dunes'}</KitButton>
-              ))}
-            </div>
-          </fieldset>
-          <fieldset>
-            <legend className="mb-1 text-[13px] font-bold">Who answers the signal?</legend>
-            <div className="grid grid-cols-2 gap-2">
-              {(['ship', 'whale'] as const).map(item => (
-                <KitButton key={item} data-film-rescue={item} className="min-h-[46px] whitespace-normal" aria-pressed={rescue === item}
-                  variant={rescue === item ? 'primary' : 'plain'} onClick={() => setRescue(item)}>{item === 'ship' ? 'Saucer' : 'Sky whale'}</KitButton>
-              ))}
-            </div>
-          </fieldset>
-          <KitButton data-film-roll variant="primary" className="min-h-[48px] w-full" onClick={() => { ding(); show(1) }}>Roll camera</KitButton>
-        </>
-      ) : (
-        <>
-          <p role="status" className="text-[13px]">{finished ? 'Homeward · A film by you and Tyler' : 'Now playing · Homeward'}</p>
-          {finished && <button type="button" className="min-h-[36px] underline" data-film-replay onClick={() => show(take + 1)}>Watch again</button>}
-          {!reward && <button type="button" className="min-h-[36px] underline" data-film-edit onClick={() => show(0)}>Change the scene</button>}
-          {reward}
-        </>
-      )}
-    </>
-  )
-}
-
-function MakePoster({ reward, onWin }: RaceProps) {
-  const [title, setTitle] = useState('Moon Run')
-  const [created, setCreated] = useState(false)
-  const [night, setNight] = useState(true)
-  const [picked, setPicked] = useState<PosterDetailId[]>([])
-  const [triedPrint, setTriedPrint] = useState(false)
-  if (reward && !created) return <>{reward}</>
-  const name = title.trim()
-  const count = Array.from(name).length
-  const empty = count === 0
-  const tooLong = count > RACE_TITLE_MAX
-  const check = posterDetailFeedback(picked)
-  const canPrint = count > 0 && !tooLong && check.ok
-  const art = racePoster(name, night, {
-    showDock: picked.includes('dock'),
-    showTime: picked.includes('time'),
-    extraStars: picked.includes('stars'),
-    cheerBanner: picked.includes('banner'),
-  })
-  const toggleDetail = (id: PosterDetailId) => {
-    setTriedPrint(false)
-    setPicked(current => {
-      if (current.includes(id)) return current.filter(item => item !== id)
-      return current.length >= 2 ? [current[1], id] : [...current, id]
-    })
-  }
-  return (
-    <>
-      {!reward && (
-        <Say>
-          You’re throwing a race on the moon. Name it, then have Creator — an agent who designs pictures and posts — make the invitation.
-        </Say>
-      )}
-      {/* The same SVG goes into the file and the preview. */}
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img data-race-art className="block w-full rounded-md" width={640} height={424}
-        alt={`${name || 'Moon Run'} · ${picked.includes('dock') ? 'Meet at dock 7' : 'Meeting dock missing'} ${picked.includes('time') ? (night ? 'at 22:00' : 'at 05:00') : 'time missing'}.`}
-        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(art)}`} />
-      {reward || (
-        <>
-          <div className="grid grid-cols-2 gap-2">
-            {(['Sunrise', 'Night'] as const).map(time => (
-              <KitButton key={time} aria-pressed={night === (time === 'Night')} data-race-time={time}
-                variant={night === (time === 'Night') ? 'primary' : 'plain'} className="min-h-[46px]"
-                onClick={() => setNight(time === 'Night')}>{time}</KitButton>
-            ))}
-          </div>
-          <fieldset className="flex flex-col gap-1.5">
-            <legend className="mb-1 text-[13px] font-bold">Which two details must a guest find on the invitation?</legend>
-            <div className="grid grid-cols-2 gap-2">
-              {POSTER_DETAILS.map(item => {
-                const on = picked.includes(item.id)
-                return (
-                  <KitButton
-                    key={item.id}
-                    data-race-detail={item.id}
-                    aria-pressed={on}
-                    variant={on ? 'primary' : 'plain'}
-                    className="min-h-[50px] whitespace-normal"
-                    onClick={() => toggleDetail(item.id)}
-                  >
-                    {item.label}
-                    <span className="block text-[11px] font-normal normal-case tracking-normal">{item.hint}</span>
-                  </KitButton>
-                )
-              })}
-            </div>
-            {(picked.length > 0 || triedPrint) && (
-              <p role="status" data-race-detail-feedback className="text-[12.5px] font-bold leading-snug">
-                {check.message}
-              </p>
-            )}
-          </fieldset>
-          <form className="flex flex-col gap-3" onSubmit={event => {
-            event.preventDefault()
-            if (!canPrint) { setTriedPrint(true); return }
-            setCreated(true)
-            onWin({ page: printArt(art), name: night ? 'moon-race-night.html' : 'moon-race-dawn.html', art, caption: name })
-          }}>
-            <KitTextField size="large" data-race-name autoComplete="off" value={title} aria-invalid={tooLong || empty}
-              label={count >= RACE_TITLE_MAX - 6 ? `Name the race · ${count}/${RACE_TITLE_MAX}` : 'Name the race'}
-              hint={
-                tooLong
-                  ? <span role="alert">Shorten the name to {RACE_TITLE_MAX} characters.</span>
-                  : empty
-                    ? <span role="alert" data-race-empty-hint>Type a name for your race to finish the poster.</span>
-                    : undefined
-              }
-              onFocus={event => event.currentTarget.select()} onChange={(event: { target: { value: string } }) => setTitle(event.target.value)} />
-            <KitButton type="submit" data-race-print disabled={!canPrint} variant="primary" className="w-full min-h-[48px]">Finish my poster</KitButton>
-          </form>
-        </>
-      )}
-    </>
-  )
-}
-
 function CheckSlips({ reward, onWin, round }: RaceProps & { round: number }) {
   const [picked, setPicked] = useState<number[]>([])
   const [left, right] = picked
@@ -825,7 +597,7 @@ function CheckSlips({ reward, onWin, round }: RaceProps & { round: number }) {
       {reward || (corrected !== null ? (
         <>
           <Say>The numbers match. You caught the second copy of {receipts[left].ref}.</Say>
-          <KitButton data-file-total className="w-full min-h-[48px]" variant="primary" onClick={() => onWin(marketPrint(corrected, racePrize('firstposter')?.caption))}>File {corrected} coins</KitButton>
+          <KitButton data-file-total className="w-full min-h-[48px]" variant="primary" onClick={() => onWin(marketPrint(corrected))}>File {corrected} coins</KitButton>
         </>
       ) : (
         <Say>{picked.length === 2 ? 'Different receipt numbers. The price can match even when the purchases are different. Tap any slip to start a new pair.'
@@ -892,7 +664,7 @@ function NightMarket({ reward, onWin }: RaceProps) {
                 <>
                   <Say>“My stall is in the shade. How can I tell if this will work here?”</Say>
                   <KitButton data-offer="promise" className="min-h-[54px] w-full whitespace-normal" onClick={() => setOffer('promise')}>Promise all-night light</KitButton>
-                  <KitButton data-offer="trial" className="min-h-[54px] w-full whitespace-normal" onClick={() => { setOffer('trial'); onWin(marketPrint(undefined, racePrize('firstposter')?.caption)) }}>Try it on the roof until closing</KitButton>
+                  <KitButton data-offer="trial" className="min-h-[54px] w-full whitespace-normal" onClick={() => { setOffer('trial'); onWin(marketPrint()) }}>Try it on the roof until closing</KitButton>
                   {offer === 'promise' && <Say>“Have you tried that here? I want to see it work first.”</Say>}
                 </>
               ) : (
@@ -913,19 +685,14 @@ function NightMarket({ reward, onWin }: RaceProps) {
 }
 
 const STEP_LABELS: Record<string, string> = {
-  firstposter: 'A poster for a moon race',
   firstaudit: 'A mystery in four receipts',
   firstmatch: 'A sale at the night market',
   firstapp: 'An app for a friend',
-  firstfilm: 'A seven-second rescue film',
 }
 
 const WON: Record<AcademyPlayId, { head: string; text: string }> = {
-  firstposter: { head: 'Your poster is ready.', text: 'Your invitation shows the race time and meeting place.' },
   firstaudit: { head: 'Sally counted it once.', text: 'Matching receipt numbers caught a duplicate that the price alone could not.' },
   firstmatch: { head: '“I’ll take it!”', text: 'At closing time the stall lit up. You answered a doubt by offering a trial.' },
-  firstfilm: { head: 'Your film is ready.', text: 'You chose the setting and cast. Try changing just one to see what it does to the story.' },
-  agent101: { head: 'All four are in.', text: 'This one was a toy. But spirit, body, keys, home: every real agent is made of these four. Now wake up a real one.' },
   spirit: { head: 'It is awake.', text: 'You gave an order and it was carried out to the last letter. That is all there is to talking to an agent.' },
   body: { head: 'You just built something.', text: 'You asked for a door, tried it and changed it.' },
   firstapp: { head: 'Your first app.', text: 'You said what it is and who it is for, and an agent built it. That is how a Builder works.' },
@@ -939,8 +706,6 @@ const NEARLY = { head: 'It is awake, and it makes mistakes.', text: 'It answered
 
 /** Only the checklist survives a page reload. A past win must never promise a missing prize. */
 const AFTER_RELOAD: Record<RaceGame, string> = {
-  firstposter: 'You can design another poster.',
-  firstfilm: 'You can direct another film.',
   firstaudit: 'You can check new receipts.',
   firstmatch: 'You can visit the market again.',
 }
@@ -958,9 +723,9 @@ export interface AcademyPlayProps {
   next: { title: string; open: () => void; website?: boolean } | null
   /** After the third: the agents a visitor can go on to build. */
   paths: ReadonlyArray<{ lane: string; name: string; what: string; skillId: string; open: () => void }>
-  /** Local Oasis games count ("Games: 2 of 5" / "All five games done"), kept distinct from real-agent XP/levels. */
+  /** Local Oasis games count ("Games: 1 of 2" / "All games done"), kept distinct from real-agent XP/levels. */
   gameProgress?: { done: number; total: number }
-  /** Local Oasis finale: opens the Summon window after all five practice games are complete. */
+  /** Local Oasis finale: opens the Summon window after both practice games are complete. */
   onSummon?: () => void
 }
 
@@ -1018,14 +783,14 @@ export function AcademyPlay({ skillId, trainee, xp, done, onDone, next, paths, g
           )}
         </>
       )}
-      {(skillId === 'agent101' || skillId === 'spirit') && <AgentFigure parts={['spirit', 'body', 'keys', 'home']} />}
+      {skillId === 'spirit' && <AgentFigure parts={['spirit', 'body', 'keys', 'home']} />}
       <div role="status">
         <p className="text-[21px] font-bold leading-tight">{said.head}</p>
         <Say>{said.text}</Say>
       </div>
       {gameProgress ? (
         <KitProgress
-          label={gameProgress.done >= gameProgress.total ? 'All five games done' : `Games: ${gameProgress.done} of ${gameProgress.total}`}
+          label={gameProgress.done >= gameProgress.total ? 'All games done' : `Games: ${gameProgress.done} of ${gameProgress.total}`}
           value={gameProgress.done}
           max={Math.max(1, gameProgress.total)}
           format={() => ''}
@@ -1075,7 +840,7 @@ export function AcademyPlay({ skillId, trainee, xp, done, onDone, next, paths, g
             </KitButton>
           )}
           <button type="button" data-play-again className="min-h-[44px] text-[13px] underline" onClick={replay}>
-            {game === 'firstaudit' ? 'Check new receipts' : game === 'firstfilm' ? 'Direct another film' : game === 'firstposter' ? 'Design another' : 'Try the sale again'}
+            {game === 'firstaudit' ? 'Check new receipts' : 'Try the sale again'}
           </button>
         </>
       ) : next ? (
@@ -1094,12 +859,10 @@ export function AcademyPlay({ skillId, trainee, xp, done, onDone, next, paths, g
     <div data-academy-play={skillId} data-play-won={won || undefined} className="flex flex-col gap-3">
       {game && round > 0 && !won && <p className="text-[13px]">Just for fun · No extra XP</p>}
       {skillId === 'body' ? <BuildDoor key={round} reward={reward} onWin={() => win()} />
-        : skillId === 'firstposter' ? <MakePoster key={round} reward={reward} onWin={finish} />
         : skillId === 'firstaudit' ? <CheckSlips key={round} round={round} reward={reward} onWin={finish} />
         : skillId === 'firstmatch' ? <NightMarket key={round} reward={reward} onWin={finish} />
-        : skillId === 'firstfilm' ? <DirectFilm key={round} reward={reward} onWin={finish} />
         : skillId === 'firstapp' ? <BuildApp key={round} reward={reward} waiting={round === 0 ? waiting : null} onWin={order => win('won', order)} />
-        : reward || (skillId === 'agent101' ? <BuildAgent onWin={() => win()} /> : <WakeAgent onWin={win} />)}
+        : reward || <WakeAgent onWin={win} />}
     </div>
   )
 }

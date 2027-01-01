@@ -85,11 +85,11 @@ export function parseStudioRules(text: unknown): StudioRules {
     }
     const station = m ? stationNamed(m[1]) : null
     if (m && station) {
-      if (station.noAuto) { out.unread.push(`${m[1].trim()}: the ${station.label} station is only set at the station itself`); continue }   // never a note either
+      if (station.key === 'upload') { out.unread.push(`${m[1].trim()}: the ${station.label} station is only set at the station itself`); continue }   // never a note either
       const value = stationWritten(station, m[2])
       if (value) out.stations[station.key] = value
       else {
-        out.unread.push(`${m[1].trim()}: ${m[2].trim()} (${station.label} takes ${['on', 'off', 'auto', ...station.details].join(', ')})`)
+        out.unread.push(`${m[1].trim()}: ${m[2].trim()} (${station.label} takes ${['on', 'off', ...(station.noAuto ? [] : ['auto']), ...station.details].join(', ')})`)
         out.notes.push(raw.trimEnd())      // not a setting it can read, so it reaches the agent as his words
       }
       continue
@@ -136,7 +136,7 @@ export function rulesTemplate(): string {
     '# The Studio\'s rules. The video agent reads this file at every Make Video.',
     '# One setting per line, "name: value". Anything else is your notes. Lines starting with # are comments.',
     'recording: ',
-    ...STUDIO_STATIONS.filter(s => !s.noAuto).map(s => `# ${s.key}: ${['on', 'off', 'auto', ...s.details].join(' | ')}`),
+    ...STUDIO_STATIONS.filter(s => s.key !== 'upload').map(s => `# ${s.key}: ${['on', 'off', ...(s.noAuto ? [] : ['auto']), ...s.details].join(' | ')}`),
     'notes:',
     '',
   ].join('\n')

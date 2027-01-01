@@ -1,6 +1,4 @@
-// ░▒▓ LOCAL ACADEMY PLAY — Agent 101 and the four little games on the local Oasis ▓▒░
-// Browser-only play state for the five self-contained lessons in AcademyPlay.tsx:
-//   agent101 (Build your first agent) + firstfilm, firstposter, firstaudit, firstmatch.
+// Local Academy practice games.
 // Strictly excludes body (secret door) and firstapp (first app), which run AI-written HTML in a frame
 // and wait for Hacker's local-origin review before ever mounting on the local address.
 // Progress stays strictly in browser storage and never marks a skill on any of the owner's real agents.
@@ -44,11 +42,8 @@ const LOCAL_PLAY_BY_ID = new Map<LocalPlayId, AcademySkill>(
     .map(skill => [skill.id as LocalPlayId, skill]),
 )
 
-/** Browser-practice XP per local game: finishing all five totals 100 XP and reaches Apprentice in any order. */
+/** Browser-practice XP per local game. */
 const LOCAL_PLAY_XP: Record<LocalPlayId, number> = {
-  agent101: 20,
-  firstfilm: 20,
-  firstposter: 20,
   firstaudit: 20,
   firstmatch: 20,
 }
@@ -58,7 +53,7 @@ export const LOCAL_PLAY_SKILLS: readonly AcademySkill[] = LOCAL_PLAY_IDS
   .filter((skill): skill is AcademySkill => Boolean(skill))
   .map(skill => ({ ...skill, xp: LOCAL_PLAY_XP[skill.id as LocalPlayId] ?? skill.xp }))
 
-/** Browser-only practice XP for AcademyPlay (all five together reach Apprentice at 100 XP). */
+/** Browser-only practice XP for AcademyPlay. */
 export function localPlayXp(skillId: LocalPlayId): number {
   return LOCAL_PLAY_XP[skillId] ?? LOCAL_PLAY_BY_ID.get(skillId)?.xp ?? 20
 }
@@ -82,8 +77,8 @@ export function withLocalPlaySkills(content: AcademyContent | null): AcademyCont
 }
 
 /**
- * Resolve the skill for an open local sheet: server set first, else one of the five safe
- * local playable lessons (so "Next game" works seamlessly even from the 30-skill starter set).
+ * Resolve the skill for an open local sheet: server set first, else one of the two safe
+ * local playable lessons (so "Next game" works even from the starter set).
  */
 export function resolveLocalSheetSkill(content: AcademyContent | null, skillId: string | null): AcademySkill | null {
   if (!skillId) return null
@@ -103,17 +98,16 @@ export function localPlayBrowserTrainee(
 /**
  * Visual look on the local wheel:
  * - Non-playable skills always follow the real agent (`nodeLook`).
- * - The four client-only games reflect browser practice (`played`) since real agents never hold them.
- * - Agent 101 follows the real agent when one is picked, and reflects browser practice when no agent is picked.
+ * - The two client-only games reflect browser practice (`played`) since real agents never hold them.
  */
 export function localPlayNodeLook(
   trainee: AcademyTraineeView | null,
   skill: AcademySkill,
   played: ReadonlySet<string>,
+  onDevice = false,
 ): AcademyNodeLook {
   if (isLocalGame(skill.id)) return played.has(skill.id) ? 'verified' : 'available'
-  if (skill.id === 'agent101' && !trainee) return played.has('agent101') ? 'verified' : 'available'
-  return nodeLook(trainee, skill)
+  return nodeLook(trainee, skill, onDevice)
 }
 
 /** Unplayed safe games formatted for AcademyPlay's `paths` prop (drives the primary "Next game" button). */
@@ -138,19 +132,13 @@ export function localPlayPaths(
     })
 }
 
-/** What "Next:" opens after finishing Agent 101 (or all four games) locally. */
+/** Continue to the other practice game if it has not been played. */
 export function localPlayNext(
   currentId: LocalPlayId,
   played: ReadonlySet<string>,
   preferredLane: string | null,
   onOpen: (skillId: LocalPlayId) => void,
 ): { title: string; open: () => void } | null {
-  if (currentId === 'agent101') {
-    const target = orderedLocalGames(preferredLane).find(id => !played.has(id))
-    return target ? { title: ACADEMY_PLAY_TITLES[target].title, open: () => onOpen(target) } : null
-  }
-  if (!played.has('agent101')) {
-    return { title: ACADEMY_PLAY_TITLES.agent101.title, open: () => onOpen('agent101') }
-  }
-  return null
+  const target = orderedLocalGames(preferredLane).find(id => id !== currentId && !played.has(id))
+  return target ? { title: ACADEMY_PLAY_TITLES[target].title, open: () => onOpen(target) } : null
 }

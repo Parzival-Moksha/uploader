@@ -145,6 +145,19 @@ function runAsync(command, argv, options = {}) {
   })
 }
 
+/** A small helper step: `input` on its stdin, no words of its own on the screen. Its exit code; 1 when it cannot run or takes over a minute. */
+function quietly(command, argv, input) {
+  return new Promise((resolve) => {
+    // CHECKPOINT_DISABLE: Prisma then asks nobody on the internet for a newer Prisma, and leaves no process behind for it.
+    const child = spawn(command, argv, { cwd: HOME, env: { ...process.env, CHECKPOINT_DISABLE: '1' }, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, timeout: 60_000 })
+    if (child.pid) { stepChildren.add(child.pid); child.on('exit', () => stepChildren.delete(child.pid)) }
+    child.on('error', () => resolve(1))
+    child.on('exit', (code) => resolve(code ?? 1))
+    child.stdin.on('error', () => { /* it ended before it read: its exit code says so */ })
+    child.stdin.end(input)
+  })
+}
+
 /**
  * Whether a failed package install looks like a download that broke off (1 Dec: on GitHub's clean Mac ffmpeg-static's
  * own download of its binary got status 618 and the whole first start stopped), not a real problem: then it is worth
@@ -259,6 +272,44 @@ export function databaseFile(envText) {
   return path.isAbsolute(rel) ? rel : path.join(HOME, 'prisma', rel)
 }
 
+/**
+ * A whole copy of the database file `db` at `copy`, before an update touches it. The newest changes stand in a second
+ * file beside it, `<db>-wal`, until SQLite folds them in (the page turns that on: src/lib/db.ts), and an Oasis stopped
+ * for an update leaves them there; so that file is copied too, under the copy's own name, where SQLite looks for it.
+ * (`-journal` is the same for a database without it.)
+ * Until both are whole they stand under another name: a file called a copy is one (Sol Reviewer). '': it is made. Else
+ * why not, in a few words, and nothing of it is left.
+ */
+export async function copyDatabase(db, copy, { tries = 20, waitMs = 250 } = {}) {
+  const parts = ['-wal', '-journal', ''] // the database file last: its name is there only once the rest is
+  const unfinished = `${db}.unfinished-copy`
+  const clear = (base) => { for (const part of parts) { try { fs.rmSync(base + part, { force: true }) } catch { /* held: not called a copy, and the next one clears it */ } } }
+  const look = () => parts.map((part) => { try { const s = fs.statSync(db + part); return `${s.size} ${s.mtimeMs}` } catch { return '' } }).join('|')
+  let why = ''
+  for (let attempt = 0; attempt < tries; attempt++) {
+    if (attempt) await sleep(waitMs)
+    clear(unfinished)
+    try {
+      const before = look()
+      const made = []
+      for (const part of parts) {
+        try { fs.copyFileSync(db + part, unfinished + part); made.push(part) } catch (error) { if (!part || error?.code !== 'ENOENT') throw error }
+      }
+      if (look() !== before) { why = 'another program keeps writing to it'; continue }
+      for (const part of made) fs.renameSync(unfinished + part, copy + part)
+      return ''
+    } catch (error) {
+      why = String(error?.message || error).split('\n')[0]
+      clear(copy)
+    }
+  }
+  clear(unfinished)
+  return why || 'it could not be read'
+}
+
+/** The files a database copy is made of: one, or two while its newest changes still stand in their own file. */
+const copyFiles = (copy) => [copy, `${copy}-wal`, `${copy}-journal`].filter((file) => fs.existsSync(file))
+
 function readEnvFile() {
   try { return fs.readFileSync(path.join(HOME, '.env'), 'utf8') } catch { return '' }
 }
@@ -348,6 +399,49 @@ export function buildNodeOptions(current = process.env.NODE_OPTIONS || '', total
 const roomDir = () => path.join(HOME, 'packages', 'oasis-room-server')
 const roomNeedsPackages = () => SLIM && fs.existsSync(path.join(roomDir(), 'pnpm-lock.yaml')) && !fs.existsSync(path.join(roomDir(), 'node_modules', 'tsx', 'package.json'))
 
+/**
+ * A finished build has its source stamp, written last; BUILD_ID alone is no proof, Next writes it midway. A stamp that
+ * cannot be read was cut off while it was written, and one that names another BUILD_ID belongs to another build. Stamps
+ * from before 1 Jan 2027 name none: readable is enough there.
+ */
+function buildIsWhole(dist) {
+  try {
+    const id = fs.readFileSync(path.join(dist, 'BUILD_ID'), 'utf8').trim()
+    const made = JSON.parse(fs.readFileSync(path.join(dist, 'oasis-source.json'), 'utf8'))
+    return !!id && typeof made?.fingerprint === 'string' && (made.buildId === undefined || made.buildId === id)
+  } catch { return false }
+}
+
+/** The stamp of a build that is done: it gets its name only when it is whole on the disk. */
+function stampBuild(fingerprint) {
+  const buildId = fs.readFileSync(path.join(HOME, '.next', 'BUILD_ID'), 'utf8').trim()
+  const unfinished = `${SOURCE_STAMP}.unfinished`
+  fs.writeFileSync(unfinished, JSON.stringify({ version: oasisVersion(), fingerprint, buildId, builtAt: new Date().toISOString() }, null, 2), { flush: true })
+  fs.renameSync(unfinished, SOURCE_STAMP)
+}
+
+/**
+ * A build that was stopped halfway (the window closed, the computer off, the installer's time limit) leaves the build
+ * before it in .next-previous and at most a half one in .next: the whole one goes back (buildIsWhole tells them apart).
+ * 'back': it is back. '': there was nothing to put back. 'blocked': something holds the half build's files, and the
+ * whole one waits where it is; no new build may start then, it would take the half one for the one to keep.
+ */
+export function putPreviousBuildBack(home = HOME, { tries = 12 } = {}) {
+  const next = path.join(home, '.next')
+  const previous = path.join(home, '.next-previous')
+  if (!fs.existsSync(path.join(previous, 'BUILD_ID')) || buildIsWhole(next)) return ''
+  for (let attempt = 0; attempt < tries; attempt++) {
+    // A build stopped a moment ago can hold its files a little longer (Windows). Waiting here keeps everything else still.
+    if (attempt) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250)
+    try {
+      fs.rmSync(next, { recursive: true, force: true })
+      fs.renameSync(previous, next)
+      return 'back'
+    } catch { /* again; if it never works, the next start tries */ }
+  }
+  return 'blocked'
+}
+
 /** The steps a first start still has to take, in order (each is skipped once done). */
 function setupPlan(fingerprint = SLIM ? sourceFingerprint() : '') {
   const plan = []
@@ -357,7 +451,7 @@ function setupPlan(fingerprint = SLIM ? sourceFingerprint() : '') {
   if (!fs.existsSync(databaseFile(readEnvFile()))) plan.push('database')
   else if (SLIM && schemaPushNeeded()) plan.push('migrate')
   if (roomNeedsPackages() || (SLIM && fs.existsSync(path.join(roomDir(), 'node_modules')) && stale(roomDir(), 'lock', path.join(roomDir(), 'pnpm-lock.yaml')))) plan.push('party')
-  if (SLIM && (!fs.existsSync(path.join(HOME, '.next', 'BUILD_ID')) || readStamp()?.fingerprint !== fingerprint)) plan.push('build')
+  if (SLIM && (!buildIsWhole(path.join(HOME, '.next')) || readStamp()?.fingerprint !== fingerprint)) plan.push('build')
   return plan
 }
 
@@ -370,6 +464,9 @@ function updateFrom(plan) {
 
 /** First run: packages, the .env file, the database, and (slim) the build. Each step is skipped once done. */
 async function setup() {
+  const before = SLIM ? putPreviousBuildBack() : ''
+  if (before === 'blocked') return fail(`The last build was stopped before it was done, and the one before it could not be put back: another program holds files in ${path.join(HOME, '.next')}. It is safe in ${PREVIOUS_BUILD}. Close that program (or restart the computer) and start again.`)
+  if (before) say('The last build was stopped before it was done; the one before it is back.')
   const fingerprint = SLIM ? sourceFingerprint() : ''
   const plan = setupPlan(fingerprint)
   const began = Date.now()
@@ -416,9 +513,15 @@ async function setup() {
   if (plan.includes('migrate')) {
     const db = databaseFile(readEnvFile())
     const copy = `${db}.before-${oasisVersion() || 'update'}-${Date.now()}`
-    fs.copyFileSync(db, copy)
-    const code = await step(plan, 'migrate', () => runAsync(process.execPath, [prisma, 'db', 'push', '--skip-generate']))
-    if (code !== 0) return fail(`Your database could not be brought up to this version without losing data, so it was left as it was (a copy is in ${copy}). Nothing else changed in it; report this at https://github.com/Parzival-Moksha/uploader/issues.`)
+    const noCopy = await copyDatabase(db, copy)
+    if (noCopy) return fail(`No safe copy of your database could be made (${noCopy}), so it was left as it was and the update stopped. Close what else may be using it (another Oasis, a database viewer) and start again.`)
+    const code = await step(plan, 'migrate', async () => {
+      // The copy becomes one file again (SQLite folds the second one in), so putting that one file back is enough.
+      // If that does not work, the two files together are still the whole database, and both are named below.
+      if (copyFiles(copy).length > 1) await quietly(process.execPath, [prisma, 'db', 'execute', '--stdin', '--url', `file:${copy.split(path.sep).join('/')}`], 'PRAGMA journal_mode=DELETE;')
+      return runAsync(process.execPath, [prisma, 'db', 'push', '--skip-generate'])
+    })
+    if (code !== 0) return fail(`Your database could not be brought up to this version without losing data, so it was left as it was (a copy is in ${copyFiles(copy).join(' and ')}). Nothing else changed in it; report this at https://github.com/Parzival-Moksha/uploader/issues.`)
     fs.writeFileSync(`${db}.schema.sha1`, fileSha1(path.join(HOME, 'prisma', 'schema.prisma')))
     done.push('database update')
   }
@@ -447,7 +550,7 @@ async function setup() {
   if (plan.includes('build')) {
     // The build that runs today stays beside until the new one is built: a failed rebuild gives it back.
     const next = path.join(HOME, '.next')
-    const kept = fs.existsSync(path.join(next, 'BUILD_ID'))
+    const kept = buildIsWhole(next) // half a build is nothing to go back to
     if (kept) {
       fs.rmSync(PREVIOUS_BUILD, { recursive: true, force: true })
       fs.renameSync(next, PREVIOUS_BUILD)
@@ -468,7 +571,7 @@ async function setup() {
       }
       return fail('The build failed twice. Look at the lines above for why, and start the Oasis again.')
     }
-    fs.writeFileSync(SOURCE_STAMP, JSON.stringify({ version: oasisVersion(), fingerprint, builtAt: new Date().toISOString() }, null, 2))
+    stampBuild(fingerprint)
     fs.rmSync(PREVIOUS_BUILD, { recursive: true, force: true })
     done.push('build')
   }
@@ -850,9 +953,11 @@ async function installedStart() {
     }
     return r.exit
   }
+  // A stopped build gives back the one before it, so the Oasis that ran before still starts.
+  const stopStep = () => { for (const pid of stepChildren) killTree(pid); if (SLIM) putPreviousBuildBack() }
   // Anything thrown later, outside start's own awaits: still one sentence, never a stack trace.
   // The step running then (a build, an install) stops too, as at the time limit (Merge Goat's LOW on 7124b4b9).
-  const thrown = (error) => { for (const pid of stepChildren) killTree(pid); process.exit(ended({ error })) }
+  const thrown = (error) => { stopStep(); process.exit(ended({ error })) }
   process.on('uncaughtException', thrown)
   process.on('unhandledRejection', thrown)
   let timer
@@ -860,10 +965,10 @@ async function installedStart() {
   try {
     const code = await Promise.race([start(), limit])
     // Out of time: the step still running (a build, an install) stops too, so the next try does not meet it half-done.
-    if (code === 'timeout') for (const pid of stepChildren) killTree(pid)
+    if (code === 'timeout') stopStep()
     return ended(code)
   } catch (error) {
-    for (const pid of stepChildren) killTree(pid)
+    stopStep()
     return ended({ error })
   } finally {
     clearTimeout(timer)

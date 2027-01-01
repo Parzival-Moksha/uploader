@@ -18,6 +18,7 @@ export const STATION_SKILLS: Readonly<Record<string, string>> = {
   'Studio · Illustration': 'imagegen',
   'Studio · Ai voice': 'aivoice',
   'Studio · Upload text': 'uploadtext',
+  'Studio · Upload': 'youtube',
   'Studio · Shorts': 'shorts',
   'Studio · Transcription': 'transcription',
   'Studio · Diarization': 'diarization',
@@ -45,6 +46,7 @@ export const STATION_CONTROLS: Readonly<Record<string, string>> = {
   'Studio · Upload': 'studio-upload',
   'Studio · Filler words': 'studio-fillers',
   'Studio · Pacing': 'studio-pacing',
+  'Studio · Cutting Pauses': 'studio-pacing',
 }
 
 export const PULSE_S = 0.42

@@ -9,6 +9,8 @@ import { useOasisStore } from '@/store/oasisStore'
 import { useInputManager } from '@/lib/input-manager'
 import { stationById, stationStatus } from '@/lib/studio/studio-ids'
 import { panelKindFor, quickNext, readPanel } from '@/lib/studio/station-panel'
+import { pauseLimit, pauseRows } from '@/lib/studio/pause-demo'
+import { AMOUNTS } from '@/lib/studio/sfx-tiles'
 import { matchesControl } from '@/lib/controls/keybindings'
 import { studioStationLocked } from '@/lib/studio/studio-locks'
 import { SHOW_SWITCH_ID } from '@/lib/studio/shows'
@@ -136,7 +138,16 @@ export function quickChangePanel(id: string): boolean {
   const current = object?.value
   const now = readPanel(kind, current, station.details)
   if (now.mode !== 'off' && now.mode !== 'auto' && typeof current === 'string') lastOn.set(id, current)
-  setPanelValue(id, quickNext(kind, current, lastOn.get(id) ?? null, station.details, Boolean(station.noAuto)))
+  // F follows the visible steps, including older saved millisecond settings.
+  if (station.key === 'pacing') {
+    const rows = pauseRows(now)
+    const next = rows[rows.findIndex(row => row.ms === pauseLimit(now)) + 1]
+    setPanelValue(id, next ? 'on:' + next.key : 'off')
+  } else if (station.key === 'sfx') {
+    const amount = now.mode === 'off' ? 'off' : now.choice || 'medium'
+    const next = AMOUNTS[AMOUNTS.findIndex(([key]) => key === amount) + 1]
+    setPanelValue(id, next ? 'on:' + next[0] : 'off')
+  } else setPanelValue(id, quickNext(kind, current, lastOn.get(id) ?? null, station.details, Boolean(station.noAuto)))
   playerPress()
   return true
 }

@@ -139,7 +139,14 @@ export function galleryStrips(
   view?: { eye: readonly [number, number, number]; visitor: readonly [number, number, number] },
 ): RailBox[] {
   if (!STRIP_LINEUPS.has(alignment)) return []
-  return GALLERY_STRIPS.filter(rail => {
+  // Keep the entry span, then extend the two strips to the last corridor board.
+  // Test visibility against the same boxes the stage actually mounts.
+  const strips = alignment !== 'straight-gallery' ? GALLERY_STRIPS : GALLERY_STRIPS.map(({ position, size }): RailBox => {
+    const near = position[2] + size[2] / 2
+    const far = boards.reduce((z, board) => Math.min(z, board.position[2] - 5), position[2] - size[2] / 2)
+    return { position: [position[0], position[1], (near + far) / 2], size: [size[0], size[1], near - far] }
+  })
+  return strips.filter(rail => {
     if (boards.some(board => railMeetsBoard(rail, board))) return false
     if (view && railBetweenCameraAndVisitor(rail, view.eye, view.visitor)) return false
     return true

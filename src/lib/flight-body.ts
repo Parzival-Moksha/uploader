@@ -1,6 +1,6 @@
 // The first-person flight camera sits at the visitor's eyes, which is inside the local body.
-// Hide that body for the draw, then put its own visibility back. A headset, a fade,
-// and a resting frame never call this with active.
+// Hide that body for the draw, then put its own visibility back. A headset never
+// calls this with active. A fade does only while Present holds the eye.
 
 export interface FlightBody {
   visible: boolean

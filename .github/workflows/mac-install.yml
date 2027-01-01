@@ -49,7 +49,8 @@ jobs:
         run: |
           npm install --silent --prefix "$RUNNER_TEMP/look" playwright@1.58.2
           "$RUNNER_TEMP/look/node_modules/.bin/playwright" install chromium
-      - name: Open the village and keep a screenshot
+      - &check-village
+        name: Skip setup and verify the first movement prompt
         run: |
           cat > "$RUNNER_TEMP/look/look.mjs" <<'JS'
           import fs from 'node:fs'
@@ -60,23 +61,32 @@ jobs:
           const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
           const page = await (await browser.newContext({ viewport: { width: 1280, height: 760 } })).newPage()
           await page.goto(`http://localhost:4516/?profile=village&key=${key}`, { waitUntil: 'domcontentloaded', timeout: 180000 })
-          await page.waitForTimeout(40000)
-          // The page's own words are the verdict, printed first; the picture is a keepsake (1 Dec: on 0.7.3 a screenshot under
-          // software rendering took longer than 30 s after the text was read, and the job failed without saying what it saw).
+          // A fresh install should reach Move through the very same Skip a newcomer uses.
+          let village = false
+          try {
+            const welcome = page.locator('[data-welcome-connections="harness"]')
+            await welcome.getByText('What AI do you already use?', { exact: true }).waitFor({ timeout: 120000 })
+            await welcome.getByRole('button', { name: /^Skip$/i }).click({ timeout: 30000 })
+            await welcome.waitFor({ state: 'hidden', timeout: 30000 })
+            const move = page.locator('[data-first-quests="newcomer-steps"] [data-mission-box="move"]')
+            await move.getByText(/^MOVE$/i).waitFor({ timeout: 120000 })
+            village = true
+          } catch (error) {
+            // Keep the screenshot even on failure. Playwright errors can include the signed-in page URL.
+            console.log('::error::Welcome, Skip or Move did not appear (' + error.name + ')')
+          }
           const text = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ')
-          const village = /Start with a guide|Summon a guide|THE VILLAGE IS EMPTY/i.test(text)
           const wrong = /OFFLINE|HAS NOT GOT THIS OASIS/i.test(text)
           console.log(`village: ${village}, warnings: ${wrong}`)
-          console.log(text.slice(0, 400))
           // One number to compare releases by: frames the page draws in ten seconds here (software rendering, no GPU)
           const frames = await page.evaluate(() => new Promise((done) => { let n = 0; const t0 = performance.now(); const tick = () => { n++; if (performance.now() - t0 < 10000) requestAnimationFrame(tick); else done(n) }; requestAnimationFrame(tick) }))
           console.log(`frames drawn in 10 s (software rendering): ${frames}`)
           if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Village: ${village}, warnings: ${wrong}. Frames drawn in 10 s (software rendering): ${frames}.` + String.fromCharCode(10))
-          await page.screenshot({ path: process.argv[2], timeout: 90000 }).catch((e) => console.log(`::warning::no screenshot (${String(e.message).split(String.fromCharCode(10))[0]}); the village text above is the verdict`))
+          await page.screenshot({ path: process.argv[2], timeout: 90000 }).catch((e) => console.log(`::warning::no screenshot (${String(e.message).split(String.fromCharCode(10))[0]}); the interaction above is the verdict`))
           await browser.close()
           if (!village || wrong) process.exit(1)
           JS
-          cd "$RUNNER_TEMP/look" && node look.mjs "$RUNNER_TEMP/village-clone.png"
+          cd "$RUNNER_TEMP/look" && node look.mjs "$RUNNER_TEMP/village-$GITHUB_JOB.png"
       - name: Summary
         if: always()
         run: |
@@ -116,34 +126,7 @@ jobs:
         run: |
           npm install --silent --prefix "$RUNNER_TEMP/look" playwright@1.58.2
           "$RUNNER_TEMP/look/node_modules/.bin/playwright" install chromium
-      - name: Open the village and keep a screenshot
-        run: |
-          cat > "$RUNNER_TEMP/look/look.mjs" <<'JS'
-          import fs from 'node:fs'
-          import os from 'node:os'
-          import path from 'node:path'
-          import { chromium } from 'playwright'
-          const key = fs.readFileSync(path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'token'), 'utf8').trim()
-          const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
-          const page = await (await browser.newContext({ viewport: { width: 1280, height: 760 } })).newPage()
-          await page.goto(`http://localhost:4516/?profile=village&key=${key}`, { waitUntil: 'domcontentloaded', timeout: 180000 })
-          await page.waitForTimeout(40000)
-          // The page's own words are the verdict, printed first; the picture is a keepsake (1 Dec: on 0.7.3 a screenshot under
-          // software rendering took longer than 30 s after the text was read, and the job failed without saying what it saw).
-          const text = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ')
-          const village = /Start with a guide|Summon a guide|THE VILLAGE IS EMPTY/i.test(text)
-          const wrong = /OFFLINE|HAS NOT GOT THIS OASIS/i.test(text)
-          console.log(`village: ${village}, warnings: ${wrong}`)
-          console.log(text.slice(0, 400))
-          // One number to compare releases by: frames the page draws in ten seconds here (software rendering, no GPU)
-          const frames = await page.evaluate(() => new Promise((done) => { let n = 0; const t0 = performance.now(); const tick = () => { n++; if (performance.now() - t0 < 10000) requestAnimationFrame(tick); else done(n) }; requestAnimationFrame(tick) }))
-          console.log(`frames drawn in 10 s (software rendering): ${frames}`)
-          if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Village: ${village}, warnings: ${wrong}. Frames drawn in 10 s (software rendering): ${frames}.` + String.fromCharCode(10))
-          await page.screenshot({ path: process.argv[2], timeout: 90000 }).catch((e) => console.log(`::warning::no screenshot (${String(e.message).split(String.fromCharCode(10))[0]}); the village text above is the verdict`))
-          await browser.close()
-          if (!village || wrong) process.exit(1)
-          JS
-          cd "$RUNNER_TEMP/look" && node look.mjs "$RUNNER_TEMP/village-plugin.png"
+      - *check-village
       - name: Summary
         if: always()
         run: |

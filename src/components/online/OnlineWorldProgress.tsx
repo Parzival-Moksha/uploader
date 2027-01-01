@@ -32,6 +32,12 @@ export function parseOnlineProgress(message: string, kind: 'clone' | 'enter' = '
   if (/putting the models in place/i.test(text)) {
     return { status: text, percent: 88, stepLabel: 'Finalizing' }
   }
+  if (/opening world (?:to public|with link)/i.test(text)) {
+    return { status: text, percent: 91, stepLabel: 'Opening' }
+  }
+  if (/saving online world settings/i.test(text)) {
+    return { status: text, percent: 22, stepLabel: 'Settings' }
+  }
   if (/^going to\b/i.test(text)) {
     return { status: text, percent: 94, stepLabel: 'Opening' }
   }

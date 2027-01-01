@@ -777,6 +777,12 @@ export function collabRoomInView(): boolean {
   return s.role !== null || roomBodiesInScene > 0 || s.missionsVisible || s.restoringLocal
 }
 
+/** True only while standing inside an Online World whose Fighting (PvP) switch is off. */
+export function isOnlineCombatDisabled(): boolean {
+  const s = useCollabSession.getState()
+  return s.role === 'online' && s.onlineWorld !== null && s.onlineWorld.pvp !== true
+}
+
 /** The connect effect's key: changes whenever this page should (re)connect or leave. */
 export function collabSessionKey(state: Pick<CollabSessionState, 'role' | 'room' | 'epoch'>): string | null {
   if (!state.role) return null

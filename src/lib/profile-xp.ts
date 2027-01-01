@@ -1,4 +1,5 @@
-// ░▒▓ PROFILE XP — on this machine the owner's Profile level is his Mindcraft XP ▓▒░
+// Local profile XP includes work, verified Academy skills and online missions.
+// The work book already holds Academy awards. Split them out for display only.
 // Since 2026-11-26 (the owner: "XP starts at zero... all the XP that I earned before I started earning XP for time spent
 // in the Oasis, that's just old stuff"): only the time-based XP counts, from the work book's first day (16 Nov). The old
 // Profile XP stays in the book (profileFold), shown nowhere.
@@ -10,7 +11,8 @@
 import 'server-only'
 
 import { isHostedOasis } from './oasis-profile'
-import { foldedOwnerXp } from './work-vow-server'
+import { verifiedAcademySkills } from './academy-server'
+import { foldedOwnerXp, prepareFirstXpBook } from './work-vow-server'
 
 export interface ProfileXp {
   /** The XP to show and to level from. */
@@ -19,6 +21,8 @@ export interface ProfileXp {
   sources?: {
     oldBalance: number
     mindcraft: number
+    academy: number
+    academyPending?: boolean
     onlineMissions: number
     onlineMissionCount: number
     foldedAt: number
@@ -34,12 +38,17 @@ export function profileFollowsMindcraft(): boolean {
 export async function profileXp(databaseXp: number): Promise<ProfileXp> {
   if (!profileFollowsMindcraft()) return { xp: databaseXp }
   try {
-    const folded = await foldedOwnerXp(databaseXp)
+    // A damaged Academy file must not hide the rest of the profile or its booked awards.
+    await prepareFirstXpBook()
+    const verified = await verifiedAcademySkills().catch(() => [])
+    const folded = await foldedOwnerXp(databaseXp, Date.now(), verified)
     return {
-      xp: Math.max(0, Math.round(folded.mindcraftXp + folded.onlineMissionXp)),
+      xp: Math.max(0, Math.round(folded.mindcraftXp + folded.academyXp + folded.onlineMissionXp)),
       sources: {
         oldBalance: 0,
         mindcraft: folded.mindcraftXp,
+        academy: folded.academyXp,
+        ...(folded.academyPending ? { academyPending: true } : {}),
         onlineMissions: folded.onlineMissionXp,
         onlineMissionCount: folded.onlineMissionCount,
         foldedAt: folded.foldedAt,

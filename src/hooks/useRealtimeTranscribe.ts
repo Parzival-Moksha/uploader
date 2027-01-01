@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import type { AgentVoiceInputController } from './useAgentVoiceInput'
 import { agentGetUserMedia } from '@/lib/voice/mic-device'
+import { keepMicIfWanted } from '@/lib/voice/mic-still-wanted'
 
 export interface UseRealtimeTranscribeOptions {
   enabled?: boolean
@@ -97,6 +98,8 @@ export function useRealtimeTranscribe({
   const audioCtxRef = useRef<AudioContext | null>(null)
   const processorRef = useRef<ScriptProcessorNode | null>(null)
   const inFlightDeltaRef = useRef<string>('')
+  // Which start is the running one: a stop or the panel closing moves it on, and a start still on its way gives up.
+  const startRef = useRef(0)
   // The agent mic fence ends the take when a Collab Room comes into view (mic-device.ts).
   const stopRef = useRef<(() => void) | null>(null)
   const onTranscriptRef = useRef(onTranscript)
@@ -110,9 +113,11 @@ export function useRealtimeTranscribe({
   useEffect(() => { setSupported(isSupported()) }, [])
 
   const cleanup = useCallback(() => {
+    startRef.current += 1
     if (wsRef.current) {
-      try { wsRef.current.close() } catch { /* noop */ }
-      wsRef.current = null
+      const ws = wsRef.current
+      wsRef.current = null // first: the socket's own goodbye is then not taken for a lost connection
+      try { ws.close() } catch { /* noop */ }
     }
     if (processorRef.current) {
       try { processorRef.current.disconnect() } catch { /* noop */ }
@@ -136,11 +141,12 @@ export function useRealtimeTranscribe({
   }, [cleanup])
   stopRef.current = stop
 
-  // Clean up when component unmounts or enabled flips off.
+  // Clean up when component unmounts or enabled flips off. Never on `listening`: that turns true when a start has
+  // worked, and the clean-up would take away the microphone it just got (Merge Goat).
   useEffect(() => {
-    if (!enabled && listening) stop()
+    if (!enabled) stop()
     return () => { cleanup() }
-  }, [cleanup, enabled, listening, stop])
+  }, [cleanup, enabled, stop])
 
   const start = useCallback(async () => {
     if (!isSupported()) {
@@ -150,6 +156,8 @@ export function useRealtimeTranscribe({
     if (listening || warming) return
     setError('')
     setWarming(true)
+    const mine = ++startRef.current
+    const wanted = () => startRef.current === mine
     try {
       // 1. Mint the ephemeral session
       const sessionRes = await fetch(sessionEndpoint, { method: 'POST' })
@@ -158,6 +166,7 @@ export function useRealtimeTranscribe({
         throw new Error(`session mint failed: ${sessionRes.status} ${detail.slice(0, 160)}`)
       }
       const session = await sessionRes.json() as { clientSecret?: string; error?: string }
+      if (!wanted()) return
       if (!session.clientSecret) throw new Error(session.error || 'no clientSecret returned')
 
       // 2. Open WebSocket. Auth lives in Sec-WebSocket-Protocol per OpenAI's
@@ -173,18 +182,21 @@ export function useRealtimeTranscribe({
       wsRef.current = ws
 
       ws.onerror = () => {
+        if (wsRef.current !== ws) return // closed by our own stop
         setError('Live transcription connection lost')
         stop()
       }
       ws.onclose = () => {
+        if (wsRef.current !== ws) return // closed by our own stop
         // If we were still in flight and have a pending delta, flush it.
         const pending = inFlightDeltaRef.current
         if (pending) {
           onTranscriptRef.current(pending)
           inFlightDeltaRef.current = ''
         }
-        if (listening) setListening(false)
-        if (warming) setWarming(false)
+        // Closed from the other side: nobody hears the microphone any more, so it goes off, and the button with it.
+        setError(said => said || 'Live transcription connection lost')
+        stop()
       }
       ws.onmessage = (event: MessageEvent) => {
         if (typeof event.data !== 'string') return
@@ -210,7 +222,7 @@ export function useRealtimeTranscribe({
       // 3. Capture mic
       // The agent mic fence: refused in a Collab Room; a room coming into view stops the transcription.
       const stream = await agentGetUserMedia({ audio: true }, { onFenced: () => stopRef.current?.() })
-      streamRef.current = stream
+      if (!keepMicIfWanted(stream, wanted, kept => { streamRef.current = kept })) return
       const AudioContextCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       const audioCtx = new AudioContextCtor()
       audioCtxRef.current = audioCtx
@@ -241,11 +253,13 @@ export function useRealtimeTranscribe({
           ws.addEventListener('error', () => reject(new Error('ws failed before open')), { once: true })
         })
       }
+      if (!wanted()) return
       // Focus the target input so the transcript visibly lands there
       focusTargetRef?.current?.focus?.()
       setWarming(false)
       setListening(true)
     } catch (err) {
+      if (!wanted()) return // stopped on purpose: no error line, and nothing of a newer start is touched
       const message = err instanceof Error ? err.message : 'Failed to start live transcription'
       setError(message)
       stop()

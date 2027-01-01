@@ -22,12 +22,18 @@ export interface AcademySkill {
   what: string
   /** What the owner says to the trainee to start this skill. */
   prompt: string
-  /** What has to be shown for it to count. */
+  /** What you should see when it works (the Academy check reads it too). */
   proof: string
+  /** A way to try it yourself, once it works. */
+  tryIt?: string
   xp: number
   mins: number
   /** Key ids; having any one of them is enough. */
   keys: string[]
+  /** More ways in that take two things at once (Google Flow: a Google AI plan and a browser driver). */
+  combos?: AcademyKeyCombo[]
+  /** Good to have, never needed: another skill that makes this one better. */
+  good?: Array<{ skill: string; text: string }>
   way: string | null
   /** Skill ids that come first. */
   needs: string[]
@@ -47,6 +53,46 @@ export interface AcademySkill {
   check?: 'transcription'
   /** What this machine needs besides a key for the skill to work (the Studio's stations, 1 Dec). */
   tools?: AcademyTool[]
+}
+
+/** Every group needs one of its keys; then the way is open. */
+export interface AcademyKeyCombo {
+  name: string
+  all: string[][]
+}
+
+/** Any one of these lets an agent use a browser. */
+export const BROWSER_DRIVER_KEYS: readonly string[] = ['claude-extension', 'playwright', 'chrome-devtools']
+
+type KeyedSkill = Pick<AcademySkill, 'keys' | 'combos'>
+
+/** Do the held keys open this skill: none listed, any one of its keys, or one whole combo? */
+export function skillKeysHeld(skill: KeyedSkill, has: (key: string) => boolean): boolean {
+  const combos = skill.combos || []
+  return (!skill.keys.length && !combos.length) || skill.keys.some(has) || combos.some(combo => combo.all.every(group => group.some(has)))
+}
+
+/** Every key a skill names, in its list or in a combo. */
+export function skillKeyIds(skill: KeyedSkill): string[] {
+  return [...new Set([...skill.keys, ...(skill.combos || []).flatMap(combo => combo.all.flat())])]
+}
+
+/** "a browser driver: Claude in Chrome, Playwright MCP or Chrome DevTools MCP". */
+function keyGroupWords(group: readonly string[], nameOf: (key: string) => string): string {
+  const names = group.map(nameOf)
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names[0]
+  return group.length > 1 && group.every(key => BROWSER_DRIVER_KEYS.includes(key)) ? `a browser driver (${list})` : list
+}
+
+/** The plain line under a skill whose keys are missing. */
+export function missingKeysLine(skill: KeyedSkill, nameOf: (key: string) => string): string {
+  if (skill.keys.length && skill.keys.every(key => BROWSER_DRIVER_KEYS.includes(key))) {
+    return `Needs a browser driver: any one of ${skill.keys.map(nameOf).join(', ')}.`
+  }
+  const names = skill.keys.map(nameOf)
+  const line = names.length ? `Needs a key: ${names.length > 1 ? `any one of ${names.join(', ')}` : names[0]}.` : ''
+  const combos = (skill.combos || []).map(combo => `${combo.name}: ${combo.all.map(group => keyGroupWords(group, nameOf)).join(' plus ')}.`)
+  return [line, ...combos.map(text => (line ? `Or ${text}` : `Needs ${text}`))].filter(Boolean).join(' ')
 }
 
 export type AcademyTool = 'ffmpeg' | 'transcriber' | 'libass' | 'opencv' | 'chrome-ext'
@@ -199,6 +245,45 @@ function iconParts(value: unknown): AcademyIconPart[] {
   return out
 }
 
+/**
+ * Skills that left the Academy, with the name and XP they had. Older local sets can still list them: they are not
+ * shown, but what was earned with them stays earned (the mark stays on disk, and its XP still counts and is paid).
+ * A skill that only got a new name keeps its id, so its progress simply carries over.
+ */
+export const RETIRED_SKILLS: ReadonlyMap<string, { name: string; xp: number }> = new Map([
+  ['synapse', { name: 'Synapse chat', xp: 60 }],
+  ['missions', { name: 'Mission board', xp: 70 }],
+  ['crm', { name: 'CRM tab', xp: 80 }],
+  ['skillsheet', { name: 'Skill sheet', xp: 60 }],
+  ['agent101', { name: 'Agent 101', xp: 10 }],
+  ['firstfilm', { name: 'First film', xp: 20 }],
+  ['firstposter', { name: 'First poster', xp: 20 }],
+  ['soul', { name: 'Name and soul', xp: 20 }],
+])
+
+/** Services the Academy no longer offers (the owner, 1 Jan: prune what nobody uses). A folder's own skill may still name them. */
+export const RETIRED_KEYS: ReadonlySet<string> = new Set(['deepgram', 'assemblyai', 'mistral', 'speechmatics'])
+
+/** Combos as the code trusts them, whatever the JSON holds: a name and at least two groups of keys. */
+export function keyCombos(raw: unknown): AcademyKeyCombo[] {
+  if (!Array.isArray(raw)) return []
+  return raw.slice(0, 4).flatMap(item => {
+    const entry = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+    const name = str(entry.name, 80)
+    const all = Array.isArray(entry.all) ? entry.all.map(ids).filter(group => group.length) : []
+    return name && all.length > 1 ? [{ name, all }] : []
+  })
+}
+
+function goodToHave(raw: unknown): Array<{ skill: string; text: string }> {
+  if (!Array.isArray(raw)) return []
+  return raw.slice(0, 4).flatMap(item => {
+    const entry = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+    const skill = str(entry.skill, 80)
+    return skill ? [{ skill, text: str(entry.text, 200) }] : []
+  })
+}
+
 /** Whatever the JSON files hold, as content the tree can trust: unknown ids dropped, tiers and XP sane. */
 export function normalizeAcademyContent(rawSkills: unknown, rawKeys: unknown, source: AcademyContent['source']): AcademyContent | null {
   if (!Array.isArray(rawSkills)) return null
@@ -208,7 +293,7 @@ export function normalizeAcademyContent(rawSkills: unknown, rawKeys: unknown, so
     if (!raw || typeof raw !== 'object') return
     const item = raw as Record<string, unknown>
     const id = str(item.id, 80)
-    if (!id || seen.has(id)) return
+    if (!id || seen.has(id) || RETIRED_SKILLS.has(id) || item.lane === 'synapse') return
     seen.add(id)
     skills.push({
       order: num(item.order, index + 1),
@@ -219,9 +304,12 @@ export function normalizeAcademyContent(rawSkills: unknown, rawKeys: unknown, so
       what: str(item.what),
       prompt: str(item.prompt, 6000),
       proof: str(item.proof),
+      ...(str(item.tryIt) ? { tryIt: str(item.tryIt) } : {}),
       xp: Math.max(0, Math.round(num(item.xp))),
       mins: Math.max(0, Math.round(num(item.mins))),
       keys: ids(item.keys),
+      ...(keyCombos(item.combos).length ? { combos: keyCombos(item.combos) } : {}),
+      ...(goodToHave(item.good).length ? { good: goodToHave(item.good) } : {}),
       way: str(item.way, 200) || null,
       needs: ids(item.needs),
       ...(str(item.short, 40) ? { short: str(item.short, 40) } : {}),
@@ -300,6 +388,10 @@ export function traineeXp(skills: AcademySkill[], progress: Record<string, Acade
     if (state === 'verified') verified += skill.xp
     else if (state === 'claimed') claimed += skill.xp
   }
+  // A skill that has left the tree since: what was earned stays earned.
+  for (const [id, retired] of RETIRED_SKILLS) {
+    if (!skills.some(skill => skill.id === id) && skillState(progress, id) === 'verified') verified += retired.xp
+  }
   return { verified, claimed, score: verified + Math.floor(claimed / 2) }
 }
 
@@ -332,6 +424,8 @@ export function traineeView(content: Pick<AcademyContent, 'skills' | 'levels'>, 
     const entry = progress[skill.id]
     skills[skill.id] = entry && skillState(progress, skill.id) !== 'none' ? entry : { state: 'none' }
   }
+  // Marks on skills that left the tree travel along: what they earned still counts.
+  for (const id of RETIRED_SKILLS.keys()) if (!skills[id] && skillState(progress, id) === 'verified') skills[id] = progress[id]
   const xp = traineeXp(content.skills, progress)
   return {
     key,
@@ -345,10 +439,55 @@ export function traineeView(content: Pick<AcademyContent, 'skills' | 'levels'>, 
   }
 }
 
+/** Marks the owner makes for the whole Oasis ("It works"), not for one agent. */
+export const OASIS_TRAINEE = { key: 'oasis', name: 'Your Oasis' } as const
+
+/**
+ * Skills belong to the Oasis: one agent knows it, all of them know it. Every agent's marks in one view, the best
+ * mark of each skill. It keeps the picked agent's key and name, for the Academy check, which reads one conversation.
+ */
+export function oasisView(content: Pick<AcademyContent, 'skills' | 'levels'>, trainees: readonly AcademyTraineeView[], picked: AcademyTraineeView | null): AcademyTraineeView {
+  const skills: Record<string, AcademyProgress> = {}
+  for (const trainee of picked ? [picked, ...trainees] : trainees) {
+    for (const [id, mark] of Object.entries(trainee.skills)) {
+      const have = skills[id]?.state
+      if (mark.state === 'none' || have === 'verified' || (have === 'claimed' && mark.state === 'claimed')) continue
+      skills[id] = mark
+    }
+  }
+  return traineeView(content, picked?.key || OASIS_TRAINEE.key, { name: picked?.name || OASIS_TRAINEE.name, training: Boolean(picked?.training), skills, updatedAt: 0 })
+}
+
+/**
+ * Skills this computer can have by itself: Voice in with the local transcriber, Body with any harness installed (the
+ * owner, 1 Jan: "simply having any CLI installed"). Shown as done, never a paid mark.
+ */
+export const DEVICE_SKILLS: readonly string[] = ['voicein', 'body']
+
+/** The view with the computer's own skills counted: they are not waiting, and what needs them is open. */
+export function withDeviceSkills<T extends Pick<AcademyTraineeView, 'skills' | 'available'>>(view: T | null, skills: readonly AcademySkill[], onDevice: ReadonlySet<string>): T | null {
+  if (!view || !onDevice.size) return view
+  const has = (id: string) => onDevice.has(id) || skillState(view.skills, id) !== 'none'
+  return { ...view, available: skills.filter(skill => !has(skill.id) && skill.needs.every(has)).map(skill => skill.id) }
+}
+
+/** The harnesses an agent can run in. `icon`: a plain mark in /ui/keys-open, or the Oasis's own summon picture. */
+export const ACADEMY_HARNESSES: ReadonlyArray<{ id: string; name: string; icon: string; link: string }> = [
+  { id: 'claude', name: 'Claude Code', icon: '/ui/keys-open/claudecode.svg', link: 'https://claude.com/product/claude-code' },
+  { id: 'codex', name: 'Codex', icon: '/ui/spellbook/tiles/summon-codex.gpt2.webp', link: 'https://github.com/openai/codex' },
+  { id: 'antigravity', name: 'Antigravity', icon: '/ui/keys-open/gemini.svg', link: 'https://antigravity.google' },
+  { id: 'grok', name: 'Grok', icon: '/ui/keys-open/grok.svg', link: 'https://x.ai/cli' },
+  { id: 'opencode', name: 'OpenCode', icon: '/ui/keys-open/opencode.svg', link: 'https://opencode.ai' },
+  { id: 'pi', name: 'Pi', icon: '/ui/keys-open/pidev.svg', link: 'https://pi.dev' },
+  { id: 'hermes', name: 'Hermes', icon: '/ui/spellbook/tiles/summon-hermes.gpt2.webp', link: 'https://github.com/NousResearch/hermes-agent' },
+  { id: 'openclaw', name: 'OpenClaw', icon: '/ui/spellbook/tiles/summon-openclaw.gpt2.webp', link: 'https://openclaw.ai' },
+]
+
 /** How a node looks on the tree. */
 export type AcademyNodeLook = 'locked' | 'available' | 'claimed' | 'verified'
 
-export function nodeLook(trainee: Pick<AcademyTraineeView, 'skills' | 'available'> | null, skill: AcademySkill): AcademyNodeLook {
+export function nodeLook(trainee: Pick<AcademyTraineeView, 'skills' | 'available'> | null, skill: AcademySkill, onDevice = false): AcademyNodeLook {
+  if (onDevice && DEVICE_SKILLS.includes(skill.id) && skillState(trainee?.skills, skill.id) === 'none') return 'verified'
   if (!trainee) return skill.needs.length ? 'locked' : 'available'
   const state = trainee.skills[skill.id]?.state
   if (state === 'verified' || state === 'claimed') return state
@@ -359,6 +498,8 @@ export function nodeLook(trainee: Pick<AcademyTraineeView, 'skills' | 'available
 
 export interface AcademyUpdate {
   trainee?: unknown
+  /** Server-only checker binding. Resolve the roster against the keys in this queued write. */
+  checkEnrollment?: (enrolled: readonly string[]) => string | undefined
   name?: unknown
   skill?: unknown
   state?: unknown
@@ -367,6 +508,8 @@ export interface AcademyUpdate {
   training?: unknown
   /** The agent got its session id: move its record from its old key. */
   rekey?: unknown
+  /** With `skill` and `state: 'none'`: the mark leaves every record in one write. Earned XP stays earned. */
+  everyone?: unknown
   remove?: unknown
 }
 
@@ -376,7 +519,8 @@ export type AcademyUpdateResult =
 
 /** A session id, or a trainee's name (when exactly one has it). */
 export function resolveTraineeKey(file: AcademyFile, trainee: string): string {
-  if (file.trainees[trainee]) return trainee
+  // The Oasis itself: never an agent that happens to be called Oasis.
+  if (trainee === OASIS_TRAINEE.key || file.trainees[trainee]) return trainee
   const wanted = trainee.toLowerCase()
   const byName = Object.keys(file.trainees).filter(key => file.trainees[key].name.toLowerCase() === wanted)
   return byName.length === 1 ? byName[0] : trainee
@@ -384,10 +528,31 @@ export function resolveTraineeKey(file: AcademyFile, trainee: string): string {
 
 /** One write, applied to the file's contents. Never mutates `file`. */
 export function applyAcademyUpdate(file: AcademyFile, skills: AcademySkill[], update: AcademyUpdate, now: number): AcademyUpdateResult {
+  if (update.everyone === true) {
+    const skillId = str(update.skill, 80)
+    if (!skills.some(skill => skill.id === skillId)) return { ok: false, status: 400, error: `unknown skill ${skillId || '(none)'}` }
+    if (update.state !== 'none') return { ok: false, status: 400, error: 'everyone: true only takes a mark away (state: none)' }
+    const trainees = Object.fromEntries(Object.entries(file.trainees).map(([key, record]) => {
+      if (skillState(record.skills, skillId) === 'none') return [key, record]
+      const { [skillId]: _gone, ...left } = record.skills
+      return [key, { ...record, skills: left, updatedAt: now }]
+    }))
+    return { ok: true, file: { v: 1, trainees }, key: '' }
+  }
   const asked = str(update.trainee, 200)
   if (!asked) return { ok: false, status: 400, error: 'trainee is required: the agent\'s session id (or its name)' }
   if (asked === '__proto__' || asked === 'constructor' || asked === 'prototype') return { ok: false, status: 400, error: 'not a trainee key' }
-  const key = resolveTraineeKey(file, asked)
+  // Interactive updates may use a unique name. An automatic verdict may
+  // only change an existing record selected by its exact roster key.
+  let key: string
+  if (typeof update.checkEnrollment === 'function') {
+    const enrolled = Object.keys(file.trainees)
+    const match = update.checkEnrollment(enrolled)
+    if (!match || !enrolled.includes(match)) {
+      return { ok: false, status: 409, error: 'This agent is no longer enrolled in Academy. Nothing was marked.' }
+    }
+    key = match
+  } else key = resolveTraineeKey(file, asked)
   const trainees = { ...file.trainees }
   const existing = trainees[key]
   const name = str(update.name, 80)
@@ -462,8 +627,9 @@ export function parseAcademyFile(text: string): AcademyFile {
           for (const [id, entry] of Object.entries(item.skills as Record<string, unknown>)) {
             const progress = entry as Record<string, unknown> | null
             if (!progress || (progress.state !== 'claimed' && progress.state !== 'verified')) continue
-            const proof = str(progress.proof, 600)
-            const by = str(progress.by, 60)
+            const checked = progress.by === 'Prof'
+            const proof = checked ? str(progress.proof, 600).replace(/^Prof:/, 'Academy:') : str(progress.proof, 600)
+            const by = checked ? 'Academy' : str(progress.by, 60)
             skills[id] = { state: progress.state, ...(proof ? { proof } : {}), ...(by ? { by } : {}), ...(typeof progress.at === 'number' ? { at: progress.at } : {}) }
           }
         }
@@ -510,15 +676,17 @@ export function academyNextStep(trainee: Pick<AcademyTraineeView, 'skills' | 'av
 // ─── the agents you can build ───────────────────────────────────────────────
 
 /**
- * "What agent do you want to build?" (the owner, 30 Nov; Anorak's call): five agents, each a lane of the tree.
- * Money, Ears, Synapse and the rest are skill groups, not agents. Picking one lights its lane and the core.
+ * "What agent do you want to build?" (the owner, 30 Nov and 1 Jan): each agent is a lane of the tree.
+ * Money, Ears and the rest are skill groups, not agents. Picking one lights its lane and the core.
  */
 export const ACADEMY_AGENTS: ReadonlyArray<{ lane: string; name: string; what: string }> = [
-  { lane: 'tyler', name: 'Tyler', what: 'cuts your videos: clean cuts, captions, shorts, thumbnails' },
-  { lane: 'creator', name: 'Creator', what: 'pictures, music and video, and posts them for you' },
+  { lane: 'tyler', name: 'Tyler', what: 'makes your videos, from the raw recording to YouTube' },
+  { lane: 'creator', name: 'Creator', what: 'music, posts and ads, out in the world' },
   { lane: 'sally', name: 'Sally', what: 'receipts, books, invoices, contracts and taxes' },
   { lane: 'builder', name: 'Builder', what: 'websites and apps, from a voice prompt to live' },
-  { lane: 'sales', name: 'Sales', what: 'finds leads, writes to them, keeps the pipeline' },
+  { lane: 'sales', name: 'Sales', what: 'finds customers, talks to them, closes' },
+  { lane: 'coach', name: 'Coach', what: 'asks how you are, holds you to your word, works next to you' },
+  { lane: 'hacker', name: 'Hacker', what: 'a clean disk, strong passwords, hackers locked out' },
 ]
 
 /** The lanes every agent needs, lit whatever agent is picked. */
@@ -547,10 +715,21 @@ export interface AcademyNeeds {
   setup: string | null
   /** 'studio': Tyler's one-time setup (POST /api/studio/tyler, about a minute) fixes it; the sheet offers the button. */
   setupAction?: 'studio'
+  /** What is missing is a key: the sheet checks it against the keychain as it is now. */
+  keys?: boolean
+  /** Voice input is ready on this device. This is a display default, never a paid mark. */
+  localVoice?: boolean
+  /** Body: the harnesses found on this computer (ACADEMY_HARNESSES ids). Names of programs, nothing was started. */
+  harnesses?: string[]
 }
 
-export function academySkillNeeds(skill: Pick<AcademySkill, 'keys' | 'tools'>, have: { keys: ReadonlySet<string>; tools: ReadonlySet<AcademyTool> }, keyNames: ReadonlyMap<string, string> = new Map()): AcademyNeeds {
+export function academySkillNeeds(skill: Pick<AcademySkill, 'keys' | 'tools' | 'combos'> & { id?: string }, have: { keys: ReadonlySet<string>; tools: ReadonlySet<AcademyTool> }, keyNames: ReadonlyMap<string, string> = new Map()): AcademyNeeds {
   const tools = skill.tools || []
+  // Voice notes can use either a local transcriber or a supported account. Other skills
+  // (notably studio tools) still require every tool and any separately listed key.
+  if (skill.id === 'voicein' && (have.tools.has('transcriber') || skill.keys.some(key => have.keys.has(key)))) {
+    return { met: true, missing: null, setup: null }
+  }
   if (tools.includes('ffmpeg') && !have.tools.has('ffmpeg')) {
     return { met: false, missing: 'This computer has no ffmpeg yet (the video tool).', setup: 'Ask your agent: "Install ffmpeg on this computer and check it runs."' }
   }
@@ -566,9 +745,8 @@ export function academySkillNeeds(skill: Pick<AcademySkill, 'keys' | 'tools'>, h
   if (tools.includes('chrome-ext') && !have.tools.has('chrome-ext')) {
     return { met: false, missing: 'Needs the Claude in Chrome extension, signed in to YouTube in that browser.', setup: 'Add Claude in Chrome to Chrome or Brave, and sign in to YouTube there.' }
   }
-  if (skill.keys.length && !skill.keys.some(key => have.keys.has(key))) {
-    const names = skill.keys.map(key => keyNames.get(key) || key)
-    return { met: false, missing: `Needs a key: ${names.length > 1 ? `any one of ${names.join(', ')}` : names[0]}.`, setup: 'Add it in Keys (K, then Keys).' }
+  if (!skillKeysHeld(skill, key => have.keys.has(key))) {
+    return { met: false, missing: missingKeysLine(skill, key => keyNames.get(key) || key), setup: 'Add it in Keys (K, then Keys).', keys: true }
   }
   return { met: true, missing: null, setup: null }
 }
@@ -707,8 +885,8 @@ export const ACADEMY_KEY_COLOR: Record<AcademyKeyKind, string> = {
 }
 
 const LANE_COLOR: Record<string, string> = {
-  core: '#a78bfa', ears: '#2dd4bf', voice: '#38bdf8', reach: '#60a5fa', synapse: '#c084fc', initiative: '#fb923c', knows: '#f9a8d4',
-  sales: '#facc15', builder: '#34d399', money: '#fbbf24', sally: '#fb7185', creator: '#e879f9', tyler: '#f87171', hands: '#a3e635',
+  core: '#a78bfa', ears: '#2dd4bf', voice: '#38bdf8', reach: '#60a5fa', initiative: '#fb923c', knows: '#f9a8d4',
+  sales: '#facc15', builder: '#34d399', money: '#fbbf24', sally: '#fb7185', creator: '#e879f9', tyler: '#f87171', hands: '#a3e635', hacker: '#22d3ee', coach: '#fda4af',
 }
 const LANE_SPARE = ['#f472b6', '#38bdf8', '#a3e635', '#fb923c', '#e879f9', '#22d3ee']
 

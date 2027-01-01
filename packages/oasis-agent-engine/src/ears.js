@@ -166,6 +166,12 @@ export function earsSetupState() {
   return { ...install };
 }
 
+/** Local typing works at once, nothing to install or download first: what takes over when a cloud session does not open. */
+export function localEarsReady() {
+  const { python, models } = earsPaths();
+  return Boolean(python) && earsPlatform().ok && (Boolean(helper?.ready) || models !== OWN_MODELS || fs.existsSync(MODEL_OK));
+}
+
 export function startEarsInstall(log, { auto = false } = {}) {
   const where = earsPlatform();
   if (!where.ok) return { state: 'unsupported', error: where.why };
@@ -243,6 +249,7 @@ class Helper extends EventEmitter {
     readline.createInterface({ input: this.child.stdout }).on('line', (line) => {
       let m;
       try { m = JSON.parse(line); } catch { return; }
+      if (!m || typeof m !== 'object') return;
       if (m.t === 'ready') { this.ready = true; log?.(`ears: ready in ${m.load_s}s`); }
       this.emit('msg', m);
     });
@@ -548,6 +555,7 @@ export async function listen(ws, url, log) {
     }
     let m = {};
     try { m = JSON.parse(String(data)); } catch { return; }
+    if (!m || typeof m !== 'object') return;
     if (m.t === 'stop' && !stopped) {
       stopped = true;
       if (attached) attached.send({ t: 'stop' });

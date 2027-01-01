@@ -72,7 +72,7 @@ export function BoardsShowSceneBody({ object }: { object: SpatialWebObject }) {
     const index = Math.max(0, list.indexOf(showOf(value)))
     pick(list[(index + direction + list.length) % list.length])
   }
-  const cancel = () => { ++request.current; retryFocus.current = null; setAdding(false); setName(''); setError('') }
+  const cancel = () => { editor.close(); ++request.current; retryFocus.current = null; setAdding(false); setName(''); setError('') }
   const create = async () => {
     if (busy.current) return
     const wanted = name.trim().toLowerCase().replace(/\s+/g, '-')
@@ -83,12 +83,13 @@ export function BoardsShowSceneBody({ object }: { object: SpatialWebObject }) {
     if (alive.current) {
       if (request.current === generation && studioEditorOwnsInput(object.id, session)) {
         if (made.ok === false) { retryFocus.current = { generation, session }; setError(made.error) }
-        else { setAdding(false); setName(''); setError(''); pick(made.show) }
+        else { editor.close(); setAdding(false); setName(''); setError(''); pick(made.show) }
       }
       setCreating(false)
     }
     busy.current = false
   }
+  useEffect(() => { if (!editor.open && adding) cancel() }, [editor.open, adding])
   const startAdding = () => { ++request.current; setAdding(true); setError(''); editor.focus() }
   const controls = useRef({ adding, step, cancel, close: editor.close, startAdding }); controls.current = { adding, step, cancel, close: editor.close, startAdding }
   useEffect(() => {
@@ -114,8 +115,11 @@ export function BoardsShowSceneBody({ object }: { object: SpatialWebObject }) {
     if (event.key === 'Escape') { event.preventDefault(); cancel() }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') event.preventDefault()
   } }
+  const useKey = keyShort(controlCode('use')), turnKey = keyShort(controlCode('focus'))
+  const model = useMemo(() => ({ keys, current, open: editor.open, adding, useKey, turnKey }),
+    [keys, current, editor.open, adding, useKey, turnKey])
   return <group>
-    <BoardsShowScenePlate3D model={{ keys, current, open: editor.open, adding, useKey: keyShort(controlCode('use')), turnKey: keyShort(controlCode('focus')) }}
+    <BoardsShowScenePlate3D model={model}
       pick={pick} add={startAdding} onHeight={setPlateHeight} />
     {adding && <group position={[0, -(plateHeight + formHeight) / (2 * PANEL_PX_PER_M) - .04, 0]}>
       <StudioSceneEditor3D id={object.id} title="NEW SHOW" label="Name" ariaLabel="New show name" value={name} placeholder="reactions" maxLength={32}

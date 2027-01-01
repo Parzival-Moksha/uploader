@@ -9,6 +9,7 @@
 import { RoundedBox, Text } from '@react-three/drei'
 import { TextLoadGuard } from './TextLoadGuard'
 import { useFrame } from '@react-three/fiber'
+import { useBoardFace } from './StudioBoard'
 import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { plateLayout, PLATE_INSET } from '@/lib/studio/drum'
@@ -50,11 +51,14 @@ export interface StudioPlateProps {
   light?: [number, number]
   /** Leans back 8 degrees like a lectern (default); a screen on a wall stands straight (Architect's output panels). */
   tilt?: boolean
+  fixedBoard?: boolean
   /** The face's contents, centred on the content area under the header (plateLayout: its half height and centre). */
   children?: ReactNode
 }
 
-export function StudioPlate({ width, height, accent, title, hot = false, pressedAt = null, standHeight, faded = false, dim = false, light = [1, 1.4], tilt = true, children }: StudioPlateProps) {
+export function StudioPlate({ width, height, accent, title, hot = false, pressedAt = null, standHeight, faded = false, dim = false, light = [1, 1.4], tilt = true, fixedBoard = false, children }: StudioPlateProps) {
+  const face = useRef<THREE.Mesh>(null)
+  useBoardFace(face, () => {}, fixedBoard ? height : undefined)
   const faceW = width - INSET * 2
   const faceH = height - INSET * 2
   const layout = plateLayout(height, width, title)
@@ -119,7 +123,7 @@ export function StudioPlate({ width, height, accent, title, hot = false, pressed
             <meshStandardMaterial color={WALNUT} roughness={0.6} transparent={transparent} opacity={opacity} />
           </RoundedBox>
           {/* the opaque ink-teal face */}
-          <mesh position={[0, 0, 0.001]}>
+          <mesh ref={face} position={[0, 0, 0.001]}>
             <planeGeometry args={[faceW, faceH]} />
             <meshStandardMaterial color={FACE} emissive={FACE} emissiveIntensity={0.18} roughness={0.35} metalness={0.1} side={THREE.FrontSide} transparent={transparent} opacity={opacity} />
           </mesh>

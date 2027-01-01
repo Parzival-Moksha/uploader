@@ -1,13 +1,13 @@
 'use client'
 
-// ░▒▓ ACADEMY GUIDE — who you train, and what you do next ▓▒░
-// The trainee picker lists your own agents too: picking one that is not in training yet puts it in
-// training (a newcomer starts here, not in an agent panel's settings). The next-step strip says, in one
-// line, where the path goes from here, with a button that opens that skill.
+// ░▒▓ ACADEMY GUIDE — whose conversation the Academy checks, and what you do next ▓▒░
+// Skills belong to the whole Oasis. The picker on a skill's sheet only says which agent's conversation the
+// Academy reads; it lists your own agents too, and picking a new one enrols it. The next-step strip says,
+// in one line, where the path goes from here, with a button that opens that skill.
 
 import { useMemo, useSyncExternalStore } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
-import { academyNextStep, type AcademySkill, type AcademyTraineeView } from '../../lib/village/village-academy'
+import { OASIS_TRAINEE, academyNextStep, type AcademySkill, type AcademyTraineeView } from '../../lib/village/village-academy'
 import { nextLocalPlayInvite } from '../../lib/village/local-academy-play-ids'
 import { localAcademyPlaySkills } from './workshop-progress'
 import { showNotice } from '../forge/GlobalNotice'
@@ -15,36 +15,6 @@ import { academyKeyOf, getAcademyState, openAcademyReader, selectAcademyTrainee,
 import { agentDisplayName, canTalkTo } from './village-status'
 
 const START = 'start:'
-const TRAINING_NOTE_MS = 6000
-let trainingNoteText: string | null = null
-let trainingNoteTimer: ReturnType<typeof setTimeout> | null = null
-const trainingNoteListeners = new Set<() => void>()
-
-/** Inline status note inside the Skills header (replaces floating top-centre toast that covered the instruction line). */
-export function setAcademyTrainingNote(note: string | null): void {
-  if (trainingNoteTimer) {
-    clearTimeout(trainingNoteTimer)
-    trainingNoteTimer = null
-  }
-  trainingNoteText = note
-  trainingNoteListeners.forEach(listener => listener())
-  if (note && typeof window !== 'undefined') {
-    trainingNoteTimer = setTimeout(() => {
-      trainingNoteText = null
-      trainingNoteTimer = null
-      trainingNoteListeners.forEach(listener => listener())
-    }, TRAINING_NOTE_MS)
-  }
-}
-
-function subscribeTrainingNote(listener: () => void): () => void {
-  trainingNoteListeners.add(listener)
-  return () => { trainingNoteListeners.delete(listener) }
-}
-
-export function useAcademyTrainingNote(): string | null {
-  return useSyncExternalStore(subscribeTrainingNote, () => trainingNoteText, () => null)
-}
 
 /** Your agents that are not trainees yet: each can be put in training from the picker. */
 function useUntrainedAgents(trainees: readonly AcademyTraineeView[]) {
@@ -58,13 +28,14 @@ function useUntrainedAgents(trainees: readonly AcademyTraineeView[]) {
   }, [agents, order, trainees])
 }
 
-export function AcademyTraineeSelect({ trainee, trainees, className, data }: {
+export function AcademyTraineeSelect({ trainee, trainees: everyone, className }: {
   trainee: AcademyTraineeView | null
   trainees: readonly AcademyTraineeView[]
   className: string
-  /** The data attribute that names this picker for tests: 'map' or 'sheet'. */
-  data: 'map' | 'sheet'
 }) {
+  // The Oasis's own marks are kept next to the agents'; nobody can read a conversation of those.
+  const trainees = useMemo(() => everyone.filter(item => item.key !== OASIS_TRAINEE.key), [everyone])
+  const shown = trainee && trainee.key !== OASIS_TRAINEE.key ? trainee : null
   const fresh = useUntrainedAgents(trainees)
   const training = trainees.filter(item => item.training)
   const resting = trainees.filter(item => !item.training)
@@ -81,29 +52,28 @@ export function AcademyTraineeSelect({ trainee, trainees, className, data }: {
     const result = await setAgentTraining({ id: agent.id, name: agentDisplayName(agent), sessionId: agent.sessionId }, true)
     if (result.ok) {
       picked()
-      const note = `${agentDisplayName(agent)} is in training: its skills show here.`
-      if (data === 'map') setAcademyTrainingNote(note)
-      else showNotice(note, 'info', { hint: true })
-    } else showNotice(`Could not start training: ${result.error}`, 'error')
+      showNotice(`The Academy can read ${agentDisplayName(agent)}'s conversation now.`, 'info', { hint: true })
+    } else showNotice(`Could not pick it: ${result.error}`, 'error')
   }
   return (
     <select
-      {...{ [data === 'map' ? 'data-academy-map-trainee' : 'data-academy-trainee']: '' }}
-      value={trainee?.key || ''}
+      data-academy-trainee=""
+      value={shown?.key || ''}
       onChange={event => { void pick(event.target.value) }}
       onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation() }}
       className={className}
-      title="The agent whose skills you see. Pick one of your agents to put it in training."
+      aria-label="Which agent's conversation the Academy reads"
+      title="Which agent's conversation the Academy reads"
     >
-      {!trainee && <option value="">{fresh.length || trainees.length ? 'pick an agent…' : 'no agents yet'}</option>}
+      {!shown && <option value="">{fresh.length || trainees.length ? 'pick an agent…' : 'no agents yet'}</option>}
       {training.map(item => <option key={item.key} value={item.key}>{item.name}</option>)}
       {fresh.length > 0 && (
-        <optgroup label="Start training">
-          {fresh.map(agent => <option key={agent.id} value={`${START}${agent.id}`}>{agentDisplayName(agent)}: start training</option>)}
+        <optgroup label="Your agents">
+          {fresh.map(agent => <option key={agent.id} value={`${START}${agent.id}`}>{agentDisplayName(agent)}</option>)}
         </optgroup>
       )}
       {resting.length > 0 && (
-        <optgroup label="Not training">
+        <optgroup label="Others">
           {resting.map(item => <option key={item.key} value={item.key}>{item.name}</option>)}
         </optgroup>
       )}
@@ -147,21 +117,21 @@ export function describeAcademyNextStep(opts: {
     return {
       kind: step.kind,
       text: step.first
-        ? `Skill 1 for ${opts.trainee!.name} is ${step.skill.name}: open it, say its prompt to ${opts.trainee!.name}, then get the proof checked.`
-        : `Next for ${opts.trainee!.name}: ${step.skill.name}, ${step.skill.xp} XP, about ${step.skill.mins} min.`,
+        ? `Start with ${step.skill.name}: open it, copy its text to any of your agents, and see it work.`
+        : `Next: ${step.skill.name}, ${step.skill.xp} XP, about ${step.skill.mins} min.`,
       action: { label: step.first ? `Open ${step.skill.name}` : 'Open', skillId: step.skill.id },
     }
   }
   if (step.kind === 'check') {
     return {
       kind: step.kind,
-      text: `${step.skill.name} is claimed and waits for a check.`,
+      text: `${step.skill.name}: see it work, then press It works.`,
       action: { label: 'Open', skillId: step.skill.id },
     }
   }
   return {
     kind: step.kind,
-    text: `${opts.trainee!.name} has every skill on this tree.`,
+    text: 'Your Oasis has every skill on this map.',
     action: null,
   }
 }

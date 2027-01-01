@@ -12,6 +12,8 @@ import { watchStudioVoiceSession } from '@/lib/studio/studio-editor-session'
 import { stationPanelSession, subscribeStationPanelSession } from './station-panel-control'
 import { STUDIO_TEXT_FONT, STUDIO_TEXT_LINE, useStudioHiddenField } from './studio-hidden-field'
 import { studioEditorOwnsInput, type StudioEditorInput } from './studio-editor-input'
+import { useBoardFace } from './StudioBoard'
+import { boardPressRouted } from '@/lib/studio/board-press'
 import { useStudioSceneEvents } from './studio-scene-events'
 import { useStudioSceneFont } from './studio-scene-font'
 
@@ -45,8 +47,9 @@ interface Props {
 function contains(rect: Rect, x: number, y: number) { return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h }
 
 /** These button faces are meshes sampling the same painted plate, with native raycast click handlers. */
-function ActionMesh({ rect, width, height, texture, action, focus, press, ownsRay }: {
-  rect: Rect; width: number; height: number; texture: THREE.CanvasTexture; action: StudioSceneAction; focus: () => void; press: () => void; ownsRay: (ray: THREE.Ray) => boolean
+function ActionMesh({ id, rect, width, height, texture, action, press, ownsRay }: {
+  id: string
+  rect: Rect; width: number; height: number; texture: THREE.CanvasTexture; action: StudioSceneAction; press: () => void; ownsRay: (ray: THREE.Ray) => boolean
 }) {
   const geometry = useMemo(() => {
     const shape = new THREE.PlaneGeometry(rect.w / PPM, rect.h / PPM)
@@ -55,9 +58,11 @@ function ActionMesh({ rect, width, height, texture, action, focus, press, ownsRa
     return shape
   }, [rect.x, rect.y, rect.w, rect.h, width, height])
   useEffect(() => () => geometry.dispose(), [geometry])
-  return <mesh geometry={geometry} position={[(rect.x + rect.w / 2 - width / 2) / PPM, (height / 2 - rect.y - rect.h / 2) / PPM, 0.002]}
-    onPointerDown={event => { if (!ownsRay(event.ray)) return; event.stopPropagation(); if (!action.disabled) focus() }}
-    onClick={event => { if (!ownsRay(event.ray)) return; event.stopPropagation(); if (!action.disabled) press() }}>
+  const face = useRef<THREE.Mesh>(null)
+  useBoardFace(face, () => { if (!action.disabled) press() }, height, false)
+  return <mesh ref={face} geometry={geometry} position={[(rect.x + rect.w / 2 - width / 2) / PPM, (height / 2 - rect.y - rect.h / 2) / PPM, 0.002]}
+    onPointerDown={event => { if (!boardPressRouted(event.nativeEvent, id) && ownsRay(event.ray)) event.stopPropagation() }}
+    onClick={event => { if (boardPressRouted(event.nativeEvent, id) || !ownsRay(event.ray)) return; event.stopPropagation(); if (!action.disabled) press() }}>
     <meshBasicMaterial map={texture} toneMapped={false} side={THREE.FrontSide} />
   </mesh>
 }
@@ -77,9 +82,20 @@ export function StudioSceneEditor3D({ id, title, subtitle = '', label, ariaLabel
     onActionKeyDown: event => keyboardAction(event), actionFocus: keyboardFocus, width: width - 2 * PAD - 24, height: bodyHeight - 24 })
   const text = value.replace(/\r\n?/g, '\n')
   const [firstRow, setFirstRow] = useState(0)
-  const drag = useRef<{ anchor: number; session: number } | null>(null)
+  const drag = useRef<{ anchor: number; session: number; pointer: number } | null>(null)
+  useEffect(() => {
+    const end = (event: PointerEvent) => {
+      if (drag.current?.pointer === event.pointerId) drag.current = null
+    }
+    window.addEventListener('pointerup', end, true)
+    window.addEventListener('pointercancel', end, true)
+    return () => {
+      window.removeEventListener('pointerup', end, true)
+      window.removeEventListener('pointercancel', end, true)
+    }
+  }, [])
   const group = useRef<THREE.Group>(null), plate = useRef<THREE.Mesh>(null)
-  const ownsRay = useStudioSceneEvents(group, () => { drag.current = null })
+  const ownsRay = useStudioSceneEvents(id, group, () => { drag.current = null })
   const alive = useRef(true), voiceIntent = useRef(0)
   const latestActions = useRef(actions); latestActions.current = actions
   useLayoutEffect(() => {
@@ -210,21 +226,21 @@ export function StudioSceneEditor3D({ id, title, subtitle = '', label, ariaLabel
     return fieldIndexAt(lines[row], x - layout.field.x - 12 + scrollX, measure)
   }
   const pointerDown = (event: ThreeEvent<PointerEvent>) => {
-    if (!ownsRay(event.ray)) return
+    if (event.button !== 0 || boardPressRouted(event.nativeEvent, id) || !ownsRay(event.ray)) return
     event.stopPropagation()
     const at = point(event)
-    if (event.button !== 0 || !at) return
-    focus()
+    if (!at) return
     if (disabled || !contains(layout.field, at.x, at.y)) return
+    focus()
     const index = indexAt(at.x, at.y)
     const anchor = event.shiftKey ? (hidden.selection.direction === 'backward' ? hidden.selection.end : hidden.selection.start) : index
-    drag.current = { anchor, session: stationPanelSession() }
+    drag.current = { anchor, session: stationPanelSession(), pointer: event.pointerId }
     hidden.select(anchor, index)
     try { (event.target as Element).setPointerCapture(event.pointerId) } catch { /* a synthetic touch press may have ended already */ }
   }
   const pointerMove = (event: ThreeEvent<PointerEvent>) => {
-    if (drag.current === null) return
-    if (!studioEditorOwnsInput(id, drag.current.session) || disabled) { drag.current = null; return }
+    if (!drag.current || drag.current.pointer !== event.pointerId) return
+    if (!(event.buttons & 1) || !studioEditorOwnsInput(id, drag.current.session) || disabled) { drag.current = null; return }
     event.stopPropagation()
     const at = point(event)
     if (at) hidden.select(drag.current.anchor, indexAt(at.x, at.y))
@@ -235,9 +251,13 @@ export function StudioSceneEditor3D({ id, title, subtitle = '', label, ariaLabel
     try { (event.target as Element).releasePointerCapture(event.pointerId) } catch { /* capture can already be released by the browser */ }
   }
   const pressAction = (key: string, fromKeyboard = false) => {
+    if (fromKeyboard && !studioEditorOwnsInput(id, stationPanelSession())) return
+    if (key !== 'voice') {
+      const action = latestActions.current.find(action => action.key === key)
+      if (action && !action.disabled) action.press()
+      return
+    }
     focus(!fromKeyboard)
-    if (!studioEditorOwnsInput(id, stationPanelSession())) return
-    if (key !== 'voice') { const action = latestActions.current.find(action => action.key === key); if (action && !action.disabled) action.press(); return }
     const voiceAction = latestActions.current.find(action => action.key === key)
     if (!voiceAction || voiceAction.disabled) return
     const intent = ++voiceIntent.current
@@ -263,15 +283,29 @@ export function StudioSceneEditor3D({ id, title, subtitle = '', label, ariaLabel
     if (next.press) pressAction(next.press, true)
     return next.consume
   }
+  useBoardFace(plate, (hit, event) => {
+    if (!hit.uv || disabled) return
+    const x = hit.uv.x * width, y = (1 - hit.uv.y) * layout.height
+    if (!contains(layout.field, x, y)) return
+    focus()
+    const index = indexAt(x, y)
+    const anchor = event.shiftKey ? (hidden.selection.direction === 'backward' ? hidden.selection.end : hidden.selection.start) : index
+    if (event.type === 'pointerdown') drag.current = { anchor, session: stationPanelSession(), pointer: (event as PointerEvent).pointerId }
+    hidden.select(anchor, index)
+  }, surface ? layout.height : undefined)
   if (!surface) return null
   return <group ref={group}>
     <mesh ref={plate} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}
-      onClick={event => { if (!ownsRay(event.ray)) return; event.stopPropagation(); focus() }} onContextMenu={event => { if (!ownsRay(event.ray)) return; event.stopPropagation(); event.nativeEvent.preventDefault() }}
+      onClick={event => {
+        if (boardPressRouted(event.nativeEvent, id) || !ownsRay(event.ray)) return
+        event.stopPropagation()
+        if (!disabled && event.uv && contains(layout.field, event.uv.x * width, (1 - event.uv.y) * layout.height)) focus()
+      }} onContextMenu={event => { if (!ownsRay(event.ray)) return; event.stopPropagation(); event.nativeEvent.preventDefault() }}
       onWheel={event => { if (!ownsRay(event.ray)) return; event.stopPropagation(); if (multiline) setFirstRow(previous => Math.max(0, Math.min(Math.max(0, lines.length - rows), previous + Math.sign(event.deltaY) * 3))) }}>
       <planeGeometry args={[width / PPM, layout.height / PPM]} />
       <meshBasicMaterial map={surface.texture} toneMapped={false} side={THREE.FrontSide} />
     </mesh>
-    {layout.buttons.map(({ action, rect }) => <ActionMesh key={action.key} rect={rect} width={width} height={layout.height} texture={surface.texture} action={action} focus={focus} press={() => pressAction(action.key)} ownsRay={ownsRay} />)}
+    {layout.buttons.map(({ action, rect }) => <ActionMesh key={action.key} id={id} rect={rect} width={width} height={layout.height} texture={surface.texture} action={action} press={() => pressAction(action.key)} ownsRay={ownsRay} />)}
     <mesh ref={caretMesh} visible={false} position={[(layout.field.x + 12 + caretX - scrollX - width / 2) / PPM, (layout.height / 2 - layout.field.y - 12 - (caretRow - firstRow + 0.5) * STUDIO_TEXT_LINE) / PPM, 0.004]}>
       <planeGeometry args={[1.5 / PPM, STUDIO_TEXT_LINE / PPM]} />
       <meshBasicMaterial color={C.text} toneMapped={false} side={THREE.FrontSide} />

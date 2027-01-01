@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { createPortal } from 'react-dom'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { getLocalModel } from '../../lib/voice/local-voice-models'
 import { addConversationDraft, conversationAdded, stopAllDictations } from '../../lib/voice/village-dictation'
@@ -61,23 +60,6 @@ export function StudioConversation() {
     return () => window.removeEventListener('oasis:studio-conversation', open)
   }, [agentId])
   return agentId ? <Conversation key={agentId} agentId={agentId} inStudio={inStudio} close={() => setAgentId('')} /> : null
-}
-
-export function ConversationButton({ agentId, inStudio, state }: { agentId: string; inStudio: boolean; state: ReturnType<typeof preview> }) {
-  const [open, setOpen] = useState(false)
-  // Restore runs in every world. A storage check or an attached file alone is not unfinished work.
-  const pending = state?.recording || state?.turns?.length || state?.cleanupId
-  if (!inStudio && !pending && !open) return null
-  return <>
-    <KitChip
-      title={state?.status || (inStudio ? 'Transcribe a conversation and label speakers' : state?.cleanupId ? 'Retry recording cleanup' : 'Resume this transcript')}
-      onClick={() => setOpen(true)}
-    >
-      {inStudio ? 'Conversation' : state?.cleanupId ? 'Finish cleanup' : 'Resume transcript'}
-      {state?.status ? ' · working' : state?.cleanupId && inStudio ? ' · cleanup' : state?.turns ? ' · review' : ''}
-    </KitChip>
-    {open && createPortal(<Conversation agentId={agentId} inStudio={inStudio} close={() => setOpen(false)} />, document.body)}
-  </>
 }
 
 function Conversation({ agentId, inStudio, close }: { agentId: string; inStudio: boolean; close: () => void }) {
