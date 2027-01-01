@@ -14,6 +14,7 @@
 //   the engine reads the result back with {subtype:"get_settings"} (applied.effort). 2.1.318.
 // - --permission-prompt-tool stdio routes permission prompts, AskUserQuestion and
 //   ExitPlanMode to us as control_request {subtype:"can_use_tool"}.
+import { MAX_STRETCHES } from './stretches.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -156,7 +157,7 @@ export class Agent {
     this.bookedMove = cleanBooking(spec.bookedMove); // a runtime move the owner booked while it worked (booked-move.js)
     this.planHome = cleanPlanHome(spec.planHome); // where it goes back to when that app's plan refills (plan-move.js)
     // The stretches this agent ran on other runtimes before this one (stretches.js): one thread on his page across moves.
-    this.stretches = Array.isArray(spec.stretches) ? spec.stretches.slice(-12) : [];
+    this.stretches = Array.isArray(spec.stretches) ? spec.stretches.slice(-MAX_STRETCHES) : [];
     this.freshSince = Number.isFinite(spec.freshSince) ? spec.freshSince : null; // when it was last put on a new thread (thread-brief.js sinceFresh)
     this.droppedJobs = cleanDrops(spec.droppedJobs); // when he dropped a job that had begun: its transcript has no line for it
     this.lastMoveNote = typeof spec.lastMoveNote === 'string' ? spec.lastMoveNote : null; // the brief it was given at its last move: the next move carries it on

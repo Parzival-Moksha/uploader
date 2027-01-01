@@ -11,6 +11,7 @@
 // With none of them, the first press of the mic creates ears/.venv and installs ears/requirements.txt (about 50 MB).
 import { saveSetting, setting } from './settings.js';
 import { privatePython } from './voice-python.js';
+import { UTF8_OUT } from './powershell.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -392,7 +393,7 @@ function pidAlive(pid) {
 }
 /** The hold was lifted: its wrapper's -LiftFile (from its command line) exists. */
 function liftFileThere(pid) {
-  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}" -ErrorAction SilentlyContinue).CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `${UTF8_OUT}(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}" -ErrorAction SilentlyContinue).CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
   const m = /-LiftFile\s+"?([^"\s]+)/.exec(String(r.stdout || ''));
   return Boolean(m && fs.existsSync(m[1]));
 }

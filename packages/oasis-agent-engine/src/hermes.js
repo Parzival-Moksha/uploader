@@ -22,6 +22,7 @@
 // remoteCommand below: keep-alive, no password prompt, world tools through a reverse forward, reconnects); `command`
 // (a raw argv array) for anything else; else OASIS_HERMES_BIN; else the Windows installer's venv; else `hermes`.
 // `hermesHome` sets HERMES_HOME here (a profile folder or a sandbox); `remote.home` does it on the other machine.
+import { MAX_STRETCHES } from './stretches.js';
 import { randomUUID } from 'node:crypto';
 import { fromWords, newSecret, readOriginLine } from './origin.js';
 import { cleanDrops, contextWithNote } from './thread-brief.js';
@@ -653,7 +654,7 @@ export class HermesAgent {
     this.beforeStanding = spec.beforeStanding && typeof spec.beforeStanding === 'object' ? { mode: typeof spec.beforeStanding.mode === 'string' ? spec.beforeStanding.mode : null } : null;
     // Moved here by the Oasis itself in an asking mode (move-mode.js): no message goes out before that mode is in effect.
     this.askingHeld = spec.askingHeld === true;
-    this.stretches = Array.isArray(spec.stretches) ? spec.stretches.slice(-12) : [];
+    this.stretches = Array.isArray(spec.stretches) ? spec.stretches.slice(-MAX_STRETCHES) : [];
     this.freshSince = Number.isFinite(spec.freshSince) ? spec.freshSince : null; // when it was last put on a new thread (thread-brief.js sinceFresh)
     this.droppedJobs = cleanDrops(spec.droppedJobs); // kept for its Claude stretches (agent.js), which have no line for it
     this.lastMoveNote = typeof spec.lastMoveNote === 'string' ? spec.lastMoveNote : null;

@@ -100,7 +100,7 @@ import { fenceFor, fencesFileFor, staysInFence } from './fence.js';
 import { OVERFLOW_CHARS, briefTokens, chooseThread, dayTokens, readThread, renderThread, sinceFresh, sinceSession, threadEntries, threadStores, withDroppedJobs, withDrops, withNewest } from './thread-brief.js';
 import { localServers, runLocalSummary } from './local-model.js';
 import { runAcpSummary, summaryHarnessOrder } from './acp-summary.js';
-import { olderAcross, pastStores, slotOf, stretchRecord } from './stretches.js';
+import { MAX_STRETCHES, olderAcross, pastStores, slotOf, stretchRecord } from './stretches.js';
 import { isLocalEndpoint, parseContextInt, probeLlamaServerContext, resolvePiContextConfig } from './pi-context.js';
 import { bookedLine, bookingDecision, bookingDue, cleanBooking, failedLine, takenBackLine } from './booked-move.js';
 import { agyPools, clockOf, outUntil } from './agy-quota.js';
@@ -482,7 +482,7 @@ const hub = {
       const file = threadLogFile(THREAD_LOG_DIR, agentId);
       if (kind === 'thread') {
         threadSeeded.delete(agentId);
-        try { const kept = startNewLog(file); if (kept) hub.log(`[${agents.get(agentId)?.name}] thread log kept as ${path.basename(kept)}`); } catch (e) { hub.log(`thread log: ${e.message}`); }
+        try { const kept = startNewLog(file, Date.now(), agent.stretches); if (kept) hub.log(`[${agents.get(agentId)?.name}] thread log kept as ${path.basename(kept)}`); } catch (e) { hub.log(`thread log: ${e.message}`); }
       }
       const step = threadLogStep(event, threadSeeded.has(agentId));
       if (step.drop) return;
@@ -2930,10 +2930,14 @@ const commands = {
     // is put aside under its end time now (the new thread of an ACP agent would do it later, and a move to Claude never would).
     try {
       let file = null;
-      if (a instanceof HermesAgent) { const log = threadLogFile(THREAD_LOG_DIR, a.id); file = logHasEvents(log) ? startNewLog(log) : null; }
+      if (a instanceof HermesAgent) {
+        const log = threadLogFile(THREAD_LOG_DIR, a.id);
+        // The archived log takes the newest slot. Keep every earlier file the next roster still names.
+        file = startNewLog(log, Date.now(), a.stretches.slice(1 - MAX_STRETCHES));
+      }
       else if (oldSession) file = findSessionFile(oldSession, a.cwd) || null;
       if (a.droppedJobs?.length) next.droppedJobs = a.droppedJobs; // a later move reads those stretches again
-      next.stretches = [...(a.stretches || []), ...(file ? [stretchRecord({ runtime: from, sessionId: oldSession, file, model: a.resolvedModel || a.model || null })] : [])].slice(-12);
+      next.stretches = [...(a.stretches || []), ...(file ? [stretchRecord({ runtime: from, sessionId: oldSession, file, model: a.resolvedModel || a.model || null })] : [])].slice(-MAX_STRETCHES);
     } catch (e) { hub.log(`[${a.name}] stretch not kept: ${e.message}`); }
     // The note names the files by where they lie now (the log was put aside just above).
     try {

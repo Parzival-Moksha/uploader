@@ -7,6 +7,7 @@
 // What it holds is his conversation as the agent saw it, unredacted, like a Claude transcript in ~/.claude: it stays in
 // data/agent-engine.threads/ (gitignored, not copied by village-transfer). A removed agent's log is kept like its
 // transcript; a new thread keeps the last KEEP_OLD_THREADS old ones beside it (Merge Goat's LOWs on 31d50096).
+import { MAX_STRETCHES } from './stretches.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findLineBack, linesInRange, readOlderHistory } from './history.js';
@@ -191,19 +192,25 @@ export function readOlderFromLog(file, agentId, opts = {}) {
  * A new thread (newThread): the old log is kept beside it under its end time and a new one starts. Returns the kept
  * file's path, or null when there was nothing to keep.
  */
-export function startNewLog(file, now = Date.now()) {
+export function startNewLog(file, now = Date.now(), stretches = []) {
   if (!logHasEvents(file)) return null;
-  const kept = file.replace(/\.jsonl$/, `.${now}.jsonl`);
+  // A fresh thread can rotate the log without retiring a single runtime reference.
+  const pinned = new Set(stretches.filter(s => typeof s?.file === 'string').map(s => path.resolve(s.file)));
+  const base = file.replace(/\.jsonl$/, '');
+  let kept;
+  do { kept = `${base}.${now++}.jsonl`; }
+  while (fs.existsSync(kept) || pinned.has(path.resolve(kept)));
   fs.renameSync(file, kept);
-  dropOldThreads(file);
+  pinned.add(path.resolve(kept));
+  dropOldThreads(file, KEEP_OLD_THREADS, pinned);
   return kept;
 }
 
 /** How many old threads of one agent are kept beside its current log. */
-export const KEEP_OLD_THREADS = 3;
+export const KEEP_OLD_THREADS = MAX_STRETCHES;
 
-/** The old threads of this log past the newest KEEP_OLD_THREADS, removed one named file at a time. -> removed names. */
-export function dropOldThreads(file, keep = KEEP_OLD_THREADS) {
+/** Reserve slots for referenced logs first, then fill any remaining slots with the newest unreferenced logs. */
+export function dropOldThreads(file, keep = KEEP_OLD_THREADS, pinned = new Set()) {
   const dir = path.dirname(file);
   const base = path.basename(file, '.jsonl');
   let names;
@@ -213,7 +220,9 @@ export function dropOldThreads(file, keep = KEEP_OLD_THREADS) {
     .filter(Boolean)
     .sort((a, b) => b.at - a.at);
   const gone = [];
-  for (const { n } of old.slice(keep)) {
+  const free = old.filter(({ n }) => !pinned.has(path.resolve(dir, n)));
+  const reserved = old.length - free.length;
+  for (const { n } of free.slice(Math.max(0, keep - reserved))) {
     try { fs.rmSync(path.join(dir, n)); gone.push(n); } catch { /* the next new thread tries again */ }
   }
   return gone;

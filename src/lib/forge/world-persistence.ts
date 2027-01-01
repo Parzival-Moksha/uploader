@@ -382,6 +382,12 @@ export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, 
       headers,
       body: JSON.stringify(state),
     })
+    if (res.status === 428) {
+      // The snapshot has no base revision. Use the same notice and fresh
+      // read as a stale save, not network retries of the identical snapshot.
+      refusedWorlds.add(id)
+      return { saved: false, conflict: true }
+    }
     if (!res.ok) {
       failedWorlds.add(id)
       const detail = await res.text().catch(() => '')

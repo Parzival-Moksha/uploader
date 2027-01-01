@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import type { VRM } from '@pixiv/three-vrm'
 import { wearsFade } from '../village/body-fade'
 import { skyBringsLight } from '../sky-backgrounds'
+import { keepColours } from './avatar-colours'
 import { worldSkyLight } from './environment-intensity-sync'
 import { HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from './glb-humanoid-vrm'
 
@@ -110,6 +111,7 @@ export function applyVrmIblMaterials(
           opacity: m.opacity ?? 1,
           alphaTest: m.alphaTest ?? 0,
         })
+        keepColours(std)
         std.needsUpdate = true
         created.push(std)
         replacedSet.add(mat)
@@ -120,6 +122,7 @@ export function applyVrmIblMaterials(
         const lit = mat as THREE.MeshStandardMaterial
         if (environment) lit.envMap = environment
         lit.envMapIntensity = standardIntensity
+        keepColours(lit)
         lit.needsUpdate = true
       }
       return mat

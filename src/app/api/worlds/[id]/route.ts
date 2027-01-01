@@ -122,10 +122,17 @@ export async function PUT(request: Request, context: RouteContext) {
 
     const state = (checkpointBody ? checkpointBody.state : body) as Omit<WorldState, 'version' | 'savedAt'>
 
-    // With no loaded time the version guard lets a full save pass whatever was written since its sender read the world
-    // (world-server.ts). Logged to show who still sends such saves. Quoted: neither value can start a log line.
-    if (!clientLoadedAt) {
-      console.warn(`[Worlds] full save without a loaded time: world ${JSON.stringify(id.slice(0, 80))}, from ${JSON.stringify((request.headers.get('user-agent') || 'unknown').slice(0, 80))}${checkpointBody ? ', room checkpoint' : ''}`)
+    // Only the revision observed by the sender can protect a whole snapshot.
+    // In particular, reading the current revision here would bless stale data.
+    if (!clientLoadedAt?.trim()) {
+      // A room must still distinguish a deleted world from a failed checkpoint.
+      if (internalActorId && !await worldStands(id)) {
+        return NextResponse.json({ error: 'World not found', code: 'world_not_found' }, { status: 404 })
+      }
+      return NextResponse.json({
+        ok: false, saved: false, conflict: true, code: 'world_revision_required',
+        error: 'This save has no world version. Reload the world before saving again.',
+      }, { status: 428 })
     }
 
     const result = await withWorldMutationLock(id, () => {

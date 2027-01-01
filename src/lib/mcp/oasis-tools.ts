@@ -1073,7 +1073,7 @@ async function loadActiveWorld(): Promise<{ worldId: string; state: WorldState }
   // Fallback: find most recently updated world for local-user
   const world = await prisma.world.findFirst({
     orderBy: { updatedAt: 'desc' },
-    select: { id: true, userId: true, name: true, icon: true, visibility: true, data: true },
+    select: { id: true, userId: true, name: true, icon: true, visibility: true, data: true, updatedAt: true },
   })
   if (!world?.data) {
     throw new Error('No world found. Create one first.')

@@ -841,7 +841,7 @@ export function PortalGateLayer() {
             await saveWorld({
               ...templateState,
               portalGates: fromPortalZero ? upsertPortalZeroReturnGate(templateState.portalGates, meta.id, sights) : templateState.portalGates,
-            }, meta.id)
+            }, meta.id, { clientLoadedAt: meta.lastSavedAt })
           }
           return meta
         })

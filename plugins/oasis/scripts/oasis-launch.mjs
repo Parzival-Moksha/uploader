@@ -204,7 +204,12 @@ function unpackBeside(archive, release) {
   // On Windows: the system's own tar. A GNU tar from Git Bash on the PATH reads "C:" as a remote host.
   const systemTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
   const tarCommand = process.platform === 'win32' && fs.existsSync(systemTar) ? systemTar : 'tar'
-  const tar = spawnSync(tarCommand, ['-xzf', archive, '-C', fresh], { stdio: 'ignore', windowsHide: true })
+  // No path on its command line: Windows' tar reads its words in the computer's old alphabet, and could not find the
+  // folder of a user named Jänő (1 Jan 2027: nobody with such a name could install). It starts inside the folder and
+  // the archive comes in through its input.
+  const input = fs.openSync(archive, 'r')
+  let tar
+  try { tar = spawnSync(tarCommand, ['-xzf', '-'], { cwd: fresh, stdio: [input, 'ignore', 'ignore'], windowsHide: true }) } finally { fs.closeSync(input) }
   if (tar.status !== 0) {
     fs.rmSync(fresh, { recursive: true, force: true })
     throw new Error('Could not unpack the download (the `tar` command failed).')

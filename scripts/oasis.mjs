@@ -1028,7 +1028,9 @@ export function iconStarter({ platform, home, node, env }) {
     const bad = [...set.map((k) => env[k]), home, node].find((v) => /["\r\n]/.test(String(v)))
     if (bad !== undefined) throw new Error('a setting or path holds a quote or a line break, so the icon would not be safe')
     const cmd = (v) => String(v).replace(/%/g, '%%')
-    return ['@echo off', 'setlocal DisableDelayedExpansion', 'rem The Oasis desktop icon runs this: it opens the Oasis (and starts it if needed). No key in here.',
+    // cmd reads a batch file in the computer's old alphabet: Windows profile paths can be misread. From chcp on it reads UTF-8.
+    const plain = [...set.map((k) => env[k]), home, node].every((v) => /^[\x20-\x7e]*$/.test(String(v)))
+    return ['@echo off', ...(plain ? [] : ['chcp 65001 >nul']), 'setlocal DisableDelayedExpansion', 'rem The Oasis desktop icon runs this: it opens the Oasis (and starts it if needed). No key in here.',
       ...set.map((k) => `set "${k}=${cmd(env[k])}"`), `cd /d "${cmd(home)}"`, `"${cmd(node)}" scripts\\oasis.mjs open`, ''].join('\r\n')
   }
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
@@ -1036,12 +1038,57 @@ export function iconStarter({ platform, home, node, env }) {
     ...set.map((k) => `export ${k}=${q(env[k])}`), `cd ${q(home)} || exit 1`, `exec ${q(node)} scripts/oasis.mjs open`, ''].join('\n')
 }
 
+/**
+ * What PowerShell says to one question, with every letter as it is. It writes to a pipe in the computer's old alphabet
+ * unless told otherwise: a user folder named Jänő came back as another name (the engine's powershell.js does the same).
+ */
+export function powershellSays(question, run = spawnSync) {
+  const utf8 = 'try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }; '
+  return String(run('powershell', ['-NoProfile', '-Command', utf8 + question], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).stdout || '').trim()
+}
+
+/**
+ * The Windows shortcut itself. The usual writer (WScript.Shell) knows only the letters of the computer's old alphabet:
+ * in the folder of a person named Jänő it saved nothing. For such a path the Windows shell fills an empty shortcut, and
+ * it keeps every letter. All others keep the usual writer. Written beside its place and moved there when it is whole:
+ * an icon that is there already stays as it is when the writing fails (Sol, 1 Jan 2027).
+ */
+export function writeShortcut({ file, target, home, icon }, run = spawnSync) {
+  const fresh = path.join(path.dirname(file), `oasis-${process.pid}-${randomBytes(4).toString('hex')}.lnk`)
+  const plain = [file, target, home, icon].every((v) => /^[\x20-\x7e]*$/.test(v))
+  const fill = "$s.WorkingDirectory=$env:OASIS_ICON_HOME; $s.Description='Opens the Oasis'; "
+  const ps = "$ErrorActionPreference='Stop'; " + (plain
+    ? `$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:OASIS_ICON_FILE); $s.TargetPath=$env:OASIS_ICON_TARGET; ${fill}$s.WindowStyle=7; $s.IconLocation=$env:OASIS_ICON_ICO; $s.Save()`
+    : `$f=$env:OASIS_ICON_FILE; $s=(New-Object -ComObject Shell.Application).NameSpace([IO.Path]::GetDirectoryName($f)).ParseName([IO.Path]::GetFileName($f)).GetLink; $s.Path=$env:OASIS_ICON_TARGET; ${fill}$s.ShowCommand=7; $s.SetIconLocation($env:OASIS_ICON_ICO, 0); $s.Save()`)
+  if (!plain) {
+    // the 76 bytes every .lnk begins with, and nothing in it yet
+    const empty = Buffer.alloc(76)
+    empty.writeUInt32LE(76, 0)
+    Buffer.from('0114020000000000c000000000000046', 'hex').copy(empty, 4)
+    empty.writeUInt32LE(0x80, 20) // its words are Unicode
+    empty.writeUInt32LE(1, 60)
+    fs.writeFileSync(fresh, empty, { flag: 'wx' })
+  }
+  const r = run('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true, timeout: 20000, env: { ...process.env, OASIS_ICON_FILE: fresh, OASIS_ICON_TARGET: target, OASIS_ICON_HOME: home, OASIS_ICON_ICO: icon } })
+  try {
+    if (r.status !== 0 || !fs.existsSync(fresh) || fs.statSync(fresh).size <= 76) throw new Error('the shortcut was not written')
+    fs.renameSync(fresh, file)
+  } finally { fs.rmSync(fresh, { force: true }) }
+}
+
+/** Where this Oasis's icon goes: never onto one that is not its own (two installs on one machine, or in folders of one name). */
+export function iconPlace({ desktop, name, ext, home, own, exists = fs.existsSync }) {
+  for (let n = 0; ; n++) {
+    const file = path.join(desktop, `${name}${n ? ` (${path.basename(home)}${n > 1 ? ` ${n}` : ''})` : ''}${ext}`)
+    if (file === own || !exists(file)) return file
+  }
+}
+
 function desktopFolder() {
   // Tests and gate copies put it in a folder of their own, never on the real desktop
   if (process.env.OASIS_DESKTOP_DIR) return fs.existsSync(process.env.OASIS_DESKTOP_DIR) ? process.env.OASIS_DESKTOP_DIR : ''
   if (WIN) {
-    const r = spawnSync('powershell', ['-NoProfile', '-Command', "[Environment]::GetFolderPath('Desktop')"], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
-    const dir = String(r.stdout || '').trim()
+    const dir = powershellSays("[Environment]::GetFolderPath('Desktop')")
     return dir && fs.existsSync(dir) ? dir : ''
   }
   const dir = path.join(os.homedir(), 'Desktop')
@@ -1063,16 +1110,12 @@ function desktopIcon() {
     if (!desktop) return
     const name = iconName(version)
     const ext = WIN ? '.lnk' : process.platform === 'darwin' ? '.command' : '.desktop'
-    let file = path.join(desktop, name + ext)
-    // Another Oasis's icon already has this name (two installs on one machine): this one says its folder too
-    if (fs.existsSync(file) && file !== state?.path) file = path.join(desktop, `${name} (${path.basename(HOME)})${ext}`)
+    const file = iconPlace({ desktop, name, ext, home: HOME, own: state?.path })
     const starterText = iconStarter({ platform: process.platform, home: HOME, node: process.execPath, env: process.env })
     if (WIN) {
       const starter = path.join(HOME, 'open-oasis.cmd')
       fs.writeFileSync(starter, starterText)
-      const ps = `$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:OASIS_ICON_FILE); $s.TargetPath=$env:OASIS_ICON_TARGET; $s.WorkingDirectory=$env:OASIS_ICON_HOME; $s.WindowStyle=7; $s.IconLocation=$env:OASIS_ICON_ICO; $s.Description='Opens the Oasis'; $s.Save()`
-      const r = spawnSync('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true, timeout: 20000, env: { ...process.env, OASIS_ICON_FILE: file, OASIS_ICON_TARGET: starter, OASIS_ICON_HOME: HOME, OASIS_ICON_ICO: path.join(HOME, 'public', 'icons', 'oasis-local.ico') } })
-      if (r.status !== 0 || !fs.existsSync(file)) throw new Error('the shortcut was not written')
+      writeShortcut({ file, target: starter, home: HOME, icon: path.join(HOME, 'public', 'icons', 'oasis-local.ico') })
     } else if (process.platform === 'darwin') {
       fs.writeFileSync(file, starterText, { mode: 0o755 })
     } else {

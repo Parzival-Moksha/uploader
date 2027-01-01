@@ -20,17 +20,32 @@ function ensureDir() {
   if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true })
 }
 
-function loadLibrary(): CraftedScene[] {
+// Local deletion markers live alongside the entries, so even a pre-update tab
+// replaying after a restart cannot restore one. No scene id on the marker:
+// the asset backfill and tools that look up scenes by id also skip it.
+function loadLibrary() {
   ensureDir()
-  if (!existsSync(LIBRARY_PATH)) return []
-  try {
-    return JSON.parse(readFileSync(LIBRARY_PATH, 'utf-8')) as CraftedScene[]
-  } catch { return [] }
+  const scenes: CraftedScene[] = []
+  const removed = new Set<string>()
+  if (existsSync(LIBRARY_PATH)) {
+    const rows: (CraftedScene | { removedSceneId: string })[] = JSON.parse(readFileSync(LIBRARY_PATH, 'utf-8'))
+    for (const row of rows) {
+      if ('id' in row) scenes.push(row)
+      else if (typeof row.removedSceneId === 'string') removed.add(row.removedSceneId)
+    }
+  }
+  return { scenes, removed }
 }
 
-function saveLibrary(scenes: CraftedScene[]): void {
-  ensureDir()
-  writeFileSync(LIBRARY_PATH, JSON.stringify(scenes, null, 2), 'utf-8')
+function saveLibrary(scenes: CraftedScene[], removed: Set<string>): void {
+  const markers = Array.from(removed, removedSceneId => ({ removedSceneId }))
+  writeFileSync(LIBRARY_PATH, JSON.stringify([...scenes, ...markers], null, 2), 'utf-8')
+}
+
+// GET is best effort. An unreadable legacy file must not hide healthy
+// database entries. Mutations still call loadLibrary directly and fail closed.
+function readLegacyScenes(): CraftedScene[] {
+  try { return loadLibrary().scenes } catch { return [] }
 }
 
 // GET — all scenes. v1: read from the Asset table (kind='crafted'), filtered
@@ -49,7 +64,7 @@ export async function GET() {
     })
     const scenes: CraftedScene[] = []
     let legacyCache: CraftedScene[] | null = null
-    const getLegacy = () => legacyCache ?? (legacyCache = loadLibrary())
+    const getLegacy = () => legacyCache ?? (legacyCache = readLegacyScenes())
     for (const row of rows) {
       if (row.data) {
         try {
@@ -75,7 +90,7 @@ export async function GET() {
     return NextResponse.json(scenes)
   } catch (err) {
     console.warn('[scene-library] Asset-table read failed:', err)
-    if (process.env.OASIS_MODE !== 'hosted') return NextResponse.json(loadLibrary())
+    if (process.env.OASIS_MODE !== 'hosted') return NextResponse.json(readLegacyScenes())
     return NextResponse.json([])
   }
 }
@@ -116,17 +131,25 @@ export async function PUT(request: Request) {
     const owned = { kind: 'crafted', scope: 'user', ownerId } as const
     if (typeof body?.removeId === 'string' && body.removeId) {
       // A stale tab deleting one tile must not delete other scenes created since it loaded.
+      // Record the local removal before touching the mirror. No await between
+      // reading the library and writing it, or a concurrent POST could be lost.
+      if (process.env.OASIS_MODE !== 'hosted') {
+        const { scenes, removed } = loadLibrary()
+        removed.add(body.removeId)
+        saveLibrary(scenes.filter(s => s.id !== body.removeId), removed)
+      }
       const job = pending.get(mirrorKey(ownerId, body.removeId))
       if (job) job.generation.cancelled = true
       await prisma.asset.deleteMany({ where: { ...owned, id: body.removeId } })
-      if (process.env.OASIS_MODE !== 'hosted') saveLibrary(loadLibrary().filter(s => s.id !== body.removeId))
     } else if (Array.isArray(body) && body.every(s => typeof s?.id === 'string' && s.id)) {
       // Old tabs send a snapshot without a revision, even for one thumbnail.
       // An omitted scene may have been added after the tab read the list.
       if (process.env.OASIS_MODE !== 'hosted') {
-        const entries = new Map(loadLibrary().map(s => [s.id, s]))
+        const { scenes, removed } = loadLibrary()
+        const entries = new Map(scenes.map(s => [s.id, s]))
         const thumbnailsOnly = request.headers.get('X-Oasis-Thumbnail') === '1'
         for (const scene of body) {
+          if (removed.has(scene.id)) continue
           const saved = entries.get(scene.id)
           if (thumbnailsOnly) {
             if (saved && !saved.thumbnailUrl && scene.thumbnailUrl) {
@@ -136,7 +159,7 @@ export async function PUT(request: Request) {
             entries.set(scene.id, { ...saved, ...scene })
           }
         }
-        saveLibrary([...entries.values()])
+        saveLibrary([...entries.values()], removed)
       }
     } else {
       return NextResponse.json({ error: 'Expected a scene list or a scene to remove' }, { status: 400 })
@@ -152,16 +175,18 @@ export async function PUT(request: Request) {
 export async function POST(request: Request) {
   try {
     const scene = await request.json() as CraftedScene
+    if (typeof scene?.id !== 'string' || !scene.id) return NextResponse.json({ error: 'Missing scene id' }, { status: 400 })
     const { getLocalUserId } = await import('@/lib/local-auth')
     const ownerId = await getLocalUserId()
-    const library = loadLibrary()
+    const { scenes: library, removed } = loadLibrary()
     const existing = library.findIndex(s => s.id === scene.id)
     if (existing >= 0) {
       library[existing] = scene
     } else {
       library.push(scene)
     }
-    saveLibrary(library)
+    removed.delete(scene.id)
+    saveLibrary(library, removed)
     try {
       await saveMirror(scene, ownerId)
     } catch (err) {

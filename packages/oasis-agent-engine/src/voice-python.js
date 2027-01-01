@@ -48,7 +48,8 @@ export async function privatePython(folder, status, download = fetch) {
     if (hash.digest('hex') !== digest) throw new Error('The voice Python download failed verification. Please retry.');
     status?.('Unpacking the private voice helper…');
     const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : '/usr/bin/tar';
-    await promisify(execFile)(tar, ['-xzf', archive, '-C', temp], { windowsHide: true, timeout: 120_000 });
+    // From inside the folder: Windows' tar cannot find a path with letters outside the computer's old alphabet (a user named Jänő).
+    await promisify(execFile)(tar, ['-xzf', path.basename(archive)], { cwd: temp, windowsHide: true, timeout: 120_000 });
     await fs.access(path.join(temp, executable));
     await fs.unlink(archive);
     await fs.rename(temp, destination);

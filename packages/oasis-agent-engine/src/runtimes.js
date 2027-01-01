@@ -472,8 +472,9 @@ async function ensurePiNode(log = () => {}) {
     const got = hash.digest('hex');
     if (got !== b.sha256) throw new Error(`the download did not match the checksum the Oasis pins (${got.slice(0, 12)}... instead of ${b.sha256.slice(0, 12)}...)`);
     // Only the node program. Windows' own tar (bsdtar, since Windows 10 1803) reads zip; a Git tar on the PATH would not.
+    // From inside the folder: it cannot find a path with letters outside the computer's old alphabet (a user named Jänő).
     const tar = WIN ? path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
-    const x = spawnSync(tar, [b.file.endsWith('.zip') ? '-xf' : '-xzf', archive, '-C', dir, b.member], { windowsHide: true, encoding: 'utf8', timeout: 5 * 60 * 1000 });
+    const x = spawnSync(tar, [b.file.endsWith('.zip') ? '-xf' : '-xzf', b.file, b.member], { cwd: dir, windowsHide: true, encoding: 'utf8', timeout: 5 * 60 * 1000 });
     if (x.status !== 0) throw new Error(`could not unpack it (${String(x.stderr || x.error?.message || 'tar failed').trim().slice(0, 200)})`);
     fs.renameSync(path.join(dir, b.member), PI_NODE_BIN);
     fs.rmSync(path.join(dir, b.member.split('/')[0]), { recursive: true, force: true });

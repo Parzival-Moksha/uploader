@@ -5,6 +5,7 @@
 // ever drawn. `restore` puts every original back, late ones included. Three only: no React, no store.
 
 import * as THREE from 'three'
+import { keepColours, keepsColours } from '../forge/avatar-colours'
 
 interface Swap { mesh: THREE.Mesh; original: THREE.Material | THREE.Material[]; copies: THREE.Material[]; base: number[] }
 
@@ -40,6 +41,7 @@ export function createBodyFade(skip: (mesh: THREE.Mesh) => boolean = () => false
         const list = Array.isArray(original) ? original : [original]
         const copies = list.map(material => {
           const copy = material.clone()
+          if (keepsColours(material)) keepColours(copy) // three's clone leaves a material's hook behind
           copy.transparent = true
           fadeCopies.add(copy)
           return copy
