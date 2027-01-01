@@ -1007,7 +1007,7 @@ export function PortalGateLayer() {
               }}>
               <PortalGateVisual gate={childGate} />
               <Html position={[0, 1.4, 0]} center zIndexRange={WORLD_Z_RANGE}>
-                <KitButton variant="primary" data-kept-door="" onClick={event => { event.stopPropagation(); enter() }}
+                <KitButton variant="primary" data-film-hide="" data-kept-door="" onClick={event => { event.stopPropagation(); enter() }}
                   style={{ whiteSpace: 'nowrap', letterSpacing: '0.03em', fontSize: 13 }}>
                   {KEEP_LINES.door}
                 </KitButton>

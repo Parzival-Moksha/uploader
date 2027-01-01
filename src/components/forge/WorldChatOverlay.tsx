@@ -20,6 +20,7 @@ import { GameMenuButton } from '@/components/forge/GameMenuButton'
 import { PrivateNotice, RoomAgentCard, RoomPersonCard } from './RoomPersonCard'
 import { seatLabel, selectPerson, useRoomPeople } from '@/lib/collab/room-people'
 import { useKeyboardInset } from '@/lib/keyboard-inset'
+import { isFilmMode } from '@/lib/film-mode'
 
 /** The chat box in the kit's looks. Forged: the gold plate frame of the Three spells bars (public/ui/rail/plate-gold.png), a dark field with gold lettering. */
 const CHAT_CSS = `
@@ -154,6 +155,7 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   useEffect(() => {
     if (!visible) return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isFilmMode()) return // its box would open unseen and take the keys
       // Enter on the Chat rail button is that button's own press (it toggles); from anywhere else in the world Enter opens the box.
       const onChatButton = event.target instanceof Element && Boolean(event.target.closest('[data-rail-button="chat"]'))
       if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !isTypingTarget(event.target) && !onChatButton) {

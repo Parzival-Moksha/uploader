@@ -15,7 +15,7 @@ Open it from the menu: **Receipts & Books**.
 
 ## Tell an agent how
 
-The first time, the window shows a line to copy for your agent. It names a small program that is already on your computer, in the folder of the Oasis:
+The first time, the window shows a line to copy for your agent. The agent finds the small program for it beside its other tools. By hand, in the folder of the Oasis:
 
 `node packages/oasis-agent-engine/scripts/receipt.mjs --shop "Corner Market" --amount 12.90 --vat 20% --category Groceries --picture photo.jpg`
 

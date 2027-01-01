@@ -75,6 +75,8 @@ export function onTurnUnlockWithLeftHeld(listener: (pointerId: number) => void):
 export interface FreeMouseTurnDeps {
   /** Firefox drags with a free cursor. Left click in mouse-look can still request a lock. */
   dragOnly?: boolean
+  /** A mode change can end the gesture without any further pointer events. */
+  onModeChange?: (check: () => void) => () => void
   /** The free-mouse mode is on and the world may be turned now (a walking state, no panel open, not a phone). */
   active: () => boolean
   /** Whether a left-button drag on empty ground may turn the view (third-person free-mouse, not placing/painting/dragging a gizmo). */
@@ -208,6 +210,10 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     if (now() < swallowMenuUntil || tracker.turning) { e.preventDefault(); e.stopImmediatePropagation() }
   }
   const onAway = () => { if (tracker.held) finish(); if (leftTracker.held) finishLeft() }
+  const unsubscribe = deps.onModeChange?.(() => {
+    if (tracker.held && !deps.active()) finish()
+    if (leftTracker.held && !deps.leftActive?.()) finishLeft()
+  })
   const onHidden = () => { if (document.visibilityState === 'hidden') onAway() }
   window.addEventListener('pointerdown', onDown, true)
   window.addEventListener('pointermove', onMove, true)
@@ -218,6 +224,7 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
   window.addEventListener('blur', onAway)
   document.addEventListener('visibilitychange', onHidden)
   return () => {
+    unsubscribe?.()
     window.removeEventListener('pointerdown', onDown, true)
     window.removeEventListener('pointermove', onMove, true)
     window.removeEventListener('pointerup', onUp, true)

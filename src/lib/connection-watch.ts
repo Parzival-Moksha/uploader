@@ -71,6 +71,18 @@ export interface ConnectionWarningLine {
   action?: 'retry-engine' | 'start-relay' | 'engine-settings'
 }
 
+/**
+ * A test copy cut off from the agent engine on purpose (isCutOffEngineUrl): its engine never answers and nobody misses it,
+ * and its page server is stopped when the test is over. Both are one quiet line there, not two alarms (the owner, 1 Jan 2027).
+ * What else can be wrong stays a warning.
+ */
+export function testCopyView(lines: readonly ConnectionWarningLine[]): { mark: string; lines: ConnectionWarningLine[] } {
+  return {
+    mark: lines.some(line => line.id === 'oasis') ? 'Test copy: its server has stopped' : 'Test copy: agent engine offline',
+    lines: lines.filter(line => line.id !== 'oasis' && line.id !== 'engine'),
+  }
+}
+
 /** How a packaged Oasis is started (scripts/oasis.mjs start; its launcher opens the browser with the key). */
 export const START_PACKAGED = 'Start the Oasis again: `node scripts/oasis.mjs start` in its folder, or open the oasis file there (oasis.command on a Mac, oasis.cmd on Windows, oasis.sh on Linux); with the Claude Code plugin, /oasis.'
 export const KEY_DETAIL = 'Open the Oasis from its icon on your desktop: that brings the key along. No icon? `node scripts/oasis.mjs open` in its folder, or /oasis with the Claude Code plugin. For another browser on this machine, `node scripts/oasis.mjs link` puts the address with the key on the clipboard; paste it there. 127.0.0.1 instead of localhost has no key either.'

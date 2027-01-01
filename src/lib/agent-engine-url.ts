@@ -16,3 +16,14 @@ export function resolveAgentEngineUrl(value = process.env.NEXT_PUBLIC_AGENT_ENGI
     return null
   }
 }
+
+/**
+ * A test copy of the Oasis that is kept off the agent engine on purpose: every such copy is built with the address
+ * ws://127.0.0.1:9/ws, where nothing ever listens (port 9 is the "discard" port). No Oasis in use has that address.
+ */
+export function isCutOffEngineUrl(value = process.env.NEXT_PUBLIC_AGENT_ENGINE_URL): boolean {
+  const raw = resolveAgentEngineUrl(value)
+  if (!raw) return false
+  const { hostname, port } = new URL(raw)
+  return port === '9' && ['127.0.0.1', 'localhost', '[::1]'].includes(hostname)
+}

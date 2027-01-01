@@ -9,6 +9,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { getNotices, setPhoneXpLaneState, subscribeNotices } from '@/lib/notices'
+import { useFilmMode } from '@/lib/film-mode'
 import { PROFILE_CHANGE_EVENT, profileChangeWords, type ProfileChangeOutcome, type ProfileChangeWords } from '@/lib/profile-change-xp'
 
 const SHOWN_MS = 4500
@@ -51,6 +52,7 @@ export function ProfileChangeToast() {
   const [mounted, setMounted] = useState(false)
   const uprightPhone = useUprightPortraitPhone()
   const notices = useSyncExternalStore(subscribeNotices, getNotices, getNotices)
+  const filming = useFilmMode()
   useEffect(() => setMounted(true), [])
 
   useEffect(() => {
@@ -77,12 +79,12 @@ export function ProfileChangeToast() {
 
   // Only the front item counts down while visible; queued items wait their turn so nothing disappears unread.
   useEffect(() => {
-    if (!current || pausedByStickyCard) return
+    if (!current || pausedByStickyCard || filming) return
     const timer = setTimeout(() => {
       setItems(prev => prev.filter(item => item.id !== current.id))
     }, SHOWN_MS)
     return () => clearTimeout(timer)
-  }, [current, pausedByStickyCard])
+  }, [current, pausedByStickyCard, filming])
 
   if (!current || pausedByStickyCard) return null
 

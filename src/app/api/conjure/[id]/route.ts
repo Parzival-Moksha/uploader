@@ -152,7 +152,20 @@ export async function DELETE(
       )
     }
 
-    // ░▒▓ Delete the GLB file from public/conjured/ if it exists ▓▒░
+    // Only the two registry-owned filenames are disposable. A thumbnail URL
+    // may point to a provider, a bundled file, or another asset.
+    if (!/^[\w-]+$/.test(id)) return NextResponse.json({ error: 'Invalid asset id' }, { status: 400 })
+    const { prisma } = await import('@/lib/db')
+    const { getLocalUserId } = await import('@/lib/local-auth')
+    const ownerId = await getLocalUserId()
+    const row = await prisma.asset.findUnique({ where: { id } })
+    if (row && (row.kind !== 'conjured' || row.scope !== 'user' || row.ownerId !== ownerId)) {
+      return NextResponse.json({ error: 'Asset not found' }, { status: 404 })
+    }
+    await prisma.asset.deleteMany({ where: { id, ownerId, scope: 'user', kind: 'conjured' } })
+    const thumbnail = join(process.cwd(), 'public', 'conjured', `${id}_thumb.jpg`)
+    if (existsSync(thumbnail)) unlinkSync(thumbnail)
+
     const glbPath = join(process.cwd(), 'public', 'conjured', `${id}.glb`)
     if (existsSync(glbPath)) {
       unlinkSync(glbPath)

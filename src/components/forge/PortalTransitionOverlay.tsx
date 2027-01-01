@@ -511,6 +511,8 @@ export function PortalTransitionOverlay() {
   return (
     <div
       data-portal-transition-overlay=""
+      // The way through a portal is part of the picture: Film mode keeps it (globals.css).
+      data-film-keep=""
       data-portal-transition-phase={phase}
       data-portal-transition-effect={effect}
       data-portal-transition-total={total.toFixed(2)}

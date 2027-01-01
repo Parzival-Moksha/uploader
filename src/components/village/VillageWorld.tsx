@@ -68,6 +68,7 @@ import { AgentSessionView, SessionWindowHeader } from './AgentSessionView'
 import { AgentUnbuiltNote } from './AgentUnbuiltNote'
 import { VillageComposer } from './VillageComposer'
 import { GAME_HUD_TEXT, GameKeycap } from '../forge/GameKeycap'
+import { useFilmMode } from '../../lib/film-mode'
 import { VillageCorpseDrop, VillageHpBar, useVillageCombatPose } from './VillageCombatHud'
 import { VillageGore } from './VillageGore'
 import { usePanelLook } from './PanelLook'
@@ -1463,6 +1464,8 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   const name = useOasisStore(s => s.agentEngine.agents[agentId]?.name || agentId)
   const focused = useOasisStore(s => s.agentEngine.focusedAgentId === agentId)
   const nearby = useOasisStore(s => s.agentEngine.nearbyAgentId === agentId)
+  // Film mode: its name stays (it is in the world), the keys and the health bar over it go.
+  const filming = useFilmMode()
   const onScreen = useSyncExternalStore(subscribeVillageScreen, () => getVillageScreen() === agentId, () => false)
   // F: the camera sits at this avatar's eye height with its face in the left quarter of the view; its screen
   // takes the rest, further back (village-layout.ts faceScreenLayout). Measured from its skeleton when F opens.
@@ -1756,10 +1759,10 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
         {/* Its name, status and marker; and while the owner is near it (not in its panel), its T / E / F keys. Not on a
             stage (the Council): the circle is filmed, and the keys would float over whoever stands next to him. */}
         {!(focused && onScreen) && !leavingNow && !inTheWay && (
-          <StationTag agentId={agentId} nameRef={nameRef} colorKey={followKey} avatarKey={avatarUrl} keys={nearby && !focused && !bare}
+          <StationTag agentId={agentId} nameRef={nameRef} colorKey={followKey} avatarKey={avatarUrl} keys={nearby && !focused && !bare && !filming}
             greeting={welcome && welcoming && !interrupted ? greeting : undefined} />
         )}
-        {!(focused && onScreen) && extras && !vrActive && (
+        {!(focused && onScreen) && extras && !vrActive && !filming && (
           <Html position={extrasAt} center distanceFactor={9} zIndexRange={overlayZ} style={{ pointerEvents: 'none' }}>
             <StationExtras agentId={agentId} />
           </Html>

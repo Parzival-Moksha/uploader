@@ -39,9 +39,14 @@ export const NOTICE_TOAST_MAX = 12
 // Every notice shows first as a card for about eight seconds, then rests in the Agents list (Anorak, 3 Dec).
 export const NOTICE_TOAST_MS = 8000
 
+/** What waited while Film mode was on, as one card. */
+export const HELD_NOTICES_FROM = 'While you were filming'
+
 interface State { log: NoticeEntry[]; cards: NoticeEntry[]; toasts: NoticeEntry[]; toast: NoticeEntry | null; unread: number; seq: number }
 
 let state: State = { log: [], cards: [], toasts: [], toast: null, unread: 0, seq: 0 }
+/** Film mode: toasts keep instead of passing (no clock runs in the view), up to the length of the log. */
+let held = false
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach(fn => fn())
 
@@ -62,7 +67,8 @@ function appendToast(existing: readonly NoticeEntry[], entry: NoticeEntry): Noti
     return next
   }
   const next = [...existing, entry]
-  return next.length > NOTICE_TOAST_MAX ? next.slice(-NOTICE_TOAST_MAX) : next
+  const max = held ? NOTICE_LOG_MAX : NOTICE_TOAST_MAX
+  return next.length > max ? next.slice(-max) : next
 }
 
 /** Add a notice. The same words from the same sender within two seconds are one notice. Returns its entry. */
@@ -92,6 +98,21 @@ export function pushNotice(message: string, tone: NoticeTone = 'warn', opts: Not
   }
   emit()
   return entry
+}
+
+/**
+ * Film mode on / off. While it is on nothing passes unread. At its end one toast shows as always; several come as one card
+ * with a line each (shown one after another over each other, only the last would be read). They are in the log already.
+ */
+export function holdNotices(on: boolean, now = Date.now()): void {
+  if (held === on) return
+  held = on
+  if (on || state.toasts.length < 2) return
+  const tone: NoticeTone = state.toasts.some(t => t.tone === 'error') ? 'error' : state.toasts.some(t => t.tone === 'warn') ? 'warn' : 'info'
+  const message = state.toasts.map(t => (t.from ? `${t.from}: ${t.message}` : t.message)).join('\n')
+  const card: NoticeEntry = { id: state.seq + 1, message, tone, from: HELD_NOTICES_FROM, at: now, sticky: true }
+  state = { ...state, cards: [...state.cards, card], toasts: [], toast: null, seq: card.id }
+  emit()
 }
 
 /** OK on a card. */
@@ -143,4 +164,5 @@ export function subscribePhoneXpLane(fn: () => void): () => void {
 export function resetNoticesForTests(): void {
   state = { log: [], cards: [], toasts: [], toast: null, unread: 0, seq: 0 }
   phoneXpLane = { active: false, waiting: 0 }
+  held = false
 }

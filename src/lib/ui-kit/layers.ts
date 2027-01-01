@@ -30,6 +30,8 @@
 //   splash  the intro, the loader;  tip: tooltips, the mic bubble
 
 import { useEffect, useRef, useSyncExternalStore } from 'react'
+// First: its key listener must stand before the overlays' own.
+import { isFilmMode } from '../film-mode'
 
 export type UiLayer = 'world' | 'hud' | 'panel' | 'place' | 'menu' | 'dialog' | 'notice' | 'splash' | 'tip'
 export const UI_LAYERS: readonly UiLayer[] = ['world', 'hud', 'panel', 'place', 'menu', 'dialog', 'notice', 'splash', 'tip']
@@ -118,6 +120,18 @@ export function topmostLayer(): { id: string; layer: UiLayer; closes: boolean } 
   return best ? { id: best.id, layer: best.layer, closes: Boolean(best.close.current) } : null
 }
 
+/**
+ * Close everything open over the world, the topmost first. False when a question that must be answered is open (a dialog
+ * without a close): it stays, and so does everything else.
+ */
+export function closeOpenLayers(): boolean {
+  const open = [...store.entries.values()].filter(e => e.open)
+    .sort((a, b) => UI_LAYERS.indexOf(b.layer) - UI_LAYERS.indexOf(a.layer) || b.seq - a.seq)
+  if (open.some(e => e.layer === 'dialog' && !e.close.current)) return false
+  for (const entry of open) entry.close.current?.()
+  return true
+}
+
 export function subscribeLayers(fn: () => void): () => void {
   store.listeners.add(fn)
   return () => { store.listeners.delete(fn) }
@@ -163,6 +177,7 @@ type EscEvent = { key: string; repeat?: boolean; target?: unknown; defaultPreven
  */
 function onEscape(event: EscEvent) {
   if (event.key !== 'Escape' || event.repeat) return
+  if (isFilmMode()) return // it does not close, or answer, what nobody sees
   const s = g[KEY] as Store | undefined
   if (!s) return
   const top = topmostLayer()

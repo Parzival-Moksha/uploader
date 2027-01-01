@@ -415,6 +415,11 @@ export async function POST(
     console.log(`[Forge:Process] ${body.action} — local mode, no credit check`)
 
     // ░▒▓ Create the child asset ▓▒░
+    const presetId = typeof body.options?.animationPresetId === 'string' ? body.options.animationPresetId.trim() : ''
+    if (body.action === 'animate' && !presetId) {
+      return NextResponse.json({ error: 'Missing "options.animationPresetId" for animate action' }, { status: 400 })
+    }
+
     const newId = generateAssetId()
     const ACTION_LABELS: Record<string, string> = {
       texture: 'Texturing', remesh: 'Remeshing', rig: 'Rigging', animate: 'Animating',
@@ -483,14 +488,6 @@ export async function POST(
       ).catch(err => console.error(`[Forge:Process] Rig pipeline crash for ${newId}:`, err))
 
     } else if (body.action === 'animate') {
-      const presetId = body.options?.animationPresetId
-      if (!presetId) {
-        return NextResponse.json(
-          { error: 'Missing "options.animationPresetId" for animate action' },
-          { status: 400 },
-        )
-      }
-
       // ░▒▓ Meshy FREE animations — download directly from rig result ▓▒░
       if (presetId.startsWith('free:') && source.provider === 'meshy') {
         runFreeAnimationPipeline(newId, source.providerTaskId, presetId)

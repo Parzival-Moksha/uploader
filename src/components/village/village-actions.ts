@@ -32,6 +32,7 @@ import { awayAgentWinsPrompt } from '../../lib/village/village-follow'
 import { getTrackedOwnerStand, ownerWalks } from '../../lib/village/owner-stand'
 import { runningDictations, stopAllDictations } from '../../lib/voice/village-dictation'
 import { getVillageSoundDebug } from './village-sound'
+import { isFilmMode } from '../../lib/film-mode'
 import { inSummonCircle } from '@/lib/village/summon-reach'
 
 export const VILLAGE_SESSION_LAYER = 'village-session'
@@ -693,6 +694,8 @@ export function focusVillageVoiceWindow(id: string): boolean {
 export function focusVillageAgent(agentId: string): boolean {
   const store = useOasisStore.getState()
   if (!store.agentEngine.agents[agentId]) return false
+  // Film mode: its panel would open unseen and take the keys (a key, a click on the agent, or its row).
+  if (isFilmMode()) return false
   if (!canTakeVillageFocus()) return false
   // One camera owner at a time: drop any world agent-window / picture zoom first.
   if (store.focusedAgentWindowId) store.focusAgentWindow(null)
@@ -871,6 +874,8 @@ function worldNameNow(): string | null {
 }
 
 export function handleVillageKeyDown(event: KeyboardEvent): boolean {
+  // Film mode: E is the world's own (a station, a slide); what the village's keys open would not be seen.
+  if (isFilmMode()) return false
   // The image viewer has the keyboard (Esc, arrows) while it is open.
   if (shared.viewer) return false
   for (const yieldTo of keyYields) if (yieldTo(event)) return false

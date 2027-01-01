@@ -2,6 +2,7 @@
 // The menu holds the input manager's UI layer while it is open, so the character does not walk
 // and world keys do not fire under it.
 
+import { isFilmMode } from '../film-mode'
 import { create } from 'zustand'
 import { useInputManager } from '@/lib/input-manager'
 import { DEFAULT_FEEL, FEEL_STYLES, type FeelId } from './menu-feel'
@@ -104,6 +105,8 @@ export const useGameMenu = create<GameMenuState>((set, get) => ({
   openMenu: (options) => {
     // Not while the camera is still on its way back: its resting place is not known again yet.
     if (get().phase !== 'closed') return
+    // Film mode: it would open unseen and take the keys (Esc gives the mouse back while filming).
+    if (isFilmMode()) return
     const fromMouseLook = options?.fromMouseLook ?? useInputManager.getState().pointerLocked
     holdLayer()
     set(s => ({ phase: 'open', openCount: s.openCount + 1, openedFromMouseLook: fromMouseLook }))

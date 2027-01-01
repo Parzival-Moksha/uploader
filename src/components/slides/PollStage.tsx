@@ -139,7 +139,7 @@ function Join({ start }: { start: (r: { code: string }) => void }) {
 }
 
 function Controls({ v, send, wall }: { v: View, send: Send, wall: boolean }) {
-  return <div className={styles.controls}>
+  return <div className={styles.controls} data-film-hide="">
     <button disabled={!v.slide} onClick={() => send('back')}>← Back</button>
     <button className={styles.primary} disabled={v.slide + 1 === v.length || (v.kind === 'quiz' && !v.closed)} onClick={() => send('next')}>
       Next slide →</button>
@@ -250,7 +250,8 @@ export default function PollStage({ role, deck, boardKeys, onSlide, exit }: Prop
     window.addEventListener('keydown', keys, true)
     return () => window.removeEventListener('keydown', keys, true)
   }, [wall, send, view])
-  return <main className={styles.page} data-ui-panel="" data-overlay={!!onSlide && !!view && slide != null} data-role={role} data-slide={view?.slide}>
+  // Film mode keeps a running poll on the wall: its question and results are the slide. Its buttons and alarms go.
+  return <main className={styles.page} data-film-keep={wall && view && !ended ? '' : undefined} data-ui-panel="" data-overlay={!!onSlide && !!view && slide != null} data-role={role} data-slide={view?.slide}>
     <header><span>◈ &nbsp; OASIS</span><span>{wall ? 'Presentation' : 'Presenter remote'} {view && !wall ? ' · ' + view.code : ''}</span></header>
     {ended ? <section className={styles.form}><h1>{unavailable ? 'Show unavailable' : 'Show ended'}</h1>
         <p>{unavailable ? 'Check the original browser or start a new show.' : 'Answers have been cleared.'}</p><button onClick={() => location.reload()}>Start again</button></section>
@@ -261,8 +262,8 @@ export default function PollStage({ role, deck, boardKeys, onSlide, exit }: Prop
         {exit && <button onClick={exit}>Cancel</button>}
       </fieldset>
       : <fieldset disabled={!connected}>{wall ? <Wall v={view} send={send} deck={!!onSlide} /> : <Remote v={view} send={send} />}</fieldset>}
-    {status && !ended && <div role="alert" className={styles.status}>{status}</div>}
-    {!ended && view && !connected && <button onClick={() => { leave(); if (exit) exit(); else location.reload() }}>
+    {status && !ended && <div role="alert" data-film-hide="" className={styles.status}>{status}</div>}
+    {!ended && view && !connected && <button data-film-hide="" onClick={() => { leave(); if (exit) exit(); else location.reload() }}>
       {exit ? 'Leave poll' : wall ? 'Return to setup' : 'Pair again'}
     </button>}
   </main>

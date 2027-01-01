@@ -2143,7 +2143,7 @@ const commands = {
     const standing = start.standing;
     permissionMode = start.permissionMode || permissionMode;
     const agent = ACP_RUNTIMES[runtime]
-      ? new HermesAgent({ id: newId('agent'), runtime, ...(standing ? { beforeStanding: { mode: null } } : {}), name: name || placeAgentName(remote?.host ?? path.basename(cwd)), cwd, sessionId, continueSession: Boolean(sessionId), model, permissionMode, worldTools, command, hermesHome, remote, ...(runtime === 'pi' && endpoint ? { endpoint } : {}) }, hub)
+      ? new HermesAgent({ id: newId('agent'), runtime, ...(standing ? { beforeStanding: { mode: null } } : {}), name: name || placeAgentName(remote?.host ?? path.basename(cwd)), cwd, sessionId, continueSession: Boolean(sessionId), model, effort, permissionMode, worldTools, command, hermesHome, remote, ...(runtime === 'pi' && endpoint ? { endpoint } : {}) }, hub)
       : was ? new Agent({ id: newId('agent'), ...specForReturn(was, { name, model, permissionMode, effort, worldTools, chrome,
         ...(allowedTools && !strictOn() ? { allowedTools } : {}), ...(allowRules && !strictOn() ? { allowRules } : {}), ...(allowedOnly === true ? { allowedOnly: true } : {}) }, { idTaken: (id) => agents.has(id) }), cwd, sessionId }, hub)
       : new Agent({ id: newId('agent'), name: name || placeAgentName(path.basename(cwd)), cwd, sessionId, model, permissionMode, effort, fork, worldTools, chrome: chrome === true,

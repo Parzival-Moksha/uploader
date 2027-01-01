@@ -3,6 +3,9 @@
 // receipt (no time zone can move it to another day).
 
 export type EntryKind = 'out' | 'in'
+/** The line the owner copies for an agent. No folder in it: every agent's card names its me.mjs, and receipt.mjs is beside it. */
+export const RECEIPTS_ASK = 'Keep my receipts from now on. Your tool for it is receipt.mjs, beside your me.mjs.'
+
 /** Where the screen in the world stands, seen from the front of its agent. */
 export const SCREEN_SIDES = ['right', 'left', 'behind'] as const
 export type ScreenSide = (typeof SCREEN_SIDES)[number]

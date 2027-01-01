@@ -343,3 +343,15 @@ html[data-slide-deck="1"] [data-phone-dock-box] {
   [data-ground-phone] [data-ground-gallery] { grid-column: 1 / -1; }
   [data-ground-phone] [data-ground-window="elevation"] .kit-hint { display: none; }
 }
+
+/* ── Film mode (src/lib/film-mode.ts): only the 3D picture ───────────────────────────────────────────────────
+   One rule for everything on the page, so what arrives meanwhile is hidden from its first frame. Visibility, not display:
+   nothing is measured anew, and everything stands where it was afterwards. Kept: the world's canvas with what hangs in it,
+   the way through a portal, and the unseen sources of textures in the world (agent windows, videos). */
+html[data-oasis-film] body *:not(#uploader-canvas, #uploader-canvas *, [data-film-keep], [data-film-keep] *, [data-offscreen-window], [data-offscreen-window] *, body > video) {
+  visibility: hidden !important;
+  transition: none !important;
+}
+html[data-oasis-film] :is(#uploader-canvas, [data-film-keep], [data-offscreen-window], body > video) { visibility: visible; }
+/* Buttons inside what is kept are still buttons. */
+html[data-oasis-film] :is([data-film-hide], [data-film-hide] *) { visibility: hidden !important; }

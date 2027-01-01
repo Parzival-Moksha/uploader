@@ -16,11 +16,9 @@ export interface BooksState {
   /** Written down while this page was open, oldest first: each one is printed once. */
   arrivals: BookEntry[]
   sample: boolean
-  /** Where receipt.mjs is on this PC, for the line to an agent. */
-  script: string
 }
 
-const START: BooksState = { status: 'loading', error: '', entries: [], currency: 'EUR', screenAgentId: null, screenSide: 'right', arrivals: [], sample: false, script: '' }
+const START: BooksState = { status: 'loading', error: '', entries: [], currency: 'EUR', screenAgentId: null, screenSide: 'right', arrivals: [], sample: false }
 let state = START
 let rev = ''
 const listeners = new Set<() => void>()
@@ -33,13 +31,13 @@ export function lookAtBooks(): Promise<void> {
   return looking ??= (async () => {
     try {
       const answer = await fetch(`${BASE}/api/books?rev=${encodeURIComponent(rev)}`, { cache: 'no-store' })
-      const body = await answer.json().catch(() => null) as { error?: string; same?: boolean; rev: string; entries: BookEntry[]; currency: string; screenAgentId: string | null; screenSide: ScreenSide; script?: string } | null
+      const body = await answer.json().catch(() => null) as { error?: string; same?: boolean; rev: string; entries: BookEntry[]; currency: string; screenAgentId: string | null; screenSide: ScreenSide } | null
       if (!answer.ok || !body) throw new Error(body?.error || `The book answered ${answer.status}.`)
       if (body.same) { if (state.status !== 'ready') set({ status: 'ready', error: '' }); return }
       const known = new Set(state.entries.map(e => e.id))
       const came = rev && !state.sample ? body.entries.filter(e => !known.has(e.id) && !removedHere.has(e.id)) : []
       rev = body.rev
-      set({ status: 'ready', error: '', entries: body.entries, currency: body.currency, screenAgentId: body.screenAgentId, screenSide: body.screenSide, script: body.script ?? '', sample: state.sample && !body.entries.length, arrivals: [...state.arrivals, ...came].slice(-3) })
+      set({ status: 'ready', error: '', entries: body.entries, currency: body.currency, screenAgentId: body.screenAgentId, screenSide: body.screenSide, sample: state.sample && !body.entries.length, arrivals: [...state.arrivals, ...came].slice(-3) })
     } catch (error) {
       // What is on the screen stays; the next look may work.
       set({ status: state.status === 'ready' ? 'ready' : 'failed', error: error instanceof Error ? error.message : 'The book could not be read.' })

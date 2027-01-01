@@ -1,10 +1,10 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2027-01-01T15:39:49+01:00",
+ "generatedAt": "2027-01-01T18:21:33+01:00",
  "summary": {
-  "totalEntries": 196,
-  "thirdPartyProjects": 163,
-  "attributionStrictlyRequired": 4,
+  "totalEntries": 224,
+  "thirdPartyProjects": 180,
+  "attributionStrictlyRequired": 6,
   "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
  },
  "categories": {
@@ -843,21 +843,45 @@
     "attributionRequired": false,
     "usedIn": [
      "public/studio-pack/music/library/cathedral.mp3",
-     "public/studio-pack/music/library/doom.mp3",
      "public/studio-pack/music/library/drive-2.mp3",
      "public/studio-pack/music/library/drive.mp3",
      "public/studio-pack/music/library/explore.mp3",
      "public/studio-pack/music/library/hook.mp3",
-     "public/studio-pack/music/library/industrial.mp3",
-     "public/studio-pack/music/library/library.json",
      "public/studio-pack/music/library/melancholy.mp3",
      "public/studio-pack/music/library/monument.mp3",
      "public/studio-pack/music/library/singleton.mp3",
-     "public/studio-pack/music/library/sludge.mp3",
      "public/studio-pack/music/library/temple.mp3",
      "public/studio-pack/music/library/tense.mp3",
      "public/studio-pack/music/library/war-2.mp3",
      "public/studio-pack/music/library/war.mp3"
+    ]
+   },
+   {
+    "id": "2-public-studio-pack-music-library",
+    "title": "studio-pack/music/library",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: generated with Suno on the owner's Suno Pro plan, 14 Nov 2026; his pick of 1 Dec 2026; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/music/library/doom.mp3",
+     "public/studio-pack/music/library/industrial.mp3",
+     "public/studio-pack/music/library/sludge.mp3"
+    ]
+   },
+   {
+    "id": "3-public-studio-pack-music-library",
+    "title": "studio-pack/music/library",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: the list of the music picks and their moods; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/music/library/library.json"
     ]
    },
    {
@@ -897,11 +921,50 @@
      "public/studio-pack/sfx/library/chap_riff_chug.mp3",
      "public/studio-pack/sfx/library/chap_riff_doom.mp3",
      "public/studio-pack/sfx/library/chap_riff_lick.mp3",
-     "public/studio-pack/sfx/library/chap_riff_lick_metal.mp3",
      "public/studio-pack/sfx/library/chap_shotgun_full.mp3",
-     "public/studio-pack/sfx/library/chap_shotgun_full_b.mp3"
+     "public/studio-pack/sfx/library/chap_shotgun_full_b.mp3",
+     "public/studio-pack/sfx/library/chap_shotgun_pump.mp3"
     ],
-    "notes": "198 files"
+    "notes": "196 files"
+   },
+   {
+    "id": "public-studio-pack-sfx-library",
+    "title": "studio-pack/sfx/library",
+    "author": "the Oasis, with a sound by Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: an ElevenLabs Sound Effects lick from a text prompt, on the owner's paid plan, commercial use per its terms; layered with Kenney's impactMetal_heavy_002 (CC0 1.0)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/sfx/library/chap_riff_lick_metal.mp3"
+    ]
+   },
+   {
+    "id": "2-public-studio-pack-voice-samples",
+    "title": "studio-pack/voice-samples",
+    "author": "https://huggingface.co/KittenML/kitten-tts-2-mini",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Academy stock-voice recording from KittenTTS 2 Mini, whose model is Apache-2.0. No model weights included.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/voice-samples/kitten-mini.mp3"
+    ]
+   },
+   {
+    "id": "3-public-studio-pack-voice-samples",
+    "title": "studio-pack/voice-samples",
+    "author": "https://huggingface.co/Supertone/supertonic-3",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Academy stock-voice recording from Supertonic 3 INT8, whose model is OpenRAIL-M. No model weights included.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/voice-samples/supertonic-3.mp3"
+    ]
    }
   ],
   "textures": [
@@ -1160,16 +1223,106 @@
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": [
-     "public/media-library/video/context-is-consciousness.en.vtt",
-     "public/media-library/video/context-is-consciousness.mp4",
-     "public/media-library/video/gemini-or-chatgpt.en.vtt",
-     "public/media-library/video/gemini-or-chatgpt.mp4",
-     "public/media-library/video/mo-sri-memeothy-steinberger.en.vtt",
-     "public/media-library/video/mo-sri-memeothy-steinberger.mp4",
-     "public/media-library/video/pihkal.en.vtt",
-     "public/media-library/video/pihkal.mp4"
+     "public/media-library/video/context-is-consciousness.en.vtt"
     ],
     "notes": "the lyrics of context is consciousness, as captions (checked by him, 29 Nov 2026)"
+   },
+   {
+    "id": "2-public-media-library-video",
+    "title": "media-library/video",
+    "author": "the Oasis's author: context is consciousness",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Performed by the Oasis's author, shipped with the Oasis by him",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/video/context-is-consciousness.mp4"
+    ],
+    "notes": "the Oasis's author: context is consciousness (song on video, 29 Nov 2026)"
+   },
+   {
+    "id": "3-public-media-library-video",
+    "title": "media-library/video",
+    "author": "the lyrics of gemini or chatgpt, as captions",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Performed by the Oasis's author, shipped with the Oasis by him",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/video/gemini-or-chatgpt.en.vtt"
+    ],
+    "notes": "the lyrics of gemini or chatgpt, as captions (checked by him, 29 Nov 2026)"
+   },
+   {
+    "id": "4-public-media-library-video",
+    "title": "media-library/video",
+    "author": "the Oasis's author: gemini or chatgpt",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Performed by the Oasis's author, shipped with the Oasis by him",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/video/gemini-or-chatgpt.mp4"
+    ],
+    "notes": "the Oasis's author: gemini or chatgpt (song on video, 29 Nov 2026)"
+   },
+   {
+    "id": "5-public-media-library-video",
+    "title": "media-library/video",
+    "author": "the lyrics of mo sri memeothy steinberger, as captions",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Performed by the Oasis's author, shipped with the Oasis by him",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/video/mo-sri-memeothy-steinberger.en.vtt"
+    ],
+    "notes": "the lyrics of mo sri memeothy steinberger, as captions (checked by him, 29 Nov 2026)"
+   },
+   {
+    "id": "6-public-media-library-video",
+    "title": "media-library/video",
+    "author": "the Oasis's author: mo sri memeothy steinberger",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Performed by the Oasis's author, shipped with the Oasis by him",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/video/mo-sri-memeothy-steinberger.mp4"
+    ],
+    "notes": "the Oasis's author: mo sri memeothy steinberger (song on video, 29 Nov 2026)"
+   },
+   {
+    "id": "7-public-media-library-video",
+    "title": "media-library/video",
+    "author": "the lyrics of PIHKAL, as captions",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Performed by the Oasis's author, shipped with the Oasis by him",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/video/pihkal.en.vtt"
+    ],
+    "notes": "the lyrics of PIHKAL, as captions (checked by him, 29 Nov 2026)"
+   },
+   {
+    "id": "8-public-media-library-video",
+    "title": "media-library/video",
+    "author": "the Oasis's author: PIHKAL (song on video, 29 Nov 2026)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Performed by the Oasis's author, shipped with the Oasis by him",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/video/pihkal.mp4"
+    ]
    },
    {
     "id": "public-oasislogo-jpg",
@@ -1226,9 +1379,7 @@
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": [
-     "public/studio-pack/voice-samples/README.md",
-     "public/studio-pack/voice-samples/kitten-mini.mp3",
-     "public/studio-pack/voice-samples/supertonic-3.mp3"
+     "public/studio-pack/voice-samples/README.md"
     ]
    },
    {
@@ -1484,19 +1635,91 @@
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": [
-     "public/conjured/anorak-solstice-observatory.glb",
-     "public/conjured/debugger-amethyst-choir-2.glb",
-     "public/conjured/demo-kintsugi-moon-2.glb",
+     "public/conjured/anorak-solstice-observatory.glb"
+    ]
+   },
+   {
+    "id": "2-public-conjured",
+    "title": "conjured",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "The owner's own (built in the Oasis by Claude Opus 5.5 writing the code, for his 3D world benchmark); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/conjured/debugger-amethyst-choir-2.glb"
+    ]
+   },
+   {
+    "id": "3-public-conjured",
+    "title": "conjured",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "The owner's own: The Kintsugi Moon, procedural model and eight textures built with Claude Opus 5.6. MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/conjured/demo-kintsugi-moon-2.glb"
+    ]
+   },
+   {
+    "id": "4-public-conjured",
+    "title": "conjured",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "The owner's own (built in the Oasis by GPT-6.3 Astra writing the code, for his 3D world benchmark; the light build); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
      "public/conjured/demo-mosslight.glb",
+     "public/conjured/demo-sea-above.glb"
+    ]
+   },
+   {
+    "id": "5-public-conjured",
+    "title": "conjured",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: built from code (scripts/collab-plaza/, no outside files); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
      "public/conjured/demo-plaza-astrolabe.glb",
      "public/conjured/demo-plaza-celestial-arch.glb",
      "public/conjured/demo-plaza-cowork-pavilion.glb",
      "public/conjured/demo-plaza-fireside-hearth.glb",
      "public/conjured/demo-plaza-floor.glb",
      "public/conjured/demo-plaza-lantern-pylon.glb",
-     "public/conjured/demo-plaza-observatory-tree.glb",
-     "public/conjured/demo-sea-above.glb",
-     "public/conjured/demo-suns-keyhole.glb",
+     "public/conjured/demo-plaza-observatory-tree.glb"
+    ]
+   },
+   {
+    "id": "6-public-conjured",
+    "title": "conjured",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: The Sun's Keyhole, procedural model and seven textures. MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/conjured/demo-suns-keyhole.glb"
+    ]
+   },
+   {
+    "id": "7-public-conjured",
+    "title": "conjured",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "The owner's own: Upfall, procedural model and seven textures built with Claude Opus 5.6. MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
      "public/conjured/demo-upfall.glb"
     ]
    },
@@ -3002,23 +3225,52 @@
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": [
-     "public/fonts/Droid-Apache-2.0.txt",
-     "public/fonts/Inter-OFL.txt",
-     "public/fonts/Three-Fonts-MAGENTA-LICENSE.txt",
+     "public/fonts/Droid-Apache-2.0.txt"
+    ],
+    "notes": "The Android Open Source Project (from three.js examples/fonts/droid/NOTICE)"
+   },
+   {
+    "id": "2-public-fonts",
+    "title": "fonts",
+    "author": "Rasmus Andersson, Inter",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "SIL Open Font License 1.1 (the licence text of Inter, beside its font)",
+    "licenseUrl": null,
+    "attributionRequired": true,
+    "usedIn": [
+     "public/fonts/Inter-OFL.txt"
+    ]
+   },
+   {
+    "id": "3-public-fonts",
+    "title": "fonts",
+    "author": "Magenta Ltd (from three.js examples/fonts/LICENSE)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MgOpen licence (the licence text of helvetiker, optimer and gentilis, beside the fonts)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/fonts/Three-Fonts-MAGENTA-LICENSE.txt"
+    ]
+   },
+   {
+    "id": "4-public-fonts",
+    "title": "fonts",
+    "author": "The Android Open Source Project, Droid Sans & Droid Serif",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Apache-2.0 (notice in Droid-Apache-2.0.txt beside the files)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
      "public/fonts/droid_sans_bold.typeface.json",
      "public/fonts/droid_sans_regular.typeface.json",
      "public/fonts/droid_serif_bold.typeface.json",
-     "public/fonts/droid_serif_regular.typeface.json",
-     "public/fonts/gentilis_bold.typeface.json",
-     "public/fonts/gentilis_regular.typeface.json",
-     "public/fonts/helvetiker_bold.typeface.json",
-     "public/fonts/helvetiker_regular.typeface.json",
-     "public/fonts/inter-latin-700.woff",
-     "public/fonts/inter-regular-400.woff",
-     "public/fonts/optimer_bold.typeface.json",
-     "public/fonts/optimer_regular.typeface.json"
+     "public/fonts/droid_serif_regular.typeface.json"
     ],
-    "notes": "The Android Open Source Project (from three.js examples/fonts/droid/NOTICE)"
+    "notes": "The Android Open Source Project, Droid Sans & Droid Serif (three.js typeface files)"
    },
    {
     "id": "public-fonts-emoji",
@@ -3044,6 +3296,65 @@
      "public/fonts/emoji/noto-emoji-9.woff2",
      "public/fonts/emoji/oasis-emoji.css"
     ]
+   },
+   {
+    "id": "5-public-fonts",
+    "title": "fonts",
+    "author": "Magenta Ltd, MgOpen Canonica as \"gentilis\"",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MgOpen licence (free to use, copy and distribute; notice in Three-Fonts-MAGENTA-LICENSE.txt beside it)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/fonts/gentilis_bold.typeface.json",
+     "public/fonts/gentilis_regular.typeface.json"
+    ],
+    "notes": "Magenta Ltd, MgOpen Canonica as \"gentilis\" (three.js typeface files)"
+   },
+   {
+    "id": "6-public-fonts",
+    "title": "fonts",
+    "author": "Magenta Ltd, MgOpen Moderna as \"helvetiker\"",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MgOpen licence (free to use, copy and distribute; notice in Three-Fonts-MAGENTA-LICENSE.txt beside it)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/fonts/helvetiker_bold.typeface.json",
+     "public/fonts/helvetiker_regular.typeface.json"
+    ],
+    "notes": "Magenta Ltd, MgOpen Moderna as \"helvetiker\" (three.js typeface files)"
+   },
+   {
+    "id": "7-public-fonts",
+    "title": "fonts",
+    "author": "Rasmus Andersson, Inter",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "SIL Open Font License 1.1",
+    "licenseUrl": null,
+    "attributionRequired": true,
+    "usedIn": [
+     "public/fonts/inter-latin-700.woff",
+     "public/fonts/inter-regular-400.woff"
+    ]
+   },
+   {
+    "id": "8-public-fonts",
+    "title": "fonts",
+    "author": "Magenta Ltd, MgOpen Cosmetica as \"optimer\"",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MgOpen licence (free to use, copy and distribute; notice in Three-Fonts-MAGENTA-LICENSE.txt beside it)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/fonts/optimer_bold.typeface.json",
+     "public/fonts/optimer_regular.typeface.json"
+    ],
+    "notes": "Magenta Ltd, MgOpen Cosmetica as \"optimer\" (three.js typeface files)"
    },
    {
     "id": "public-fonts-ui",
@@ -3292,10 +3603,34 @@
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": [
-     "public/studio-pack/thumbnails-demo/0_default_oasis.jpg",
+     "public/studio-pack/thumbnails-demo/0_default_oasis.jpg"
+    ]
+   },
+   {
+    "id": "2-public-studio-pack-thumbnails-demo",
+    "title": "studio-pack/thumbnails-demo",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "The founder's likeness: generated with GPT Image on his own ChatGPT plan from his own photos, shipped on his own word of 1 Dec 2026 (\"everything that's me ... my voice, my face\"); not for reuse as anyone's own likeness",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
      "public/studio-pack/thumbnails-demo/1_default_genius.jpg",
      "public/studio-pack/thumbnails-demo/2_shocked_one_word.jpg",
-     "public/studio-pack/thumbnails-demo/3_cinematic_3d.jpg",
+     "public/studio-pack/thumbnails-demo/3_cinematic_3d.jpg"
+    ]
+   },
+   {
+    "id": "3-public-studio-pack-thumbnails-demo",
+    "title": "studio-pack/thumbnails-demo",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
      "public/studio-pack/thumbnails-demo/4_editorial_type.jpg",
      "public/studio-pack/thumbnails-demo/5_real_screenshot.jpg"
     ]
@@ -3387,7 +3722,19 @@
      "public/ui/rail/parchment-btn-2.webp",
      "public/ui/rail/parchment-btn-3.webp",
      "public/ui/rail/parchment-btn-4.webp",
-     "public/ui/rail/parchment-btn-5.webp",
+     "public/ui/rail/parchment-btn-5.webp"
+    ]
+   },
+   {
+    "id": "2-public-ui-rail",
+    "title": "ui/rail",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis (antique torn-edge parchment sheet generated with Google Imagen/Nano Banana on the owner's plan, Dec 2026); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
      "public/ui/rail/parchment-sheet.webp"
     ]
    }

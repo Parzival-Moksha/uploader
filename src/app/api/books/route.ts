@@ -1,5 +1,4 @@
 // The receipts and the books: this PC's own page and agents only (local-request-guard), never a hosted Oasis.
-import path from 'node:path'
 import { NextResponse } from 'next/server'
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { SCREEN_SIDES, type ScreenSide } from '@/lib/books/books'
@@ -11,9 +10,6 @@ export const runtime = 'nodejs'
 const failed = (error: unknown) => NextResponse.json({ error: error instanceof Error ? error.message : 'The book could not be read.' }, { status: 500 })
 const tooLarge = (request: Request) => Number(request.headers.get('content-length') || 0) > PICTURE_MAX_BYTES * 4 / 3 + 10_000
 
-/** What an agent runs to write one down; the page puts it into the line for the agent. */
-const script = () => path.join(/*turbopackIgnore: true*/ process.cwd(), 'packages', 'oasis-agent-engine', 'scripts', 'receipt.mjs').replace(/\\/g, '/')
-
 /** ?rev=<the one you have>: a short "nothing new" when the book has not changed. */
 export async function GET(request: Request) {
   const denied = guardAgentRoute(request)
@@ -21,7 +17,7 @@ export async function GET(request: Request) {
   try {
     const book = await readBooks()
     const same = new URL(request.url).searchParams.get('rev') === book.rev
-    return NextResponse.json(same ? { rev: book.rev, same: true } : { ...book, script: script() }, { headers: { 'cache-control': 'no-store' } })
+    return NextResponse.json(same ? { rev: book.rev, same: true } : book, { headers: { 'cache-control': 'no-store' } })
   } catch (error) { return failed(error) }
 }
 

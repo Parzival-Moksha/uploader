@@ -12,6 +12,7 @@ import { GAME_HUD_TEXT } from '@/components/forge/GameKeycap'
 import { confirmedLevelOfDetail, createLevelWatch, levelOfDetail, LEVEL_UP_MS } from '@/lib/level-watch'
 import { readProfile } from '@/lib/profile-client'
 import { playLevelUpSound } from '@/lib/sound-moments'
+import { whenNotFilming } from '@/lib/film-mode'
 
 const GOLD = '#f5c96a'
 const SPARKS = 14
@@ -27,8 +28,14 @@ export function LevelUpBanner() {
     const watch = createLevelWatch()
     let alive = true
     let timer: number | undefined
+    // Film mode: after it, and only the highest level reached meanwhile.
+    let cancelWait = () => {}
     const celebrate = (level: number | null) => {
       if (level === null || !alive) return
+      cancelWait()
+      cancelWait = whenNotFilming(() => show(level))
+    }
+    const show = (level: number) => {
       counter.current += 1
       playLevelUpSound()
       setBanner({ key: counter.current, level })
@@ -58,6 +65,7 @@ export function LevelUpBanner() {
     for (const name of names) window.addEventListener(name, onEvent)
     return () => {
       alive = false
+      cancelWait()
       window.clearTimeout(timer)
       for (const name of names) window.removeEventListener(name, onEvent)
     }

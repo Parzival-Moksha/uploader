@@ -123,6 +123,8 @@ import {
   type PortalGate,
   type PortalGateVariant,
 } from '../lib/portal-gates'
+import { useInputManager } from '../lib/input-manager'
+import { copyText } from '../lib/copy-text'
 import { addToSceneLibrary, getSceneLibrary, removeFromSceneLibrary } from '../lib/forge/scene-library'
 import { newLightIntensity } from '../lib/forge/light-scale'
 import { awardXp } from '../hooks/useXp'
@@ -1210,45 +1212,39 @@ function formAnswersFrozen(objects: ReadonlyArray<SpatialWebObject>, formId: str
 // Identity of the latest enterViewMode request: two reads of the same world id must not be told apart by the id alone.
 let viewModeRequestSeq = 0
 
-function mergeUndoWorldLights(current: WorldLight[], from: WorldLight[], to: WorldLight[]): WorldLight[] {
-  const fromById = new Map(from.map(light => [light.id, light]))
-  const toById = new Map(to.map(light => [light.id, light]))
-  const currentById = new Map(current.map(light => [light.id, light]))
-  const next: WorldLight[] = []
-  const seen = new Set<string>()
-  for (const cur of current) {
-    const prev = fromById.get(cur.id)
-    const target = toById.get(cur.id)
-    if (!prev && !target) {
-      next.push(cur)
-      seen.add(cur.id)
+function mergeUndoItems<T extends { id: string }>(current: T[], from: T[], to: T[]): T[] {
+  if (from === to) return current
+  if (current === from) return to
+  const fromById = new Map(from.map(item => [item.id, item]))
+  const restoredIds = new Set(to.map(item => item.id))
+  const currentById = new Map(current.map(item => [item.id, item]))
+  const next: T[] = []
+  // Restore snapshot order, retaining peer removals and edits outside the command.
+  for (const target of to) {
+    const prev = fromById.get(target.id)
+    const cur = currentById.get(target.id)
+    if (!prev) {
+      next.push(cur ?? target)
       continue
     }
-    if (prev && !target) continue
-    if (prev && target) {
-      if (JSON.stringify(prev) === JSON.stringify(target)) {
-        next.push(cur)
-      } else {
-        const merged: Record<string, unknown> = { ...cur }
-        const keys = new Set([...Object.keys(prev), ...Object.keys(target)])
-        for (const key of keys) {
-          const pv = (prev as unknown as Record<string, unknown>)[key]
-          const tv = (target as unknown as Record<string, unknown>)[key]
-          if (JSON.stringify(pv ?? null) !== JSON.stringify(tv ?? null)) {
-            if (tv === undefined) delete merged[key]
-            else merged[key] = tv
-          }
-        }
-        next.push(merged as unknown as WorldLight)
+    if (!cur) continue
+    if (prev === target || JSON.stringify(prev) === JSON.stringify(target)) {
+      next.push(cur)
+      continue
+    }
+    const merged = { ...cur } as Record<string, unknown>
+    for (const key of new Set([...Object.keys(prev), ...Object.keys(target)])) {
+      const pv = (prev as Record<string, unknown>)[key]
+      const tv = (target as Record<string, unknown>)[key]
+      if (JSON.stringify(pv ?? null) !== JSON.stringify(tv ?? null)) {
+        if (tv === undefined) delete merged[key]
+        else merged[key] = tv
       }
-      seen.add(cur.id)
     }
+    next.push(merged as T)
   }
-  for (const target of to) {
-    if (!seen.has(target.id) && !fromById.has(target.id) && !currentById.has(target.id)) {
-      next.push(target)
-      seen.add(target.id)
-    }
+  for (const cur of current) {
+    if (!fromById.has(cur.id) && !restoredIds.has(cur.id)) next.push(cur)
   }
   return next
 }
@@ -1269,6 +1265,8 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     const worldId = get().viewingWorldId || get().activeWorldId
     // Restoring an object after a refused pick-up does not make the visitor its author.
     if (!options?.restore && isSweptWorld(worldId)) noteBuilt(addedIds(before, after), worldId, after)
+    // The batch owns history. Keep per-action attribution above for shared builds.
+    if (get()._undoBatch) return
     set(state => ({
       undoStack: [...state.undoStack, { label, icon, timestamp: Date.now(), before, after }].slice(-MAX_UNDO_STACK),
       redoStack: [],  // new action clears redo stack
@@ -1356,7 +1354,6 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
 
   // A refused save that no tool event caught up with: the world loaded again after this long (see handleWorldSaveResult).
   const CONFLICT_RELOAD_MS = 2500
-  let conflictReloadTimer: ReturnType<typeof setTimeout> | null = null
   // ░▒▓ Which load a save belongs to ▓▒░ (Merge Kid's hold on 1acc5352, Merge Goat's rule, 19 Dec). Every load that puts
   // a world's content on screen (his world, a visit, a room snapshot, a new world, leaving a visit) starts a new line. A
   // save's answer moves the loaded time, and a visit's acknowledged copy, only for the line that sent it: a late answer
@@ -1365,6 +1362,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   // What the saves of one load still need after it has left the screen. Its pending callbacks hold it and nothing else
   // does, so its copies of the world are let go once they have run or their save was dropped (Hacker 1920, Kid 5321).
   type LoadSaves = {
+    conflictReloadTimer?: ReturnType<typeof setTimeout>
     // What a merge put on top of its read (readUnderRefusedScreen) and no save has stored yet: that read as the screen
     // shows it, and how often its save has been refused since. Each load keeps its own until a save of it is stored: a
     // recovery in the next world must not take the word owed for the one he left (Merge Kid 5318, Hacker 1916).
@@ -1602,17 +1600,22 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       // saved meanwhile, the page loads the world again once, so its next change saves.
       const loadedAt = get()._worldLoadedAt
       const worldId = currentLoadedWorldId()
-      if (!conflictReloadTimer) {
-        conflictReloadTimer = setTimeout(() => {
-          conflictReloadTimer = null
+      const refusedLoad = load
+      if (!refusedLoad.conflictReloadTimer) {
+        refusedLoad.conflictReloadTimer = setTimeout(() => {
+          refusedLoad.conflictReloadTimer = undefined
+          if (load !== refusedLoad || !worldId) return
           const now = get()
-          if (now._worldLoadedAt !== loadedAt || currentLoadedWorldId() !== worldId || !saveWasRefused() || now._isReceivingRemoteUpdate) return
+          if (now._worldLoadedAt !== loadedAt || currentLoadedWorldId() !== worldId || !saveWasRefused(worldId) || now._isReceivingRemoteUpdate) return
           console.warn('[World] The server holds a newer world: loading it again (the change that was refused is not saved)')
           // Never silent (Merge Goat on 82168318): the person sees that his last change did not stay (GlobalNotice's event).
           // In place of "not saved yet, it keeps trying": this change is not tried again.
           tellWorld('Someone else changed this world at the same moment, so your last change was not saved. Do it again.', 'warn', inPlaceOfCard(load))
           lost = null
-          now.loadWorldState({ silent: true, remote: true })
+          // loadWorldState deliberately ignores visits. Read the editable world on screen,
+          // keeping changes made after the refused request over its fresh public copy.
+          if (now.isViewMode) readUnderRefusedScreen(sent)
+          else now.loadWorldState({ silent: true, remote: true })
         }, CONFLICT_RELOAD_MS)
       }
       return
@@ -2035,6 +2038,15 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   }
 
   const broadcastSnapshotMutationDelta = (from: WorldSnapshot, to: WorldSnapshot) => {
+    // Send only the command's membership changes, never another builder's later work.
+    const before = new Set(from.placedCatalogAssets.map(asset => asset.id))
+    const after = new Set(to.placedCatalogAssets.map(asset => asset.id))
+    for (const id of before) {
+      if (!after.has(id)) worldMutationBus.broadcast({ kind: 'object_removed', payload: { id } })
+    }
+    for (const asset of to.placedCatalogAssets) {
+      if (!before.has(asset.id)) worldMutationBus.broadcast({ kind: 'object_added', payload: asset })
+    }
     const fromStrokes = new Map(from.paintStrokes.map(stroke => [stroke.id, stroke]))
     const toStrokes = new Map(to.paintStrokes.map(stroke => [stroke.id, stroke]))
     for (const stroke of to.paintStrokes) {
@@ -2107,9 +2119,17 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       })
     }
     const fromLights = new Map(from.worldLights.map(light => [light.id, light]))
+    const toLightIds = new Set(to.worldLights.map(light => light.id))
+    for (const id of fromLights.keys()) {
+      if (!toLightIds.has(id)) worldMutationBus.broadcast({ kind: 'light_removed', payload: { id } })
+    }
     for (const light of to.worldLights) {
       const prev = fromLights.get(light.id)
-      if (!prev || JSON.stringify(prev.position) === JSON.stringify(light.position)) continue
+      if (!prev) {
+        worldMutationBus.broadcast({ kind: 'light_added', payload: { light } })
+        continue
+      }
+      if (JSON.stringify(prev.position) === JSON.stringify(light.position)) continue
       worldMutationBus.broadcast({ kind: 'light_updated', payload: { id: light.id, updates: { position: light.position } } })
     }
   }
@@ -2147,7 +2167,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   const exitPlacementIfActive = () => {
     try {
       const inputManager = require('../lib/input-manager').useInputManager.getState()
-      if (inputManager.inputState === 'placement') inputManager.returnToPrevious()
+      inputManager.endInteraction('placement')
     } catch {}
   }
 
@@ -2443,7 +2463,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     }, () => backToWorldLeft('did not load'))
   }
 
-  const returnAfterDelete = async (removed: string, retryMs = 5000) => {
+  const returnAfterDelete = async (removed: string, retryMs = 5000, visitHome?: string) => {
     const stillHere = () => get().activeWorldId === removed
     const previous = previousVisit(removed)
     const hosted = isBrowser && window.__oasisModeFallback === 'hosted'
@@ -2454,7 +2474,10 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     const landing = hasDusk ? null : await getServerActiveWorld()
     if (!stillHere()) return
     const registry = get().worldRegistry.filter(w => !deletedWorlds.has(w.id))
-    const candidates = returnWorlds(registry, removed, previous, hosted, landing?.source === 'stored' ? undefined : landing?.worldId, fallback)
+    // Following two public doors in a row leaves a preview in history, not the
+    // owned address behind Back. Try that address before the ordinary defaults.
+    const back = visitHome ? { id: visitHome } : previous
+    const candidates = returnWorlds(registry, removed, back, hosted, landing?.source === 'stored' ? undefined : landing?.worldId, fallback)
     // A deployment that names its first world takes everybody there, the maker too (Anorakdev, 27 Dec).
     const first = landing?.landing && !deletedWorlds.has(landing.landing) ? landing.landing : undefined
     if (first) candidates.unshift(first)
@@ -2487,7 +2510,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     setTimeout(async () => {
       if (!stillHere()) return
       await get().refreshWorldRegistry()
-      if (stillHere()) void returnAfterDelete(removed, Math.min(60_000, retryMs * 2))
+      if (stillHere()) void returnAfterDelete(removed, Math.min(60_000, retryMs * 2), visitHome)
     }, retryMs)
   }
 
@@ -3187,17 +3210,20 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       }
     }
 
+    const altarLine = contentLine
+    const stillAtAltar = () => contentLine === altarLine && currentLoadedWorldId() === loadedWorldId &&
+      get().spatialWebObjects.some(entry => entry.id === id)
     const openPortalToWorld = (targetWorldId: string, targetWorldName: string, delayMs: number) => {
       if (typeof window === 'undefined') return
-      const sourceWorldId = get().viewingWorldId || get().activeWorldId
+      const sourceWorldId = loadedWorldId
       if (!sourceWorldId || sourceWorldId === targetWorldId) return
       const shouldKeepPortalLocal = isWelcomeHubWorld(sourceWorldId)
       const portalPosition: [number, number, number] = shouldKeepPortalLocal
         ? derivePersonalPortalPosition(object, effectPosition)
         : [effectPosition[0] + 3, 0, effectPosition[2]]
-      const nowIso = new Date().toISOString()
       const schedule = window.setTimeout || globalThis.setTimeout
       schedule(() => {
+        if (!stillAtAltar()) return
         const portalGate: PortalGate = {
           id: `${shouldKeepPortalLocal ? 'local-' : ''}portal-${id}-generated-world`,
           variant: 'stargate-vortex',
@@ -3214,16 +3240,6 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           action: { type: 'load_world', worldId: targetWorldId, worldName: targetWorldName },
         }
         set(state => ({
-          worldRegistry: upsertWorldRegistryMeta(state.worldRegistry, {
-            id: targetWorldId,
-            name: targetWorldName,
-            icon: 'UI',
-            visibility: 'unlisted',
-            objectCount: 0,
-            visitCount: 0,
-            createdAt: nowIso,
-            lastSavedAt: nowIso,
-          }),
           ...(shouldKeepPortalLocal
             ? {
               localPortalGates: [
@@ -3241,10 +3257,10 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         playFormsPortalRevealSound()
         get().spawnPlacementVfx(portalPosition, 'realitydetonation')
         if (!shouldKeepPortalLocal) {
+          scheduleSpatialInteractionSave()
           worldMutationBus.broadcast({ kind: 'portal_added', payload: portalGate })
           worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position: portalPosition, typeOverride: 'realitydetonation' } })
         }
-        if (isBrowser) get().refreshWorldRegistry()
       }, delayMs)
     }
 
@@ -3359,6 +3375,13 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         return
       }
       if (object.action?.type === 'create_world_from_google_form') {
+        // Portal Zero always accepts a fresh form. Other built altars advertise Copy URL.
+        if (!isWelcomeHubWorld(loadedWorldId) && object.visualStyle === 'google-form-altar' &&
+            object.generatedWorldId && object.generatedWorldUrl) {
+          const copied = await copyText(object.generatedWorldUrl)
+          if (stillAtAltar()) tellWorld(copied ? 'World link copied.' : 'Could not copy the world link.', copied ? 'info' : 'warn')
+          return
+        }
         const isTestAltar = object.action.testMode === true
         const currentValue = Array.isArray(object.value)
           ? object.value.join(', ')
@@ -3370,7 +3393,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         const promptText = typeof window !== 'undefined'
           ? await (await import('@/components/ui-kit')).kitPrompt({ title: object.label || 'Your answer', placeholder: object.placeholder, defaultValue: promptInitialValue, confirm: 'OK' })
           : null
-        if (promptText === null) return
+        if (promptText === null || !stillAtAltar()) return
         const formUrl = extractFirstUrl(promptText)
         const answerKey = isTestAltar ? parseTestAnswerKey(promptText) : undefined
         playSpatialWebSound('buttonClick')
@@ -3405,6 +3428,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
             error?: string
             data?: { worldId?: string; worldName?: string; worldUrl?: string; qrUrl?: string; visibility?: WorldMeta['visibility'] }
           } | null
+          if (!stillAtAltar()) return
           if (!response.ok || result?.ok === false || !result?.data?.worldId || !result.data.worldUrl) {
             const message = result?.error || result?.message || `Could not build form world: HTTP ${response.status}`
             markInteraction({ statusMessage: 'Build failed.', errorMessage: message }, 'change')
@@ -3440,6 +3464,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
           openPortalToWorld(result.data.worldId, generatedWorldName, 3000)
           if (isBrowser) get().refreshWorldRegistry()
         } catch (error) {
+          if (!stillAtAltar()) return
           markInteraction({
             statusMessage: 'Build failed.',
             errorMessage: error instanceof Error ? error.message : 'Could not build form world.',
@@ -4011,8 +4036,9 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   updateText3dSettings: (updates) => set(state => ({ text3dSettings: { ...state.text3dSettings, ...updates } })),
 
   placePortalGateAt: ({ variant, label, action, targetWorldId, targetWorldName, direction = 'two-way', position, rotationY = 0 }) => {
-    const activeWorldId = get().activeWorldId
-    const activeWorldName = get().worldRegistry.find(world => world.id === activeWorldId)?.name || 'This world'
+    const activeWorldId = currentLoadedWorldId()
+    const activeWorldName = (get().viewingWorldId && get().viewingWorldMeta?.name)
+      || get().worldRegistry.find(world => world.id === activeWorldId)?.name || 'This world'
     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     const gateId = `portal-${stamp}-a`
     const resolvedTargetWorldId = action?.type === 'load_world' ? action.worldId : targetWorldId
@@ -4363,7 +4389,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       }),
     })
     if (!terrainBrushPanelOpen) {
-      try { require('../lib/input-manager').useInputManager.getState().returnToPrevious() } catch {}
+      useInputManager.getState().endInteraction('paint')
     }
   },
   setGroundTool: (groundTool) => set({ groundTool }),
@@ -4458,7 +4484,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   },
   exitPaintMode: () => {
     set({ paintMode: false, paintBrushPresetId: null })
-    try { require('../lib/input-manager').useInputManager.getState().returnToPrevious() } catch {}
+    useInputManager.getState().endInteraction('paint')
   },
   setPaintBrushSize: (size) => {
     set({ paintBrushSize: Math.max(1, Math.min(5, size)) })
@@ -5284,7 +5310,10 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       })
       warnWorld('This world was deleted by its maker.')
     }
-    if (get().activeWorldId === worldId) void returnAfterDelete(worldId)
+    if (get().activeWorldId === worldId) {
+      const home = isViewMode && viewingWorldId === worldId ? activeWorldId : undefined
+      void returnAfterDelete(worldId, 5000, home)
+    }
   },
 
   refreshWorldRegistry: async () => {
@@ -5763,13 +5792,9 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     // A saved retired window (drawn nowhere) is never focused: the camera would lock onto nothing.
     if (id && get().placedAgentWindows.some(entry => entry.id === id && isRetiredAgentWindow(entry))) return
     if (id) {
-      try { require('../lib/input-manager').useInputManager.getState().enterAgentFocus() } catch {}
+      useInputManager.getState().enterAgentFocus()
       set({ focusedAgentWindowId: id, focusedImageId: null })
     } else {
-      try {
-        const im = require('../lib/input-manager').useInputManager.getState()
-        if (im.inputState === 'agent-focus') im.returnToPrevious()
-      } catch {}
       set({ focusedAgentWindowId: null })
     }
   },
@@ -5829,13 +5854,9 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   focusImage: (id) => {
     if (id) {
       // Reuse agent-focus input state — same UX (ESC to exit, no orbit controls)
-      try { require('../lib/input-manager').useInputManager.getState().enterAgentFocus() } catch {}
+      useInputManager.getState().enterAgentFocus()
       set({ focusedImageId: id, focusedAgentWindowId: null })
     } else {
-      try {
-        const im = require('../lib/input-manager').useInputManager.getState()
-        if (im.inputState === 'agent-focus') im.returnToPrevious()
-      } catch {}
       set({ focusedImageId: null })
     }
   },
@@ -6024,7 +6045,8 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         // ░▒▓ Restore world state from before snapshot ▓▒░
         ...command.before,
         transforms: nextTransforms,
-        worldLights: mergeUndoWorldLights(state.worldLights, command.after.worldLights, command.before.worldLights),
+        placedCatalogAssets: mergeUndoItems(state.placedCatalogAssets, command.after.placedCatalogAssets, command.before.placedCatalogAssets),
+        worldLights: mergeUndoItems(state.worldLights, command.after.worldLights, command.before.worldLights),
         // Keep any peer's remote ground change intact when undoing an unrelated action.
         ...(groundPresetChanged ? {} : { groundPresetId: state.groundPresetId }),
       }
@@ -6058,7 +6080,8 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
         // ░▒▓ Re-apply world state from after snapshot ▓▒░
         ...command.after,
         transforms: nextTransforms,
-        worldLights: mergeUndoWorldLights(state.worldLights, command.before.worldLights, command.after.worldLights),
+        placedCatalogAssets: mergeUndoItems(state.placedCatalogAssets, command.before.placedCatalogAssets, command.after.placedCatalogAssets),
+        worldLights: mergeUndoItems(state.worldLights, command.before.worldLights, command.after.worldLights),
         ...(groundPresetChanged ? {} : { groundPresetId: state.groundPresetId }),
       }
     }))
@@ -6096,6 +6119,14 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     set({ undoStack: [], redoStack: [], _undoBatch: null })
   },
 })})  // }) closes return ({...}), }) closes arrow function + create()
+
+// Closing, removing and traveling away from a focused window can all drop
+// the last focus owner. Swapping one owner for another keeps the focus.
+useOasisStore.subscribe((now, before) => {
+  if ((before.focusedAgentWindowId || before.focusedImageId) && !now.focusedAgentWindowId && !now.focusedImageId) {
+    useInputManager.getState().endInteraction('agent-focus')
+  }
+})
 
 // Never let undo/redo or an open drag/paint batch cross the border between local worlds and Online Worlds / Collab
 // guest rooms (Merge Goat + Hustler finding, 22 Dec). Clears synchronously on every entry, world switch (epoch), or leave.

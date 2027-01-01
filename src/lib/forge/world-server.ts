@@ -20,7 +20,7 @@ import { isAdminUserId } from '../admin-auth'
 import { levelFromXp } from '../xp'
 import { mirrorDefaultWorldSeed, type DefaultWorldSeedWriteResult } from '../default-world-seed-writer'
 import { recoverMissingCustomGroundPresets } from './custom-ground-recovery'
-import type { NewWorldStart } from './new-world-start'
+import { NEW_WORLD_START, type NewWorldStart } from './new-world-start'
 import { generateWorldShortCode, isWorldShortCodeCollision, retireWorldNumber, readVisibilityRevision, visibilityRevisionKey, writeOriginalWorld, writeWorldVisibility } from '../world-short-codes'
 import { forgetToolSave } from '../mcp/world-events'
 import { deleteWorldAudiencePlan } from '../slide-audience-plan'
@@ -355,7 +355,8 @@ export async function getRegistry(userId?: string): Promise<WorldMeta[]> {
   })
 
   if (worlds.length === 0) {
-    const defaultWorld = await createWorld('The Forge', '🔥', ctx.userId)
+    // The page's first world where nothing was seeded: it needs a floor like every new one.
+    const defaultWorld = await createWorld('The Forge', '🔥', ctx.userId, { start: NEW_WORLD_START })
     return [defaultWorld]
   }
 
@@ -882,7 +883,7 @@ export async function createWorld(
   name: string,
   icon = '🌍',
   userId: string,
-  options: { visibility?: string; pvpEnabled?: boolean; start?: NewWorldStart } = {},
+  options: { visibility?: string; pvpEnabled?: boolean; start?: NewWorldStart; importState?: Omit<WorldState, 'version' | 'savedAt'> } = {},
 ): Promise<WorldMeta> {
   const ctx = accessContext(userId)
   // An icon that arrived as "??" (its emoji lost in a shell on the way) is stored as the default instead.
@@ -901,21 +902,24 @@ export async function createWorld(
   const kind = normalizeWorldKind(visibility)
   const pvpEnabled = options.pvpEnabled ?? (process.env.OASIS_NEW_WORLD_PVP === '1' || kind === 'ffa' || kind === 'link-ffa')
 
-  const emptyState: WorldState = {
-    version: 1,
-    terrain: null,
-    craftedScenes: [],
-    conjuredAssetIds: [],
-    catalogPlacements: [],
-    // No gate of its own (the owner, 28 Nov, on the deployed Oasis: a new world held one gate, to Portal Zero, which that
-    // Oasis does not have). Its way back is the gate its maker opens from the world they were in (createNewWorld), or
-    // the one a portal adds on arrival (PortalGateLayer); never a gate to a world that may not exist.
-    portalGates: [],
-    transforms: {},
-    lights: seedDefaultWorldLights(),
-    ...(options.start ?? {}),
-    savedAt: now.toISOString(),
-  }
+  // Validate imports before the single insert. A failed import must never publish an empty world.
+  const initialState: WorldState = options.importState
+    ? normalizeSavedWorldState({ ...options.importState, version: 1, savedAt: now.toISOString() })
+    : {
+      version: 1,
+      terrain: null,
+      craftedScenes: [],
+      conjuredAssetIds: [],
+      catalogPlacements: [],
+      // No gate of its own (the owner, 28 Nov, on the deployed Oasis: a new world held one gate, to Portal Zero, which that
+      // Oasis does not have). Its way back is the gate its maker opens from the world they were in (createNewWorld), or
+      // the one a portal adds on arrival (PortalGateLayer); never a gate to a world that may not exist.
+      portalGates: [],
+      transforms: {},
+      lights: seedDefaultWorldLights(),
+      ...(options.start ?? {}),
+      savedAt: now.toISOString(),
+    }
 
   let world: Awaited<ReturnType<typeof prisma.world.create>> | null = null
   for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -929,7 +933,8 @@ export async function createWorld(
           icon,
           visibility,
           pvpEnabled,
-          data: JSON.stringify(emptyState),
+          data: JSON.stringify(initialState),
+          objectCount: countWorldObjects(initialState),
           createdAt: now,
           updatedAt: now,
         },
@@ -1024,7 +1029,6 @@ export async function setWorldVisibility(
   // (otherwise re-saving visibility would clobber a deliberate off toggle).
   // Asked of what is really written, which may be less than what was wished for.
   const data = (from: string, to: string) => ({
-    creatorName: 'Player 1',
     ...(to === 'public_edit' && from !== 'public_edit' && !world.pvpEnabled ? { pvpEnabled: true } : {}),
   })
 
@@ -1322,9 +1326,9 @@ export async function listSnapshots(worldId: string, userId: string): Promise<Sn
   }))
 }
 
-export async function loadSnapshot(snapshotId: string): Promise<WorldState | null> {
+export async function loadSnapshot(snapshotId: string, worldId?: string): Promise<WorldState | null> {
   const snap = await prisma.worldSnapshot.findUnique({
-    where: { id: snapshotId },
+    where: { id: snapshotId, worldId },
     select: { data: true },
   })
   if (!snap?.data) return null
@@ -1344,7 +1348,7 @@ export async function restoreSnapshot(
   if (!world) return false
   assertCanEditWorldSettings(ctx, toAccessSubject(world))
 
-  const snapshotState = await loadSnapshot(snapshotId)
+  const snapshotState = await loadSnapshot(snapshotId, worldId)
   if (!snapshotState) return false
 
   const now = new Date()
@@ -1353,8 +1357,9 @@ export async function restoreSnapshot(
   // Snapshot current state first (undo safety)
   await keepSafetyCopy(worldId, world.data, worldData)
 
-  await prisma.world.updateMany({
-    where: { id: worldId },
+  // A second process can save after our read, outside the in-process mutation lock.
+  const restored = await prisma.world.updateMany({
+    where: { id: worldId, data: world.data },
     data: {
       data: JSON.stringify(worldData),
       objectCount: countWorldObjects(worldData),
@@ -1362,6 +1367,8 @@ export async function restoreSnapshot(
     },
   })
 
+  if (!restored.count) throw new WorldAccessError('World changed during restore. Reload and try again.', 'restore_conflict', 409)
+  forgetToolSave(worldId)
   console.log(`[WorldServer] ✅ Restored snapshot ${snapshotId} → world ${worldId}`)
   await mirrorDefaultWorldSeedById(ctx, worldId)
   return true

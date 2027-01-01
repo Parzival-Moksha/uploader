@@ -12,9 +12,10 @@ import { NextResponse } from 'next/server'
 import { recordOasisAnalyticsEvent } from '@/lib/oasis-analytics'
 import { getRequiredOasisUserId } from '@/lib/session'
 import {
-  getRegistry, createWorld, saveWorld,
+  getRegistry, createWorld,
   type WorldState,
 } from '@/lib/forge/world-server'
+import { readZoneStarts } from '@/lib/world-spawn'
 import { newWorldStart } from '@/lib/forge/new-world-start'
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -60,8 +61,9 @@ export async function POST(request: Request) {
       }
       const name = body.meta?.name || 'Imported World'
       const icon = body.meta?.icon || '📦'
-      const meta = await createWorld(name, icon, userId)
-      await saveWorld(meta.id, userId, {
+      const importState = {
+        spawn: state.spawn,
+        zoneStarts: readZoneStarts(state.zoneStarts),
         terrain: state.terrain,
         terrainHeights: state.terrainHeights,
         craftedScenes: state.craftedScenes || [],
@@ -81,7 +83,8 @@ export async function POST(request: Request) {
         agentAvatars: state.agentAvatars || [],
         paintStrokes: state.paintStrokes || [],
         text3dObjects: state.text3dObjects || [],
-      })
+      }
+      const meta = await createWorld(name, icon, userId, { importState })
       await recordOasisAnalyticsEvent({
         request,
         eventType: 'world_imported',
@@ -89,7 +92,7 @@ export async function POST(request: Request) {
         source: 'worlds-route',
         metadata: {
           name,
-          objectCount: (state.catalogPlacements?.length || 0) + (state.craftedScenes?.length || 0),
+          objectCount: meta.objectCount,
         },
       })
       return NextResponse.json(meta, { status: 201 })

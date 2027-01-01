@@ -10,7 +10,7 @@ import { matchesControl } from '@/lib/controls/keybindings'
 import { create } from 'zustand'
 import { LOCK_ANSWER_MS, installDragLook, isDesktopFirefox, isDragLookOn, lockFailureCounts, noteLockFailed, noteLockGranted } from './drag-look'
 import { useEffect } from 'react'
-import { installPointerRelease, keepKeysThroughUnlock, keepLockThroughEscape, lockRequestPending, noteLockRequested, noteLockSettled } from './pointer-release'
+import { cancelLockRequest, installPointerRelease, keepKeysThroughUnlock, keepLockThroughEscape, lockRequestPending, noteLockRequested, noteLockSettled } from './pointer-release'
 import { SPIKE_START, filterLookEvent, isSpaceTap, settleSpike, shouldGiveLookBack, spaceTargetIsWorld, wasLooking, type SpikeState } from './look-keys'
 import { baseCameraOf, DEFAULT_CONTROL_MODE, isFreeMouseMode, type ControlMode } from './camera-modes'
 import { installFreeMouseTurn } from './free-mouse-turn'
@@ -39,6 +39,8 @@ const mouseLookAccumulator = {
 let lastPointerLockRightClickAt = 0
 /** When the pointer lock last ended (look-keys.ts wasLooking: a lock released just before a panel opened counts). */
 let lastLockLostAt = -Infinity
+// A pointerlockchange has no request ID. Keep the origin until the grant or a fresh request.
+let requestedForTurn = false
 /** Space held: when it went down, and whether another key was pressed during it (then it is no tap). */
 let spaceDownAt = -Infinity
 let spaceChord = false
@@ -316,6 +318,8 @@ interface InputManagerState {
   inputState: InputState
   pointerLocked: boolean
   _previousCameraState: InputState | null
+  // A text field can temporarily cover an interaction that already saved the camera.
+  _underUI: 'agent-focus' | 'placement' | 'paint' | null
   _uiLayerStack: string[]
   /** The mouse steered the camera when the current panel / menu / focus began: leaving it gives the look back. */
   _lookBeforeFocus: boolean
@@ -334,6 +338,7 @@ interface InputManagerState {
   transition: (to: InputState) => void
   enterAgentFocus: () => void
   enterUIFocus: () => void
+  endInteraction: (mode: 'agent-focus' | 'placement' | 'paint') => void
   returnToPrevious: () => void
   handleEscape: () => boolean
   syncFromControlMode: (mode: ControlMode) => void
@@ -352,10 +357,21 @@ interface InputManagerState {
   initGlobalListeners: () => (() => void)
 }
 
+function previousInteraction(state: InputManagerState, fallback: InputState) {
+  const layer = state.inputState === 'ui-focused' ? state._underUI : null
+  return {
+    inputState: layer || state._previousCameraState || fallback,
+    _underUI: null,
+    _previousCameraState: layer ? state._previousCameraState : null,
+    _lookBeforeFocus: layer === 'agent-focus' && state._lookBeforeFocus,
+  }
+}
+
 export const useInputManager = create<InputManagerState>((set, get) => ({
   inputState: baseCameraOf(DEFAULT_CONTROL_MODE),
   pointerLocked: false,
   _previousCameraState: null,
+  _underUI: null,
   _uiLayerStack: [],
   _lookBeforeFocus: false,
   freeMouse: isFreeMouseMode(DEFAULT_CONTROL_MODE),
@@ -385,9 +401,9 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
       const baseCamera = isBaseCamera
         ? current
         : get()._previousCameraState || 'orbit'
-      set({ inputState: to, _previousCameraState: baseCamera })
+      set({ _underUI: null, inputState: to, _previousCameraState: baseCamera })
     } else {
-      set({ inputState: to })
+      set({ _underUI: null, inputState: to })
     }
   },
 
@@ -399,7 +415,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     const lookBefore = fromFocus ? get()._lookBeforeFocus : wasLooking(get().pointerLocked, lastLockLostAt, getMouseLookNow())
     // Release pointer lock for DOM interaction
     if (get().pointerLocked) document.exitPointerLock()
-    set({ inputState: 'agent-focus', _previousCameraState: cameraState, _lookBeforeFocus: lookBefore })
+    set({ _underUI: null, inputState: 'agent-focus', _previousCameraState: cameraState, _lookBeforeFocus: lookBefore })
   },
 
   enterUIFocus: () => {
@@ -407,11 +423,22 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     const lookBefore = wasLooking(get().pointerLocked, lastLockLostAt, getMouseLookNow())
     // Release pointer lock so user can interact with UI
     if (get().pointerLocked) document.exitPointerLock()
-    if (current !== 'ui-focused' && current !== 'agent-focus') {
-      set({ inputState: 'ui-focused', _previousCameraState: current, _lookBeforeFocus: lookBefore })
+    if (current === 'ui-focused') return
+    if (current === 'agent-focus' || current === 'placement' || current === 'paint') {
+      set({ inputState: 'ui-focused', _underUI: current,
+        _lookBeforeFocus: current === 'agent-focus' ? get()._lookBeforeFocus : lookBefore })
     } else {
-      set({ inputState: 'ui-focused' })
+      set({ inputState: 'ui-focused', _underUI: null, _previousCameraState: current, _lookBeforeFocus: lookBefore })
     }
+  },
+
+  endInteraction: mode => {
+    // The owner disappeared while its field was focused. A later blur must
+    // not restore a closed window, canceled placement or disabled brush.
+    if (get().inputState === 'ui-focused' && get()._underUI === mode) {
+      set({ _underUI: null })
+    } else if (get().inputState !== mode) return
+    get().returnToPrevious()
   },
 
   returnToPrevious: () => {
@@ -421,15 +448,15 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
       return
     }
     clearMouseLookAccumulator()
-    const prev = get()._previousCameraState || 'orbit'
     const lookBefore = get()._lookBeforeFocus
-    set({ inputState: prev, _previousCameraState: null, _lookBeforeFocus: false })
+    const next = previousInteraction(get(), 'orbit')
+    set(next)
     // Blur DOM so keyboard goes back to game
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur()
     }
     // The look the owner had when the panel / menu opened comes back (look-keys.ts shouldGiveLookBack).
-    giveLookBack(lookBefore, prev)
+    if (next.inputState !== 'agent-focus') giveLookBack(lookBefore, next.inputState)
   },
 
   handleEscape: () => {
@@ -437,15 +464,15 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     const fallback = escapeTransition(current)
     if (!fallback) return false
     clearMouseLookAccumulator()
-    const prev = get()._previousCameraState || fallback
     const lookBefore = get()._lookBeforeFocus
-    set({ inputState: prev, _previousCameraState: null, _lookBeforeFocus: false })
+    const next = previousInteraction(get(), fallback)
+    set(next)
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur()
     }
     // Escape out of a panel gives back the look the owner had when it opened (asked ~5x, 24 Nov). The re-lock of
     // 14-16 Nov that confined his cursor was a Chromium leftover clip; the engine's clip watchdog releases those.
-    giveLookBack(lookBefore, prev)
+    if (next.inputState !== 'agent-focus') giveLookBack(lookBefore, next.inputState)
     return true
   },
 
@@ -552,7 +579,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     const listeners = firefox ? new AbortController() : null
     let failed = false
     const fail = (reason: string) => {
-      if (failed || listeners?.signal.aborted) return
+      if (failed || !isCurrentRequest() || listeners?.signal.aborted) return
       failed = true
       clearTimeout(timer)
       listeners?.abort()
@@ -571,7 +598,8 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
         listeners.abort()
       }, { signal: listeners.signal })
     }
-    noteLockRequested(undefined, listeners)
+    requestedForTurn = get()._turnLock
+    const isCurrentRequest = noteLockRequested(undefined, listeners)
     try {
       const result = (canvas as HTMLElement).requestPointerLock() as unknown
       if (result && typeof (result as Promise<void>).then === 'function') {
@@ -601,7 +629,9 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
   _syncPointerLockState: () => {
     const locked = !!document.pointerLockElement
     // The browser may grant the request after the right button has already come up.
-    if (locked && get().freeMouse && !get()._turnLock) {
+    const staleTurn = requestedForTurn && !get()._turnLock
+    if (locked) requestedForTurn = false
+    if (locked && (staleTurn || !get().can().canLockPointer || (get().freeMouse && !get()._turnLock))) {
       keepKeysThroughUnlock()
       document.exitPointerLock()
       return
@@ -727,6 +757,10 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     // while clicks on agents, objects, and gizmo handles still select/drag normally.
     const uninstallFreeMouseTurn = installFreeMouseTurn({
       dragOnly: firefox,
+      onModeChange: check => useInputManager.subscribe((state, before) => {
+        if (state.freeMouse !== before.freeMouse || state.inputState !== before.inputState ||
+          state._uiLayerStack !== before._uiLayerStack) check()
+      }),
       active: () => {
         const s = get()
         if (!s.freeMouse || s._uiLayerStack.length > 0) return false
@@ -744,7 +778,11 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
       },
       beginTurn: () => { set({ _turnLock: true }); get().requestPointerLock() },
       // The turn's own unlock: the keys he still holds (W, Shift...) keep walking (lib/pointer-release.ts).
-      endTurn: () => { set({ _turnLock: false }); if (document.pointerLockElement) { keepKeysThroughUnlock(); document.exitPointerLock() } },
+      endTurn: () => {
+        if (requestedForTurn) cancelLockRequest()
+        set({ _turnLock: false })
+        if (document.pointerLockElement) { keepKeysThroughUnlock(); document.exitPointerLock() }
+      },
       locked: () => Boolean(document.pointerLockElement),
       pushDelta: (dx, dy) => pushMouseLookDelta(dx, dy),
     })

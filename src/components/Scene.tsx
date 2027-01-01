@@ -18,7 +18,7 @@ import { WelcomeConnections } from './forge/first-quests/WelcomeConnections'
 import { QuestXpStrike } from './forge/first-quests/QuestXpStrike'
 import { LevelUpBanner } from './forge/LevelUpBanner'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { KeyboardControls, Stars, Grid, Environment, Html } from '@react-three/drei'
+import { KeyboardControls, Stars, Environment, Html } from '@react-three/drei'
 import React, { Fragment, Suspense, useState, useRef, useContext, useEffect, useMemo, useTransition, useCallback, useSyncExternalStore, memo } from 'react'
 import * as THREE from 'three'
 import '../lib/draco-path'
@@ -33,8 +33,6 @@ import '../lib/forge/centroid-vertex-colors' // before any material compiles
 // THREE.DefaultLoadingManager intercepts ALL asset fetches before they fire.
 // ═══════════════════════════════════════════════════════════════════════════════
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
-/** For a helper that is only drawn: no ray ever meets it. */
-const catchNoRay = () => {}
 if (OASIS_BASE) {
   THREE.DefaultLoadingManager.setURLModifier((url: string) => {
     if (url.startsWith('/') && !url.startsWith(OASIS_BASE)) {
@@ -224,6 +222,9 @@ import { FirstQuestsLayer } from './forge/first-quests/FirstQuestsLayer'
 import { KeepIt } from './forge/keep/KeepIt'
 import { TargetDummy } from './forge/first-minute/TargetDummy'
 import { resolveInitialShowKeyHints } from '@/lib/key-hints-default'
+import { useFilmMode } from '@/lib/film-mode'
+import { startFilmMode } from '@/lib/film-mode-start'
+import { FilmModeHint } from './forge/FilmModeHint'
 import { QuestWorldLayer } from './forge/first-quests/QuestWorldLayer'
 import { FirstMinuteOverlay } from './forge/FirstMinuteOverlay'
 import { PlayerVitalsHud } from './forge/PlayerVitalsHud'
@@ -535,18 +536,8 @@ const MOBILE_POSTFX_DEFAULTS_KEY = 'oasis-mobile-postfx-defaults-v1'
 const MOBILE_FPS_DEFAULT_KEY = 'oasis-mobile-fps-default-v1'
 
 function getDeviceDefaultSettings(): OasisSettings {
-  // Hosted Oasis: visitors aren't building, they're hanging out. The helper
-  // grid is a builder tool. Default it off in hosted so the lobby looks
-  // like a place instead of a development scene. Local devs keep the grid.
-  const hostedDefaults: Partial<OasisSettings> =
-    typeof window !== 'undefined'
-    && (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
-      || /(?:^|\.)04515\.xyz$/.test(window.location.hostname || ''))
-    ? { showGrid: false }
-    : {}
-
   if (typeof window === 'undefined' || !isProbablyMobileDevice()) {
-    return { ...defaultSettings, ...hostedDefaults }
+    return { ...defaultSettings }
   }
   return {
     ...defaultSettings,
@@ -554,7 +545,6 @@ function getDeviceDefaultSettings(): OasisSettings {
     vignetteEnabled: false,
     // The frame counter is on from the start on a phone (the owner, 14 Dec: a phone player should see the frame rate).
     fpsCounterEnabled: true,
-    ...hostedDefaults,
   }
 }
 
@@ -865,6 +855,7 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
       {village && academy && hint(kb('character'), 'Character', { accent: '#fbbf24' })}
       {canSit && hint(kb('sit'), 'Sit')}
       {boundKeys['key-hints'] && hint(kb('key-hints'), 'Hide keys')}
+      {boundKeys['film-mode'] && hint(kb('film-mode'), 'Film mode')}
       </>}
     </div>
   )
@@ -1332,24 +1323,6 @@ const SceneCanvas = memo(function SceneCanvas({
         {oldOnboarding && <OnboardingSpawnPrimer controlMode={settings.controlMode} />}
         {settings.controlMode === 'noclip' && <SprintParticles />}
 
-        {settings.showGrid && !worldReadOnly && !activeWorldIsGoogleForm && (
-          <Grid
-            position={[0, 0, 0]}
-            args={[50, 50]}
-            cellSize={1}
-            cellThickness={0.5}
-            cellColor="#1a1a2e"
-            sectionSize={5}
-            sectionThickness={1}
-            sectionColor="#2a2a4e"
-            fadeDistance={50}
-            fadeStrength={1}
-            infiniteGrid
-            // Only its shader lays it flat: to a ray it stands upright, a 50 m wall through the middle of the world.
-            raycast={catchNoRay}
-          />
-        )}
-
         {/* ─═̷─═̷─🌍─═̷─═̷─ THE FORGE ─═̷─═̷─🌍─═̷─═̷─ */}
         <Suspense fallback={null}>
           <ForgeRealm />
@@ -1526,6 +1499,7 @@ export default function Scene() {
   // InputManager is THE authority for what controls are active
   const inputState = useInputManager(s => s.inputState)
   const isAgentFocused = inputState === 'agent-focus'
+  const filming = useFilmMode()
 
   // ─═̷─═̷─🌍─═̷─═̷─{ WORLD LOADER — ensures conjured assets + world state loaded }─═̷─═̷─🌍─═̷─═̷─
   useWorldLoader()
@@ -2174,7 +2148,15 @@ export default function Scene() {
       return tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
     }
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || isTypingTarget(e.target) || useInputManager.getState().hasActiveUILayer()) return
+      if (e.repeat || isTypingTarget(e.target)) return
+      // Film mode, on (lib/film-mode.ts turns it off): also with a window open, which is closed first. A question that
+      // must be answered stays, and Film mode waits for the answer. An open Studio station is in the world and stays.
+      if (!e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && matchesControl(e.code, 'film-mode')) {
+        e.preventDefault()
+        startFilmMode()
+        return
+      }
+      if (useInputManager.getState().hasActiveUILayer()) return
       if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && matchesControl(e.code, 'key-hints')) {
         if (useInputManager.getState().inputState === 'agent-focus') return
         e.preventDefault()
@@ -2440,6 +2422,7 @@ export default function Scene() {
       />
       {!hideEditTools && <PlaceMenuHost />}
       <GlobalNotice />
+      <FilmModeHint />
       {/* Red, at the top, while the Oasis server, the agent engine or the relay is offline. */}
       <ConnectionWarning local={!hostedMode} hideAgentEngine={activeWorldIsGoogleForm} />
       <ForkWelcomeModal />
@@ -2583,7 +2566,7 @@ export default function Scene() {
       )}
 
       {/* 🔍 Object Inspector — mounted only while an object is selected and editable (avoids 43 idle store subscriptions) */}
-      {!hideEditTools && !!inspectedObjectId && !isAgentFocused && (
+      {!hideEditTools && !!inspectedObjectId && !isAgentFocused && !filming && (
         <ObjectInspector
           isOpen
           onClose={() => setInspectedObject(null)}

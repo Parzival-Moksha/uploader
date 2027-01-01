@@ -11,6 +11,7 @@ import { mapKeyAction } from '@/lib/map/map-controls'
 import { MAP_TOGGLE_EVENT } from '@/lib/map/remote-players'
 import { isTypingTarget } from '../village/village-actions'
 import { createLazyPanel } from './lazy-panels'
+import { isFilmMode } from '@/lib/film-mode'
 
 const LazyWorldMapLayer = createLazyPanel(
   () => import('./WorldMapLayer').then((m) => m.WorldMapLayer),
@@ -26,6 +27,7 @@ export function WorldMapHost() {
     if (childMounted) return
     let pendingKey: KeyboardEvent | null = null
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isFilmMode()) return // the map does not open over the picture (a held M still recharges mana)
       const typing = isTypingTarget(event.target) || isTypingTarget(document.activeElement)
       const action = mapKeyAction({
         code: event.code,
@@ -49,6 +51,7 @@ export function WorldMapHost() {
       const down = pendingKey
       if (!down || down.code !== event.code) return
       pendingKey = null
+      if (isFilmMode()) return // M went down before Film mode began
       if (!down.defaultPrevented && !isTypingTarget(document.activeElement) && matchesControl(event.code, 'map')) {
         setPendingOpen(true)
         setRequested(true)
@@ -60,6 +63,7 @@ export function WorldMapHost() {
         setPendingOpen(false)
         return
       }
+      if (isFilmMode()) return
       if (!useInputManager.getState().hasActiveUILayer()) {
         setPendingOpen(true)
         setRequested(true)

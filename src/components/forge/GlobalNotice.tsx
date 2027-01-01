@@ -14,6 +14,7 @@ import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
+import { useFilmMode } from '@/lib/film-mode'
 import { getLayersVersion, subscribeLayers, topmostLayer } from '@/lib/ui-kit/layers'
 import { PHONE_CONNECTION_WARNING_CLEAR_VAR, PHONE_TOP_RIGHT_CLEAR_FALLBACK_PX, PHONE_TOP_RIGHT_CLEAR_VAR } from '@/lib/map/phone-top-clear'
 import {
@@ -22,6 +23,7 @@ import {
   dismissCard,
   getNotices,
   getPhoneXpLaneState,
+  holdNotices,
   markNoticesRead,
   pushNotice,
   subscribeNotices,
@@ -367,6 +369,9 @@ export function GlobalNotice() {
   const phoneStackRef = useRef<HTMLDivElement>(null)
   const toastTimersRef = useRef<Map<number, number>>(new Map())
   useEffect(() => setMounted(true), [])
+  // Film mode hides these (globals.css); their clocks stop, so what arrives meanwhile is there to read afterwards.
+  const filming = useFilmMode()
+  useLayoutEffect(() => { holdNotices(filming) }, [filming])
 
   // The window event (any part of the Oasis, even before this mounted its store reader).
   useEffect(() => {
@@ -409,13 +414,14 @@ export function GlobalNotice() {
   const timedToasts = placement === 'desktop' ? activeToasts : phoneSelection.visibleToasts
   useEffect(() => {
     const timers = toastTimersRef.current
-    const liveIds = new Set(timedToasts.map(entry => entry.id))
+    const liveIds = new Set(filming ? [] : timedToasts.map(entry => entry.id))
     for (const [id, handle] of timers.entries()) {
       if (!liveIds.has(id)) {
         window.clearTimeout(handle)
         timers.delete(id)
       }
     }
+    if (filming) return
     for (const entry of timedToasts) {
       if (!timers.has(entry.id)) {
         timers.set(entry.id, window.setTimeout(() => {
@@ -424,7 +430,7 @@ export function GlobalNotice() {
         }, NOTICE_TOAST_MS))
       }
     }
-  }, [timedToasts])
+  }, [timedToasts, filming])
   useEffect(() => {
     const timers = toastTimersRef.current
     return () => {
@@ -436,7 +442,7 @@ export function GlobalNotice() {
   // Enter is OK on the newest card, unless he is typing somewhere.
   const newest = notices.cards[notices.cards.length - 1]
   useEffect(() => {
-    if (!newest) return
+    if (!newest || filming) return // never OK a card nobody sees
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Enter' || event.repeat || isTyping(event.target)) return
       event.preventDefault()
@@ -445,7 +451,7 @@ export function GlobalNotice() {
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [newest])
+  }, [newest, filming])
 
   // While an upright-phone menu is open, place the bar straight under a short panel (e.g. World) when there is free
   // room above the mobile bottom controls; otherwise sit in the fixed bottom notice lane outside the menu scroller

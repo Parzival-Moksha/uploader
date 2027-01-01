@@ -50,7 +50,6 @@ export interface OasisSettings {
   // ─═̷─═̷─📐 FIELD OF VIEW ─═̷─═̷─📐
   fov: number                 // Camera FOV in degrees (30-120, default 75)
   // ─═̷─═̷─🔲 VISUAL ─═̷─═̷─🔲
-  showGrid: boolean           // Toggle the infinite helper grid
   // ─═̷─═̷─⚔ BOLT LAB ─═̷─═̷─⚔
   // Visual design selectors per combat spell. Letters map to design names in
   // the BoltLayer registry (e.g. firebolt A = "Comet Tail", B = "Solar Flare",

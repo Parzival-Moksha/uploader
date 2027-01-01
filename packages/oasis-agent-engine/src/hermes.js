@@ -247,7 +247,7 @@ export function splitModelId(id) {
 }
 
 /** One row per model: { value, displayName, efforts, defaultEffort, ids } from the session's availableModels. */
-export function harnessModels(available) {
+export function harnessModels(available, { runtime = null } = {}) {
   const rows = new Map();
   for (const m of Array.isArray(available) ? available : []) {
     if (!m?.modelId) continue;
@@ -268,6 +268,11 @@ export function harnessModels(available) {
     const cw = modelContextWindows(m._meta);
     if (cw.contextWindows.length) row.contextWindows = cw.contextWindows;
     if (cw.defaultContextWindow) row.defaultContextWindow = cw.defaultContextWindow;
+  }
+  if (runtime === 'codex') {
+    for (const row of rows.values()) {
+      if (!row.defaultEffort && row.efforts.includes('medium')) row.defaultEffort = 'medium';
+    }
   }
   return [...rows.values()];
 }
@@ -699,7 +704,7 @@ export class HermesAgent {
     this.voiceChoice = isVoiceKey(spec.voiceChoice) ? spec.voiceChoice : null;
     this.voiceOffered = spec.voiceOffered === true;
     // Its effort, apart from its model (Codex: the [effort] of its model id; Grok: its reasoning_effort option). Kept.
-    this.effort = typeof spec.effort === 'string' && /^[a-z0-9_-]{1,20}$/i.test(spec.effort) ? spec.effort : null;
+    this.effort = typeof spec.effort === 'string' && spec.effort !== 'default' && /^[a-z0-9_-]{1,20}$/i.test(spec.effort) ? spec.effort : null;
     this.resolvedEffort = null;
     // Per-agent context window (Codex: CODEX_CONFIG model_context_window; Grok: session/set_model _meta.contextWindow).
     this.contextWindow = normalizeContextWindow(this.runtime, spec.contextWindow);
@@ -1490,7 +1495,9 @@ export class HermesAgent {
       }
     }
     // Its saved model and effort, applied apart (Codex: one set_model to base[effort]; Grok: set_model, then its effort option).
-    if (this.model || this.effort || (this.runtime === 'grok' && this.contextWindow)) {
+    // On a fresh Codex session with no effort named, apply the default (medium) rather than keeping whatever Codex opened with (1 Jan 11:29).
+    const codexDefaultEffort = this.runtime === 'codex' && !this.effort && !resumed && Boolean(this.resolvedModel);
+    if (this.model || this.effort || codexDefaultEffort || (this.runtime === 'grok' && this.contextWindow)) {
       await this.applyModelAndEffort(this.model || this.resolvedModel, this.effort, { forceContextWindow: this.runtime === 'grok' && Boolean(this.contextWindow) })
         .catch((e) => this.hub.log(`[${this.name}] model/effort/context not applied: ${e.message}`));
     }
@@ -1667,7 +1674,7 @@ export class HermesAgent {
     const models = r?.models;
     if (models?.availableModels) {
       // One row per model with its efforts (harnessModels); the current one split into model and effort.
-      const rows = harnessModels(models.availableModels);
+      const rows = harnessModels(models.availableModels, { runtime: this.runtime });
       // The plain names first (they read well in a refusal line), then every id the tool takes.
       this.modelIds = [...rows.map((row) => row.value), ...rows.flatMap((row) => row.ids)];
       this.models = rows.map((row) => ({
@@ -3194,7 +3201,9 @@ export class HermesAgent {
       this.readSessionState({configOptions: opts});
     }
     const row = this.modelRow(base);
-    const want = effortFor(row, effort || inId || this.resolvedEffort);
+    // On Codex, when no effort is named, default to the model's default effort (medium) rather than inheriting whatever Codex opened with (1 Jan 11:29).
+    const fallbackEffort = this.runtime === 'codex' ? null : this.resolvedEffort;
+    const want = effortFor(row, effort || inId || fallbackEffort);
     // The tool takes 'model[effort]' as one id when it lists it so (Codex's adapter, also when it reports an effort
     // option too since 2.12: the bare id is refused, 'Expected: modelId[effort]', and every pick failed; 7 Dec, Sol 6.2).
     const combined = want && (this.modelIds || []).includes(`${base}[${want}]`);

@@ -12,6 +12,7 @@
 import { NextResponse } from 'next/server'
 import { getRequiredOasisUserId } from '@/lib/session'
 import { createManualSnapshot, listSnapshots, restoreSnapshot } from '@/lib/forge/world-server'
+import { withWorldMutationLock } from '@/lib/world-mutation-lock'
 import { WorldAccessError } from '@/lib/forge/world-access'
 
 type RouteContext = { params: Promise<{ id: string }> }
@@ -63,7 +64,7 @@ export async function POST(request: Request, context: RouteContext) {
       return NextResponse.json({ error: 'snapshotId required' }, { status: 400 })
     }
 
-    const success = await restoreSnapshot(id, userId, snapshotId)
+    const success = await withWorldMutationLock(id, () => restoreSnapshot(id, userId, snapshotId))
     if (!success) {
       return NextResponse.json({ error: 'Failed to restore snapshot' }, { status: 500 })
     }

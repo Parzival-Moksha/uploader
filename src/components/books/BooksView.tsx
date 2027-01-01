@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { KitButton, KitCopyLine, KitTabs, useKitStyle } from '@/components/ui-kit'
-import { localDay, money, NO_FILTER, type BookEntry, type BookFilter } from '@/lib/books/books'
+import { localDay, money, NO_FILTER, RECEIPTS_ASK, type BookEntry, type BookFilter } from '@/lib/books/books'
 import { bringBack, sampleBook, showSample, useBooks } from './books-client'
 import { BOOKS_CSS } from './books-css'
 import { useMoves, useWidth } from './books-motion'
@@ -49,7 +49,7 @@ export function BooksView({ start = 'receipts', headExtra }: { start?: BooksTab;
         {book.error && <span className="bk-trouble" role="alert">{book.error}</span>}
         {headExtra}
       </div>
-      {book.status === 'loading' ? null : empty ? <FirstReceipt script={book.script} /> : book.status === 'failed' ? null : tab === 'receipts'
+      {book.status === 'loading' ? null : empty ? <FirstReceipt /> : book.status === 'failed' ? null : tab === 'receipts'
         ? <ReceiptsPage entries={entries} arrivals={book.arrivals} currency={book.currency} today={today} moves={moves} wide={width >= 980} phone={width < 620} sample={book.sample} filter={filter} onFilter={setFilter} onRemoved={setGone} />
         : <BooksPage key={book.sample ? 'sample' : 'mine'} entries={entries} currency={book.currency} today={today} moves={moves} onSee={next => { setFilter(next); setTab('receipts') }} />}
       {gone && !book.sample && <div className="bk-undo" role="status"><span>{gone.shop}, {money(gone.cents, book.currency)} is out of the book.</span><KitButton onClick={() => { void bringBack(gone.id); setGone(null) }}>Undo</KitButton></div>}
@@ -57,13 +57,13 @@ export function BooksView({ start = 'receipts', headExtra }: { start?: BooksTab;
   )
 }
 
-function FirstReceipt({ script }: { script: string }) {
+function FirstReceipt() {
   return (
     <div className="bk-start">
       <span className="bk-start-slip" aria-hidden><span className="bk-paper"><span className="bk-shop">Your first receipt</span><span className="bk-cut" /><span className="bk-total"><span>Total</span><b>€ ?</b></span></span></span>
       <h2>Give any agent a receipt.</h2>
       <p>A photo, a PDF or just “12.90 at the market”. The agent writes it down and it prints here. Everything stays on this PC.</p>
-      <KitCopyLine line={script ? `Keep my receipts from now on. How: node "${script}" --help` : 'Keep my receipts from now on.'} />
+      <KitCopyLine line={RECEIPTS_ASK} />
       <KitButton variant="primary" onClick={() => showSample(true)}>Look around with made-up ones</KitButton>
     </div>
   )

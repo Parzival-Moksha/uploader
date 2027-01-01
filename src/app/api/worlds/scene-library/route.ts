@@ -3,7 +3,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 //
 //   GET  /api/worlds/scene-library  — All saved scenes
-//   PUT  /api/worlds/scene-library  — Update entire library
+//   PUT  /api/worlds/scene-library  — Merge legacy entries or remove one named scene
 //   POST /api/worlds/scene-library  — Add a scene (deduplicates)
 //
 // ░▒▓█ SCENE LIBRARY ROUTE █▓▒░
@@ -80,11 +80,67 @@ export async function GET() {
   }
 }
 
-// PUT — replace entire library (for delete operations)
+// A tile is visible locally before its mirror finishes. Queue saves of the same
+// tile in order so cleanup from a cancelled write cannot erase a later re-save.
+type PendingMirror = { generation: { cancelled: boolean }; done: Promise<void> }
+const pending = new Map<string, PendingMirror>()
+const mirrorKey = (ownerId: string, id: string) => JSON.stringify([ownerId, id])
+
+async function saveMirror(scene: CraftedScene, ownerId: string) {
+  const key = mirrorKey(ownerId, scene.id)
+  const prior = pending.get(key)
+  const generation = prior && !prior.generation.cancelled ? prior.generation : { cancelled: false }
+  const done = (async () => {
+    if (prior) await prior.done.catch(() => {})
+    if (generation.cancelled) return
+    const { mirrorCraftedScene } = await import('@/lib/forge/library/asset-mirror')
+    await mirrorCraftedScene(scene, ownerId)
+    if (generation.cancelled) {
+      const { prisma } = await import('@/lib/db')
+      await prisma.asset.deleteMany({ where: { ownerId, id: scene.id, scope: 'user', kind: 'crafted' } })
+    }
+  })()
+  pending.set(key, { generation, done })
+  try { await done } finally {
+    if (pending.get(key)?.done === done) pending.delete(key)
+  }
+}
+
+// PUT — only an explicit removeId authorizes deletion.
 export async function PUT(request: Request) {
   try {
-    const body = await request.json() as CraftedScene[]
-    saveLibrary(body)
+    const body = await request.json()
+    const { getLocalUserId } = await import('@/lib/local-auth')
+    const { prisma } = await import('@/lib/db')
+    const ownerId = await getLocalUserId()
+    const owned = { kind: 'crafted', scope: 'user', ownerId } as const
+    if (typeof body?.removeId === 'string' && body.removeId) {
+      // A stale tab deleting one tile must not delete other scenes created since it loaded.
+      const job = pending.get(mirrorKey(ownerId, body.removeId))
+      if (job) job.generation.cancelled = true
+      await prisma.asset.deleteMany({ where: { ...owned, id: body.removeId } })
+      if (process.env.OASIS_MODE !== 'hosted') saveLibrary(loadLibrary().filter(s => s.id !== body.removeId))
+    } else if (Array.isArray(body) && body.every(s => typeof s?.id === 'string' && s.id)) {
+      // Old tabs send a snapshot without a revision, even for one thumbnail.
+      // An omitted scene may have been added after the tab read the list.
+      if (process.env.OASIS_MODE !== 'hosted') {
+        const entries = new Map(loadLibrary().map(s => [s.id, s]))
+        const thumbnailsOnly = request.headers.get('X-Oasis-Thumbnail') === '1'
+        for (const scene of body) {
+          const saved = entries.get(scene.id)
+          if (thumbnailsOnly) {
+            if (saved && !saved.thumbnailUrl && scene.thumbnailUrl) {
+              entries.set(scene.id, { ...saved, thumbnailUrl: scene.thumbnailUrl })
+            }
+          } else {
+            entries.set(scene.id, { ...saved, ...scene })
+          }
+        }
+        saveLibrary([...entries.values()])
+      }
+    } else {
+      return NextResponse.json({ error: 'Expected a scene list or a scene to remove' }, { status: 400 })
+    }
     return NextResponse.json({ ok: true })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
@@ -96,6 +152,8 @@ export async function PUT(request: Request) {
 export async function POST(request: Request) {
   try {
     const scene = await request.json() as CraftedScene
+    const { getLocalUserId } = await import('@/lib/local-auth')
+    const ownerId = await getLocalUserId()
     const library = loadLibrary()
     const existing = library.findIndex(s => s.id === scene.id)
     if (existing >= 0) {
@@ -104,16 +162,8 @@ export async function POST(request: Request) {
       library.push(scene)
     }
     saveLibrary(library)
-    // v1 ASSET MIRROR — also record this crafted scene in the unified Asset
-    // table tagged scope='user', ownerId=<viewer cookie>. AWAITED (was
-    // fire-and-forget) so a subsequent GET that reads from Asset doesn't
-    // briefly miss the just-saved scene. The legacy JSON store is the
-    // synchronous fallback, but inconsistent reads were observable.
     try {
-      const { getLocalUserId } = await import('@/lib/local-auth')
-      const { mirrorCraftedScene } = await import('@/lib/forge/library/asset-mirror')
-      const ownerId = await getLocalUserId()
-      await mirrorCraftedScene(scene, ownerId)
+      await saveMirror(scene, ownerId)
     } catch (err) {
       console.warn('[scene-library] asset mirror failed for', scene.id, err)
     }

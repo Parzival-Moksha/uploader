@@ -17,6 +17,7 @@
 
 const PENDING_MS = 1500
 
+let requestGeneration = 0
 let lockRequestedAt = -Infinity
 let lockRequestAbort: AbortController | null = null
 let cancelLockUntil = -Infinity
@@ -52,10 +53,12 @@ export function lockRequestPending(at = now()): boolean {
   return lockRequestAbort?.signal.aborted === false || at - lockRequestedAt < PENDING_MS
 }
 
-export function noteLockRequested(at = now(), abort: AbortController | null = null): void {
+export function noteLockRequested(at = now(), abort: AbortController | null = null): () => boolean {
   lockRequestAbort?.abort()
   lockRequestAbort = abort
   lockRequestedAt = at
+  const generation = ++requestGeneration
+  return () => generation === requestGeneration
 }
 
 /** Clear the pending window. Firefox's request observer settles separately. */
@@ -63,7 +66,8 @@ export function noteLockSettled(): void {
   lockRequestedAt = -Infinity
 }
 
-function cancelLockRequest(): void {
+export function cancelLockRequest(): void {
+  requestGeneration++
   lockRequestAbort?.abort()
   lockRequestAbort = null
   noteLockSettled()
@@ -129,6 +133,8 @@ export function installPointerRelease(): () => void {
       if (now() < keepKeysUntil) keepKeysUntil = -Infinity
       else releaseHeldKeys()
     }
+    // A grant retires the timer even if the player unlocks again before it fires.
+    if (document.pointerLockElement) requestGeneration++
     noteLockSettled()
     if (document.pointerLockElement && now() < cancelLockUntil) {
       cancelLockUntil = -Infinity

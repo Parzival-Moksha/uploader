@@ -79,8 +79,8 @@
  },
  "chap_asipill_stamp": {
   "file": "library/chap_asipill_stamp.mp3",
-  "what": "the ASI Pill seal from the Enso card (stings/out/masters/enso_end_30.mp4, 1.55-3.9 s): whoosh, thud, boom",
-  "origin": "made by us: generated from this text prompt with ElevenLabs Sound Effects on the owner's paid plan",
+  "what": "a seal stamped on paper: a whoosh, a thud and a low boom",
+  "origin": "made by us: cut from our own end card, which is layered from our ElevenLabs Sound Effects on the owner's paid plan and tones synthesised in code",
   "licence": "ours; ElevenLabs paid-plan output, commercial use (elevenlabs.io/terms)"
  },
  "chap_cash_register": {
@@ -151,9 +151,9 @@
  },
  "chap_riff_lick_metal": {
   "file": "library/chap_riff_lick_metal.mp3",
-  "what": "chap_riff_lick + Kenney impactMetal_heavy_002 on its first hit",
-  "origin": "made by us: generated from this text prompt with ElevenLabs Sound Effects on the owner's paid plan",
-  "licence": "ours; ElevenLabs paid-plan output, commercial use (elevenlabs.io/terms)"
+  "what": "a short hard rock lick on guitar and bass with a heavy metal hit on its first note",
+  "origin": "made by us: library sound chap_riff_lick (ElevenLabs Sound Effects on the owner's paid plan) layered with Kenney's impactMetal_heavy_002 (kenney.nl)",
+  "licence": "ours; ElevenLabs paid-plan output, commercial use (elevenlabs.io/terms); the Kenney sound is CC0 1.0"
  },
  "chap_shotgun_full": {
   "file": "library/chap_shotgun_full.mp3",
@@ -175,8 +175,8 @@
  },
  "chap_shotgun_pump2": {
   "file": "library/chap_shotgun_pump2.mp3",
-  "what": "cut from chap_shotgun_slow_b (0.70-1.60 s): the two clacks of a full pump, chk ... CHK",
-  "origin": "made by us: generated from this text prompt with ElevenLabs Sound Effects on the owner's paid plan",
+  "what": "the two clacks of a full shotgun pump, chk ... CHK, no shot",
+  "origin": "made by us: cut from library sound chap_shotgun_slow_b (ElevenLabs Sound Effects on the owner's paid plan)",
   "licence": "ours; ElevenLabs paid-plan output, commercial use (elevenlabs.io/terms)"
  },
  "chap_shotgun_slow": {
@@ -536,12 +536,6 @@
  "ident_deep_taiko": {
   "file": "library/ident_deep_taiko.mp3",
   "what": "cinematic trailer chapter hit: two deep taiko drum hits and a sub drop with a low distorted brass stab, wide stereo, heavy and epic, no bells, no shimmer, no hi",
-  "origin": "made by us: generated from this text prompt with ElevenLabs Sound Effects on the owner's paid plan",
-  "licence": "ours; ElevenLabs paid-plan output, commercial use (elevenlabs.io/terms)"
- },
- "impact_boom": {
-  "file": "library/impact_boom.mp3",
-  "what": "deep cinematic boom impact hit with a short dark reverb tail",
   "origin": "made by us: generated from this text prompt with ElevenLabs Sound Effects on the owner's paid plan",
   "licence": "ours; ElevenLabs paid-plan output, commercial use (elevenlabs.io/terms)"
  },

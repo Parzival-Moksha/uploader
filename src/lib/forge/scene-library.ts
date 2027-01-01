@@ -41,12 +41,10 @@ export async function addToSceneLibrary(scene: CraftedScene): Promise<void> {
 /** Remove a scene from the library permanently */
 export async function removeFromSceneLibrary(sceneId: string): Promise<void> {
   try {
-    const library = await getSceneLibrary()
-    const filtered = library.filter(s => s.id !== sceneId)
     await fetch(API_BASE, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(filtered),
+      body: JSON.stringify({ removeId: sceneId }),
     })
   } catch (err) {
     console.error('[SceneLibrary] Failed to remove:', err)

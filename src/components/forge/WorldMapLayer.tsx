@@ -24,6 +24,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { comesToOwner, selectAttentionQueue } from '@/store/slices/agentEngineSlice'
 import { getVillageAnchors, getVillagePlaza, isTypingTarget, VILLAGE_TALK_RADIUS } from '../village/village-actions'
 import { showNotice } from './GlobalNotice'
+import { isFilmMode, subscribeFilmMode } from '@/lib/film-mode'
 
 const MAP_LAYER = 'world-map'
 const WALK_SPEED = TRAVEL.stepSpeed
@@ -143,6 +144,7 @@ export function WorldMapLayer({ initialOpen = false }: { initialOpen?: boolean }
   }, [])
 
   const openMap = useCallback(() => {
+    if (isFilmMode()) return // drawn in the world's canvas, so the page's hiding rule does not reach it
     const input = useInputManager.getState()
     const cinematic = getPlayerCinematic()
     if (panelRef.current || gl.xr.isPresenting || !questWorldLoaded(useOasisStore.getState())
@@ -267,6 +269,7 @@ export function WorldMapLayer({ initialOpen = false }: { initialOpen?: boolean }
           return
         }
       }
+      if (isFilmMode()) return // the map does not open over the picture (a held M still recharges mana)
       const action = mapKeyAction({
         code: event.code, open: Boolean(panelRef.current), repeat: event.repeat, typing,
         modified: event.ctrlKey || event.altKey || event.metaKey || event.shiftKey, defaultPrevented: event.defaultPrevented,
@@ -367,6 +370,13 @@ export function WorldMapLayer({ initialOpen = false }: { initialOpen?: boolean }
       clearCursor()
       endWalk()
     }
+    // Film mode starts: an open map goes, with the keys it holds, and so does a press of M on its way.
+    const offFilm = subscribeFilmMode(() => {
+      if (!isFilmMode()) return
+      pendingOpen = null
+      clearCursor()
+      closeMap()
+    })
     const canvasButtons = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'contextmenu'] as const
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('keyup', onKeyUp, true)
@@ -383,6 +393,7 @@ export function WorldMapLayer({ initialOpen = false }: { initialOpen?: boolean }
       window.removeEventListener(MAP_TOGGLE_EVENT, onMapToggle)
       window.removeEventListener(MAP_CANCEL_WALK_EVENT, onCancelWalk)
       for (const type of canvasButtons) window.removeEventListener(type, onCanvasButton, true)
+      offFilm()
       clearCursor()
     }
   }, [closeMap, endWalk, gl, openMap, startWalk])

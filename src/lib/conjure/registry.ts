@@ -126,6 +126,11 @@ async function mirrorOnReady(asset: ConjuredAsset): Promise<void> {
     const { mirrorConjuredAsset } = await import('../forge/library/asset-mirror')
     const ownerId = await getLocalUserId()
     await mirrorConjuredAsset(asset, ownerId)
+    // A quick delete may have completed while the ready mirror was in flight.
+    if (!getAssetById(asset.id)) {
+      const { prisma } = await import('../db')
+      await prisma.asset.deleteMany({ where: { id: asset.id, ownerId, kind: 'conjured', scope: 'user' } })
+    }
   } catch (err) {
     console.warn('[Registry] asset-mirror failed for', asset.id, err)
   }

@@ -36,7 +36,7 @@ export type ControlId =
   | 'use' | 'carry' | 'focus' | 'read' | 'room-talk' | 'next-agent' | 'picture-prev' | 'picture-next' | 'video-play' | 'video-back' | 'video-forward' | 'talk' | 'delete'
   | (typeof NEARBY_AGENT_CONTROLS)[number]
   | 'handle-move' | 'handle-turn' | 'handle-scale'
-  | 'menu' | 'map' | 'spellbook' | 'character' | 'quest-log' | 'key-hints' | 'rest'
+  | 'menu' | 'map' | 'spellbook' | 'character' | 'quest-log' | 'key-hints' | 'film-mode' | 'rest'
 
 export interface ControlDef {
   id: string
@@ -97,6 +97,8 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
   character: { id: 'character', group: 'menus', label: 'Character', code: 'KeyK' },
   'quest-log': { id: 'quest-log', group: 'menus', label: 'Quest log', code: 'KeyJ' },
   'key-hints': { id: 'key-hints', group: 'menus', label: 'Show / hide keyboard shortcuts', code: 'KeyI' },
+  // lib/film-mode.ts (the owner, 1 Jan 2027: the filmed walkthroughs).
+  'film-mode': { id: 'film-mode', group: 'menus', label: 'Film mode: only the world on screen; again brings everything back', code: 'KeyH' },
   rest: { id: 'rest', group: 'menus', label: 'Rest (away); any key wakes', code: 'F8' },
 }
 
@@ -195,7 +197,7 @@ export function controlCode(id: ControlId): string {
   if (saved[id] !== undefined) return saved[id]
   const code = REBINDABLE[id].code!
   // New defaults leave keys claimed by an older custom binding with the action the player chose.
-  if (id === 'map' || id === 'sit' || id === 'dance' || id === 'read' || id === 'room-talk' || id === 'key-hints' || NEARBY_AGENT_CONTROLS.some(control => control === id)) {
+  if (id === 'map' || id === 'sit' || id === 'dance' || id === 'read' || id === 'room-talk' || id === 'key-hints' || id === 'film-mode' || NEARBY_AGENT_CONTROLS.some(control => control === id)) {
     if (Object.values(saved).includes(code)) return ''
   }
   return code

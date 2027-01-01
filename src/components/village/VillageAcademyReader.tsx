@@ -55,6 +55,7 @@ import { KeyPrompt, PromptBanner } from './VillageHud'
 import { getCharacterState, subscribeCharacter } from './character-store'
 import { getKeychainState, openKeychain, refreshKeychainIfOlder, subscribeKeychain } from './keychain-store'
 import { AcademyTraineeSelect } from './AcademyGuide'
+import { isFilmMode } from '@/lib/film-mode'
 import { SkillLabel, SkillParts, sheetBack } from './SkillParts'
 import { KitButton, KitCard, KitChip, KitPanel, useKitStyle } from '../ui-kit'
 
@@ -430,6 +431,7 @@ export function VillageAcademyReader() {
     if (!enabled) return
     const onKeyDown = (event: KeyboardEvent) => {
       const current = getAcademyState()
+      if (!current.reader && isFilmMode()) return // the page would open unseen
       const village = useOasisStore.getState().agentEngine
       const action = academyKeyAction({
         code: event.code,

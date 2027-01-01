@@ -23,6 +23,7 @@ import { isPlainPress, pillReaderBox, pillReadMayOpen, pillReadTarget, PILL_READ
 import { HTML_IN_SCENE_PX_PER_M, hitIsDrawn } from '../HtmlInScene'
 import { PillCardHtml, type PillGlass } from './PillCardHtml'
 import type { PillSettings } from './pill-live'
+import { isFilmMode } from '@/lib/film-mode'
 
 const CENTER = new THREE.Vector2(0, 0)
 const TEXT_SCALE_KEY = 'oasis-pill-reader-text'
@@ -297,6 +298,7 @@ export function PillReadController({ deck, layout, settings, onSettings, hitMesh
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const now = readingRef.current
+      if (!now && isFilmMode()) return // the page would open unseen
       const typing = isTypingTarget(e.target) || isTypingTarget(document.activeElement)
       if (matchesControl(e.code, 'read')) {
         if (!isPlainPress(e, typing)) return

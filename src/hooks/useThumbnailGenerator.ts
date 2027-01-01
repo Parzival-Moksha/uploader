@@ -442,7 +442,7 @@ async function persistThumbnailToLibrary(sceneId: string, thumbnailUrl: string):
     scene.thumbnailUrl = thumbnailUrl
     await fetch(`${OASIS_BASE}/api/worlds/scene-library`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Oasis-Thumbnail': '1' },
       body: JSON.stringify(library),
     })
   } catch { /* non-critical — display falls back to computed URL */ }

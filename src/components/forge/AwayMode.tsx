@@ -20,6 +20,8 @@ import {
 import { useSavedGraphicsPrefs } from '../../lib/use-graphics-prefs'
 import { currentFrameCapFps } from './FrameCap'
 
+import { isFilmMode } from '../../lib/film-mode'
+
 const INPUT_EVENTS = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'] as const
 const TICK_MS = 1000
 /** The longest step a frame hands to animations, in seconds. */
@@ -75,7 +77,11 @@ export function AwayModeDriver() {
     for (const type of INPUT_EVENTS) window.addEventListener(type, onInput, { capture: true, passive: type !== 'keydown' })
     document.addEventListener('visibilitychange', onVisibility)
     onVisibility()
-    const timer = window.setInterval(() => setAwayState(tracker.tick(performance.now())), TICK_MS)
+    const timer = window.setInterval(() => {
+      const now = performance.now()
+      // Film mode: a long still shot is not "away"; the picture must not freeze under the recording.
+      setAwayState(isFilmMode() && document.visibilityState === 'visible' ? tracker.input(now) : tracker.tick(now))
+    }, TICK_MS)
     registerRestNow(() => setAwayState(tracker.restNow(performance.now())))
     return () => {
       for (const type of INPUT_EVENTS) window.removeEventListener(type, onInput, { capture: true })

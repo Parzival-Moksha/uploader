@@ -1,7 +1,7 @@
 'use client'
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// GRAPHICS TAB — Performance (flop saver, frame cap, view distance), Effects, Shadows, then FOV, grid, opacity, FPS counter.
+// GRAPHICS TAB — Performance (flop saver, frame cap, view distance), Effects, Shadows, then FOV, opacity, FPS counter.
 // One home for the saver and what it holds down (docs/missions/flop-saver.md step 4): each setting it lowers says so.
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -404,7 +404,6 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
           accent="accent-green-500"
           onChange={v => updateSetting('fov', Math.round(v))}
         />
-        <Toggle label="Helper Grid" active={settings.showGrid} onChange={() => updateSetting('showGrid', !settings.showGrid)} />
         <Toggle label="Show Orbit Pivot" active={settings.showOrbitTarget} onChange={() => updateSetting('showOrbitTarget', !settings.showOrbitTarget)} />
         <Toggle label="Panels inside the 3D world" active={settings.panelsInScene !== false} onChange={() => updateSetting('panelsInScene', settings.panelsInScene === false)} />
         <div className="text-[10px] text-gray-500 leading-snug mb-1.5">

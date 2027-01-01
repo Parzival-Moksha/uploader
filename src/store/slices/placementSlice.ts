@@ -164,7 +164,7 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
 
     cancelPlacement: () => {
       set({ placementPending: null } as Partial<TState>)
-      try { require('../../lib/input-manager').useInputManager.getState().returnToPrevious() } catch {}
+      try { require('../../lib/input-manager').useInputManager.getState().endInteraction('placement') } catch {}
     },
 
     placeCatalogAssetAt: (catalogId, name, path, defaultScale, position, audioUrl, keepPending) => {

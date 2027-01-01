@@ -44,14 +44,6 @@ function stripHtml(value: string): string {
     .trim()
 }
 
-function decodeJsonString(value: string): string {
-  try {
-    return JSON.parse(`"${value.replace(/"/g, '\\"')}"`) as string
-  } catch {
-    return value
-  }
-}
-
 function extractGoogleFormsData(html: string): unknown | null {
   const markerIndex = html.indexOf('FB_PUBLIC_LOAD_DATA_')
   if (markerIndex < 0) return null
@@ -125,7 +117,7 @@ function collectOptions(node: unknown, depth = 0, out: string[] = []): string[] 
   for (const child of node) {
     if (Array.isArray(child)) {
       if (typeof child[0] === 'string' && child[0].trim()) {
-        out.push(stripHtml(decodeJsonString(child[0])))
+        out.push(stripHtml(child[0]))
       } else {
         collectOptions(child, depth + 1, out)
       }
@@ -161,7 +153,7 @@ function extractFieldsFromData(data: unknown): GoogleFormFieldSpec[] {
 
   const visit = (node: unknown) => {
     if (!Array.isArray(node)) return
-    const label = typeof node[1] === 'string' ? stripHtml(decodeJsonString(node[1])) : ''
+    const label = typeof node[1] === 'string' ? stripHtml(node[1]) : ''
     const googleType = typeof node[3] === 'number' ? node[3] : null
     const entries = Array.isArray(node[4]) ? node[4] : null
     if (label && entries && (googleType === null || !UNSUPPORTED_GOOGLE_TYPES.has(googleType))) {
@@ -311,6 +303,8 @@ export function googleFormSpecToSpatialWebObjects(
       type: field.type,
       formId,
       label: field.label,
+      ...(field.required !== undefined ? { required: field.required } : {}),
+      ...(field.inputKind ? { inputKind: field.inputKind } : {}),
       value: initialValue(field),
       position: pose.position,
       rotation: pose.rotation,

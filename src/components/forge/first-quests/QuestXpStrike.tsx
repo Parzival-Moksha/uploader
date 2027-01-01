@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
 import { GAME_HUD_TEXT } from '@/components/forge/GameKeycap'
 import { useAudioManager } from '@/lib/audio-manager'
+import { whenNotFilming } from '@/lib/film-mode'
 import { questCopy } from '@/lib/first-quests/copy'
 import { QUEST_XP_STRIKE_SOUND_URL } from '@/lib/first-quests/audio'
 import type { QuestId } from '@/lib/first-quests/state'
@@ -76,7 +77,13 @@ export function QuestXpStrike() {
 
   useEffect(() => {
     let timer: number | undefined
+    // Film mode: after it, and only the last one.
+    let cancelWait = () => {}
     const onXp = (event: Event) => {
+      cancelWait()
+      cancelWait = whenNotFilming(() => strikeNow(event))
+    }
+    const strikeNow = (event: Event) => {
       const d = (event as CustomEvent<{ id?: unknown; xp?: unknown; level?: unknown; leveledUp?: unknown; replay?: unknown }>).detail || {}
       const xp = typeof d.xp === 'number' && Number.isFinite(d.xp) ? Math.max(0, Math.round(d.xp)) : 0
       // A replay books no XP (Battlemage, e9eb40e2): the bolt still strikes, without a number.
@@ -89,7 +96,7 @@ export function QuestXpStrike() {
       timer = window.setTimeout(() => setStrike(null), STRIKE_MS + 2500)
     }
     window.addEventListener('oasis:quest-xp', onXp)
-    return () => { window.removeEventListener('oasis:quest-xp', onXp); window.clearTimeout(timer) }
+    return () => { window.removeEventListener('oasis:quest-xp', onXp); cancelWait(); window.clearTimeout(timer) }
   }, [])
 
   const count = useCountUp(strike?.xp ?? 0, strike?.key ?? 0)

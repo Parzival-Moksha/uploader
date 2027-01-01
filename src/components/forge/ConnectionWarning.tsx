@@ -13,12 +13,13 @@ import { requestConfigTab } from './config/config-tab-request'
 import { useOasisStore } from '../../store/oasisStore'
 import { useCollabSession } from '../../lib/collab/collab-session'
 import { ENGINE_OUTDATED_EVENT, getAgentEngineClient } from '../../lib/agent-engine-client'
-import { connectionWarnings, openedOnAnotherDevice, type ConnectionWarningLine } from '../../lib/connection-watch'
+import { connectionWarnings, openedOnAnotherDevice, testCopyView, type ConnectionWarningLine } from '../../lib/connection-watch'
 import { startUpdatePolling, useOasisUpdate } from '../../lib/oasis-update-client'
 import { showNotice } from './GlobalNotice'
 import { SecurityNotices } from './SecurityNotices'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
 import { isHostedBuild } from '../../lib/hosted-build'
+import { isCutOffEngineUrl } from '../../lib/agent-engine-url'
 import { computePhoneConnectionWarningClearPx, PHONE_CONNECTION_WARNING_CLEAR_VAR } from '../../lib/map/phone-top-clear'
 
 const questCard = '[data-first-quests]:not([data-first-quests="welcome"])'
@@ -157,7 +158,7 @@ export function ConnectionWarning({ local, hideAgentEngine = false }: { local: b
   const engineBlocked = useOasisUpdate(s => s.status?.engine?.blocked ?? null)
   useEffect(() => (engineOutdated ? startUpdatePolling() : undefined), [engineOutdated])
 
-  const lines = connectionWarnings({
+  const found = connectionWarnings({
     now: Math.max(now, engineDownSince.current ?? 0),
     engine: hideAgentEngine
       ? { status: 'open', since: now, nextRetryAt: null, error: null }
@@ -173,6 +174,18 @@ export function ConnectionWarning({ local, hideAgentEngine = false }: { local: b
     otherDevice: openedOnAnotherDevice(),
     online,
   })
+  // A hosted build never asks for the engine, so the address says nothing there.
+  const testCopy = !isHostedBuild() && isCutOffEngineUrl() ? testCopyView(found) : null
+  const lines = testCopy?.lines ?? found
+  const mark = testCopy && (
+    <div
+      data-test-copy-mark=""
+      role="status"
+      className="pointer-events-none fixed bottom-1 right-2 z-[var(--z-hud)] select-none text-[10px] leading-none text-white/50 [text-shadow:0_1px_2px_#000]"
+    >
+      {testCopy.mark}
+    </div>
+  )
   const warningRef = useRef<HTMLDivElement | null>(null)
   const warningVisible = lines.length > 0
   useLayoutEffect(() => {
@@ -215,7 +228,7 @@ export function ConnectionWarning({ local, hideAgentEngine = false }: { local: b
       root.style.removeProperty(PHONE_CONNECTION_WARNING_CLEAR_VAR)
     }
   }, [warningVisible, lines.length, kitLook])
-  if (!lines.length) return <SecurityNotices />
+  if (!lines.length) return <>{mark}<SecurityNotices /></>
   const engineRetry = lines.length === 1 && lines[0].action === 'retry-engine'
 
   const startRelay = async () => {
@@ -245,6 +258,7 @@ export function ConnectionWarning({ local, hideAgentEngine = false }: { local: b
 
   return (
     <>
+    {mark}
     <SecurityNotices />
     <style>{WARNING_CSS}</style>
     <div

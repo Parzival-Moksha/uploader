@@ -3,6 +3,7 @@
 // (VillageController). Synthesized with WebAudio: no sound files to ship.
 
 import type { EngineAgentStatus } from '../../lib/agent-engine-types'
+import { isFilmMode } from '../../lib/film-mode'
 
 const STORAGE_KEY = 'oasis.village.sound'
 
@@ -54,6 +55,8 @@ export function unlockVillageAudio(): void {
 }
 
 export function playVillageChime(status: EngineAgentStatus): boolean {
+  // Film mode: no bell in the recording for something the picture does not show (the agents badge counts it meanwhile).
+  if (isFilmMode()) return false
   const notes = CHIMES[status]
   const ctx = context
   const played = Boolean(notes && ctx && ctx.state === 'running' && isVillageSoundOn())

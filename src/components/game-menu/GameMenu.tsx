@@ -36,7 +36,8 @@ import {
 } from '@/lib/game-menu/menu-feel'
 import { GameMenuTileArt, HOSTED_MENU_TILES, MENU_TILES, menuTilePainting as tilePainting, type MenuTileId } from './GameMenuTileArt'
 import { showOwnOasisNote } from '@/components/forge/full-oasis-note'
-import { matchesControl } from '@/lib/controls/keybindings'
+import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybindings'
+import { startFilmMode } from '@/lib/film-mode-start'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { GLASS_DISPLAY_STACK, GLASS_FONT_STACK } from '@/components/ui-kit/theme-tokens'
@@ -641,9 +642,15 @@ export function GameMenuScreen({ closing, initialView = 'tiles' }: { closing: bo
         )}
         {view === 'feedback' && <FeedbackView frame={frame} compact={compact} short={short} keyboardOpen={keyboard.open} onBack={() => setView('tiles')} />}
         {/* The keys line is for a keyboard: not on the deployed Oasis or a touch screen. (The visit-counting sentence is gone: the owner, 14 Dec.) */}
-        {!hosted && !touch && (
+        {/* Film mode (lib/film-mode.ts) needs a keyboard to come back from, so never on a touch screen. */}
+        {!touch && (
           <div className="ogm-foot" style={{ top: size.h * 0.94 }}>
-            <kbd>M</kbd> or <kbd>Esc</kbd> back to the world
+            {!hosted && <><kbd>M</kbd> or <kbd>Esc</kbd> back to the world</>}
+            {view === 'tiles' && (
+              <button type="button" className="ogm-film" data-menu-action="film-mode" disabled={closing} title="Only the world on screen, for filming. The same key brings everything back." onClick={() => { startFilmMode() }}>
+                {controlCode('film-mode') && <kbd>{keyShort(controlCode('film-mode'))}</kbd>}Film mode
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -870,6 +877,10 @@ const MENU_CSS = `
 
 .ogm-foot { position: absolute; left: 0; right: 0; text-align: center; font-size: 11.5px; letter-spacing: 0.16em; text-transform: uppercase; color: rgba(255, 255, 255, 0.55); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9); }
 .ogm-foot kbd { display: inline-block; margin-right: 0.6em; padding: 2px 7px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(0, 0, 0, 0.45); font: inherit; color: #fff; }
+
+.ogm-film { pointer-events: auto; margin-left: 1.6em; padding: 2px 6px; border: 0; border-radius: 5px; background: transparent; font: inherit; letter-spacing: inherit; text-transform: inherit; text-shadow: inherit; color: inherit; cursor: pointer; }
+.ogm-film:hover { background: rgba(255, 255, 255, 0.12); }
+.ogm-root .ogm-film:focus-visible { outline: 2px solid #f0d78a; outline-offset: 2px; }
 
 /* Visible keyboard focus across all 4 themes inside Main Game Menu. */
 .ogm-root .ogm-btn:focus-visible, .ogm-root .ogm-close:focus-visible { outline: 2px solid #f0d78a; outline-offset: 2px; }

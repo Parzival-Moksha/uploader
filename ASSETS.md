@@ -147,7 +147,8 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/studio-pack/music/library/library.json` | 1 | the Oasis | Made by us: the list of the music picks and their moods; MIT with the code |
 | `public/studio-pack/music/library/sludge.mp3` | 1 | the Oasis | Made by us: generated with Suno on the owner's Suno Pro plan, 14 Nov 2026; his pick of 1 Dec 2026; MIT with the code |
 | `public/studio-pack/pacing-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (2 Dec 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
-| `public/studio-pack/sfx/` | 198 | https://elevenlabs.io/terms | Made by us: ElevenLabs Sound Effects from text prompts, on the owner's paid plan; commercial use per its terms |
+| `public/studio-pack/sfx/` | 196 | https://elevenlabs.io/terms | Made by us: ElevenLabs Sound Effects from text prompts, on the owner's paid plan; commercial use per its terms |
+| `public/studio-pack/sfx/library/chap_riff_lick_metal.mp3` | 1 | the Oasis, with a sound by Kenney (kenney.nl) | Made by us: an ElevenLabs Sound Effects lick from a text prompt, on the owner's paid plan, commercial use per its terms; layered with Kenney's impactMetal_heavy_002 (CC0 1.0) |
 | `public/studio-pack/station-art/` | 9 | the Oasis | Made by us: generated on the owner's own plans and keys, 1 Dec 2026 (hook, style: his ChatGPT plan through Codex; upload-text, shorts, video-fx: GPT Image 2.6 on his OpenRouter key), no reference images, no person in it; MIT with the code |
 | `public/studio-pack/thumbnails-demo/0_` | 1 | the Oasis | Made by us: GPT Image on the owner's ChatGPT plan, 1 Dec 2026, no reference images, no person in it; OpenAI assigns its outputs to the user |
 | `public/studio-pack/thumbnails-demo/1_` | 1 | the Oasis | The founder's likeness: generated with GPT Image on his own ChatGPT plan from his own photos, shipped on his own word of 1 Dec 2026 ("everything that's me ... my voice, my face"); not for reuse as anyone's own likeness |
@@ -240,7 +241,7 @@ The main Oasis repository holds more than this package. Each file below stays ou
 
 - Pictures on your own ChatGPT plan through the Codex CLI: left out. OpenAI's own pages send programmatic picture-making to their API, and their route for apps on a user's plan does not support image generation.
 
-### avatars whose metadata is not CC0 (10 files, 68.7 MiB)
+### avatars whose metadata is not CC0 (10 files, 0.0 MiB)
 
 Why: CC BY for named licensees only, "Other", "Redistribution Prohibited", or made with a 3D generation service.
 
@@ -255,7 +256,7 @@ Why: CC BY for named licensees only, "Other", "Redistribution Prohibited", or ma
 - `public/avatars/gallery/VIPE_Hero__2799.vrm`: the file says CC_BY
 - `public/avatars/gallery/VIPE_Hero__2902.vrm`: the file says CC_BY
 
-### the Mixamo animations (.fbx) (24 files, 16.5 MiB)
+### the Mixamo animations (.fbx) (24 files, 0.0 MiB)
 
 Why: Adobe allows them inside a product, not as files in a public repository.
 
@@ -284,7 +285,7 @@ Why: Adobe allows them inside a product, not as files in a public repository.
 - `public/animations/Twist Dance.fbx`
 - `public/animations/Unarmed Walk Forward.fbx`
 
-### 12 low-poly objects (12 files, 26.2 MiB)
+### 12 low-poly objects (12 files, 0.0 MiB)
 
 Why: source and licence unknown.
 
@@ -301,7 +302,7 @@ Why: source and licence unknown.
 - `public/models/random-objects/portableheater.glb`
 - `public/models/random-objects/wrench_low.glb`
 
-### 4 characters (4 files, 16.0 MiB)
+### 4 characters (4 files, 0.0 MiB)
 
 Why: source and licence unknown.
 
@@ -310,7 +311,7 @@ Why: source and licence unknown.
 - `public/models/characters/Mike.gltf`
 - `public/models/characters/Stan.gltf`
 
-### 6 pieces of furniture (6 files, 0.2 MiB)
+### 6 pieces of furniture (6 files, 0.0 MiB)
 
 Why: source and licence unknown.
 
@@ -321,7 +322,7 @@ Why: source and licence unknown.
 - `public/models/psx-derelict-furniture/shelf.glb`
 - `public/models/psx-derelict-furniture/vase.glb`
 
-### showcase 3D models made with Meshy (2) and Tripo (1) (6 files, 91.4 MiB)
+### showcase 3D models made with Meshy (2) and Tripo (1) (6 files, 0.0 MiB)
 
 Why: their terms allow passing them on, on conditions not yet confirmed. Meshy: on a paid plan the outputs are the customer's own, on the free plan they come under CC BY 4.0 with credit to Meshy (Meshy Terms of Service, section 3.2, last updated 19 Sep 2026, meshy.ai/terms-of-use). Tripo: a paid user may distribute its outputs (section 5.2.2), a free user's outputs stay Tripo's (section 5.2.1; Tripo developer terms, last updated 11 Jul 2025, developers.tripo3d.ai/en/terms). All three were made through the services' APIs; which plan each account was on is being confirmed, and together they are 96 MiB.
 
@@ -332,7 +333,7 @@ Why: their terms allow passing them on, on conditions not yet confirmed. Meshy: 
 - `public/conjured/conj_mn6ogn4ae05j.glb`
 - `public/conjured/conj_mn6ogn4ae05j_thumb.jpg`
 
-### Mixkit spell sounds and an older incantation recording (15 files, 1.7 MiB)
+### Mixkit spell sounds and an older incantation recording (15 files, 0.0 MiB)
 
 Why: Mixkit forbids passing its files on; the older incantation is from a film, someone else's work (the owner's own recording of it ships in its place).
 
@@ -352,7 +353,7 @@ Why: Mixkit forbids passing its files on; the older incantation is from a film, 
 - `public/audio/spells/voice-1775536220869-8vaxl0.mp3`
 - `public/audio/spells/voice-1775545682433-9wal9b.mp3`
 
-### two music tracks by Komiku (CC0 1.0) (3 files, 6.5 MiB)
+### two music tracks by Komiku (CC0 1.0) (3 files, 0.0 MiB)
 
 Why: free to pass on, but not chosen for the package: other music is being picked; the Music switch is hidden while the package has none.
 
@@ -360,21 +361,21 @@ Why: free to pass on, but not chosen for the package: other music is being picke
 - `public/audio/music/komiku-village-2018.mp3`
 - `public/audio/music/manifest.json`
 
-### a Mixkit music track (2 files, 3.5 MiB)
+### a Mixkit music track (2 files, 0.0 MiB)
 
 Why: Mixkit forbids passing its files on.
 
 - `public/audio/bg/manifest.json`
 - `public/audio/bg/mixkit-piano-horror-671.mp3`
 
-### the hosted site's welcome voice (2 files, 0.2 MiB)
+### the hosted site's welcome voice (2 files, 0.0 MiB)
 
 Why: personal recording.
 
 - `public/audio/04515/welcome-sam.json`
 - `public/audio/04515/welcome-sam.mp3`
 
-### uploaded pictures (12 files, 31.0 MiB)
+### uploaded pictures (12 files, 0.0 MiB)
 
 Why: the owner's own uploads.
 
@@ -391,7 +392,7 @@ Why: the owner's own uploads.
 - `public/images/vid-1774536499903-3lr18z.mp4`
 - `public/images/vid-1774545365239-yhgait.mp4`
 
-### showcase generated pictures (15 files, 11.4 MiB)
+### showcase generated pictures (15 files, 0.0 MiB)
 
 Why: not part of the product.
 
