@@ -34,6 +34,7 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 const HOME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -834,7 +835,7 @@ export async function machineNeeds() {
 
 /**
  * Typed here because a JS default `needs = []` reads as never[] to tsc (Merge Goat's TS2322 on Citizens' 4a6c11ed).
- * @param {{ url: string, opened: boolean, seconds: number, folder: string, first?: boolean, updatedTo?: string, claudeSessions?: boolean, needs?: string[], icon?: boolean }} o
+ * @param {{ url: string, opened: boolean, seconds: number, folder: string, first?: boolean, updatedTo?: string, claudeSessions?: boolean, needs?: string[], icon?: boolean | string }} o
  * @returns {string[]}
  */
 export function handoverLines({ url, opened, seconds, folder, first = false, updatedTo = '', claudeSessions = hasClaudeSessions(), needs = [], icon = false }) {
@@ -852,13 +853,14 @@ export function handoverLines({ url, opened, seconds, folder, first = false, upd
     // The icon, not the installing agent: a start run inside an agent's session can end with that session (the owner's
     // install film, 4 Dec 21:59; Anorak 5 Dec must-have 1).
     icon
-      ? `To open it again: the Oasis icon on your desktop (or node scripts/oasis.mjs open in ${folder}).`
+      ? `To open it again: ${icon === 'applications' ? 'Oasis in your Applications' : icon === 'mac' ? 'the Oasis icon on your Desktop or in your Applications' : 'the Oasis icon on your desktop'} (or node scripts/oasis.mjs open in ${folder}).`
       : `To open it again: node scripts/oasis.mjs open (in ${folder}).`,
     '----------------------------------------------------',
   ]
 }
 
 async function start() {
+  if (!(await askAboutIcon())) { say('Stopped. Nothing was installed or changed.'); return 130 }
   // An update rebuilds the page and may reinstall packages: the servers this script started stop first (never others).
   const pending = setupPlan()
   if ((pending.includes('build') || pending.includes('packages')) && (alive(readRun().web) || alive(readRun().engine))) {
@@ -910,8 +912,8 @@ async function start() {
   const url = villageUrl({ session: arg('--session'), firstRun })
   // The key goes to the browser, never to the output (a log or a chat window would keep it).
   openBrowser(REQUIRE_TOKEN ? villageUrl({ session: arg('--session'), firstRun, key: localToken() }) : url)
-  let icon = false
-  try { const p = JSON.parse(fs.readFileSync(ICON_STATE(), 'utf8')).path; icon = !!p && fs.existsSync(p) } catch { /* no icon */ }
+  let icon = ''
+  try { const s = JSON.parse(fs.readFileSync(ICON_STATE(), 'utf8')); icon = iconStands(s, fs.existsSync) } catch { /* no icon */ }
   const needs = await machineNeeds()
   for (const line of handoverLines({ url: villageUrl(), opened: !process.env.OASIS_NO_OPEN, seconds: (Date.now() - STARTED_AT) / 1000, folder: HOME, first: firstStart, updatedTo: update && !rolledBack ? update.to : '', needs, icon })) say(line)
   // Last on stdout, for the installer to read: nothing may follow it.
@@ -1003,20 +1005,51 @@ async function updateCommand() {
 // ── the desktop icon ────────────────────────────────────────────────────────────────────────────────────────
 // Anorak, 1 Dec (the owner: "I click on the icon on my desktop, and then it opens"): a packaged Oasis puts ONE icon on
 // the desktop on its first start, named with its version ("Oasis 0.7.4") and renamed by an update. It says so in one
-// line, it is made once (a deleted icon stays deleted), and OASIS_NO_DESKTOP_ICON=1 or --no-icon turns it off.
-// The icon carries no key: it runs a small starter in the Oasis folder (open-oasis.cmd / .sh, or the .command itself
-// on a Mac) that runs `scripts/oasis.mjs open`, which reads the key from this Oasis's data folder (token) as now.
+// line, it is made once (a deleted icon stays deleted; --icon brings it back), and OASIS_NO_DESKTOP_ICON=1 or --no-icon
+// turns it off.
+// The icon carries no key: it runs a small starter in the Oasis folder (open-oasis.cmd / .sh) that runs
+// `scripts/oasis.mjs open`, which reads the key from this Oasis's data folder (token) as now. On a Mac it is an app of
+// its own, Oasis.app in Applications, with a link to it on the Desktop (before that it was a .command file, which looks
+// like a text file and opens a Terminal window).
+// A person at a terminal is asked first, once; an agent or an installer that starts the Oasis is not (the icon is made).
 /** The settings a start ran with that its icon must repeat (other ports, another data folder, a film's homes). */
 export const ICON_ENV_KEYS = ['OASIS_WEB_PORT', 'OASIS_PORT', 'OASIS_DATA_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'HERMES_HOME', 'OASIS_STUDIO_DIR']
 
 export const iconName = (version) => (version ? `Oasis ${version}` : 'Oasis')
 
-/** What to do with the icon: make it (first time), rename it (a new version), or nothing. */
-export function desktopIconPlan({ state, iconExists, version, disabled }) {
+/**
+ * What to do with the icon: make it (first time), rename it (a new version), or nothing. On a Mac the app keeps the one
+ * name "Oasis", so that it stays in the Dock through an update; only the old .command becomes the app. 'renew': the app was
+ * made in another folder, and that one is gone or the person asks for the icon here (`moved`, macAppMoved).
+ * @param {{ state: any, iconExists: boolean, version: string, disabled: boolean, mac?: boolean, wanted?: boolean, moved?: '' | 'gone' | 'other' }} o
+ */
+export function desktopIconPlan({ state, iconExists, version, disabled, mac = false, wanted = false, moved = '' }) {
   if (disabled) return 'none'
-  if (!state) return 'make'
-  if (!iconExists) return 'none' // the person deleted it: it stays deleted
+  if (!state || (wanted && !iconExists)) return 'make'
+  if (!iconExists) return 'none' // the person deleted it, or said no: it stays away
+  if (mac && state.app) return moved === 'gone' || (moved === 'other' && wanted) ? 'renew' : 'none'
+  if (mac) return 'rename'
   return state.name === iconName(version) ? 'none' : 'rename'
+}
+
+/**
+ * Does the app of this note open another folder than `home`: 'gone' when that folder holds no Oasis any more (it was moved),
+ * 'other' when it still does (two copies side by side: neither takes the app from the other unasked), '' when it opens this
+ * one, or when what stands there is not the app this note is about.
+ */
+export function macAppMoved(state, home) {
+  if (!state?.app || !state.home || state.home === home || !/\.app$/.test(state.app)) return ''
+  try {
+    if (!fs.lstatSync(state.app).isDirectory()) return ''
+    if (!fs.readFileSync(path.join(state.app, 'Contents', 'MacOS', 'oasis'), 'utf8').includes(`\ncd ${shQuote(state.home)} `)) return ''
+  } catch { return '' }
+  return fs.existsSync(path.join(state.home, 'scripts', 'oasis.mjs')) ? 'other' : 'gone'
+}
+
+/** Where the last lines say the Oasis opens from. On a Mac the app counts also when only its Desktop link was deleted. */
+export function iconStands(state, exists) {
+  if (state.app) return !exists(state.app) ? false : state.path !== state.app && state.path && exists(state.path) ? 'mac' : 'applications'
+  return state.path && exists(state.path) ? 'desktop' : false
 }
 
 /** The starter the icon runs: the folder, the settings this start had, and `open`. Never the key. */
@@ -1036,6 +1069,149 @@ export function iconStarter({ platform, home, node, env }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
   return ['#!/bin/sh', '# The Oasis desktop icon runs this: it opens the Oasis (and starts it if needed). No key in here.',
     ...set.map((k) => `export ${k}=${q(env[k])}`), `cd ${q(home)} || exit 1`, `exec ${q(node)} scripts/oasis.mjs open`, ''].join('\n')
+}
+
+const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
+
+/**
+ * What lies in Oasis.app: the plist and the script that runs. Nothing in it changes with a version, so an update does
+ * not touch the app (macOS guards the apps in Applications against changes). No key in it.
+ * LSUIElement: the script ends within seconds and never draws, so it does not bounce in the Dock. The two architecture
+ * lines: without them a Mac with an Apple chip may ask to install Rosetta for an app whose program is a script.
+ * @param {{ home: string, node: string, env: Record<string, string | undefined>, log: string }} o
+ */
+export function macAppFiles({ home, node, env, log }) {
+  const set = ICON_ENV_KEYS.filter((k) => env[k])
+  const alert = (words) => `/usr/bin/osascript -e ${shQuote(`display alert "The Oasis could not open" message "${words}"`)} >/dev/null 2>&1`
+  return {
+    'Contents/Info.plist': ['<?xml version="1.0" encoding="UTF-8"?>',
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+      '<plist version="1.0"><dict>',
+      ...[['CFBundleName', 'Oasis'], ['CFBundleDisplayName', 'Oasis'], ['CFBundleIdentifier', 'xyz.04515.oasis.local'], ['CFBundlePackageType', 'APPL'], ['CFBundleExecutable', 'oasis'], ['CFBundleIconFile', 'oasis'], ['CFBundleVersion', '1'], ['CFBundleShortVersionString', '1']].map(([k, v]) => `  <key>${k}</key><string>${v}</string>`),
+      '  <key>LSUIElement</key><true/>', '  <key>LSRequiresNativeExecution</key><true/>',
+      '  <key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>',
+      '</dict></plist>', ''].join('\n'),
+    'Contents/MacOS/oasis': ['#!/bin/sh', '# Opens the Oasis (and starts it if needed). No key in here.',
+      ...set.map((k) => `export ${k}=${shQuote(env[k])}`),
+      `cd ${shQuote(home)} 2>/dev/null || { ${alert('Its folder is not where it was. Start it once from its new place.')}; exit 1; }`,
+      // An update of Node (Homebrew) moves it to another folder: then the one the login shell finds.
+      `node=${shQuote(node)}`, `[ -x "$node" ] || node=$("${'$'}{SHELL:-/bin/zsh}" -lc 'command -v node' 2>/dev/null | tail -n 1)`,
+      `[ -x "$node" ] || { ${alert('Node.js is not on this Mac any more. Get it from nodejs.org, then open the Oasis again.')}; exit 1; }`,
+      `mkdir -p ${shQuote(path.posix.dirname(log))}`,
+      `"$node" scripts/oasis.mjs app >>${shQuote(log)} 2>&1 || ${alert('Look at logs/app.log in the Oasis folder.')}`, ''].join('\n'),
+  }
+}
+
+/** The first folder for apps this person may write: everybody's, else their own.
+ * @param {Record<string, string | undefined>} [env] */
+export function applicationsFolder(env = process.env, user = os.homedir()) {
+  if (env.OASIS_APPLICATIONS_DIR) return env.OASIS_APPLICATIONS_DIR // tests: never the real one
+  try { fs.accessSync('/Applications', fs.constants.W_OK); return '/Applications' } catch { return path.join(user, 'Applications') }
+}
+
+/**
+ * Oasis.app, and a link to it on the Desktop. Built beside its place and moved there whole. macOS asks the person before
+ * a program may write to the Desktop; on a no the app is in Applications all the same, and the page says so.
+ * `own`: our app from before (macAppMoved said so), replaced in its place; its link on the Desktop goes on leading to it.
+ * @returns {{ app: string, link: string, refused: boolean }}
+ */
+export function makeMacApp({ applications, desktop, home, node, env, icon, old = null, own = '', run = spawnSync }) {
+  const free = (folder, ext) => iconPlace({ desktop: folder, name: 'Oasis', ext, home, own: undefined, exists: (f) => { try { fs.lstatSync(f); return true } catch { return false } } })
+  fs.mkdirSync(applications, { recursive: true })
+  const app = own || free(applications, '.app')
+  const fresh = path.join(path.dirname(app), `.oasis-${process.pid}-${randomBytes(4).toString('hex')}.app`)
+  const before = `${fresh.slice(0, -4)}-before.app`
+  try {
+    for (const [name, text] of Object.entries(macAppFiles({ home, node, env, log: path.posix.join(home, 'logs', 'app.log') }))) {
+      const file = path.join(fresh, name)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, text, { mode: name.startsWith('Contents/MacOS/') ? 0o755 : 0o644 })
+    }
+    fs.mkdirSync(path.join(fresh, 'Contents', 'Resources'))
+    fs.copyFileSync(icon, path.join(fresh, 'Contents', 'Resources', 'oasis.icns'))
+    // Signed by this Mac for itself, so what the person allows it once stays allowed. Without it the app opens as well.
+    try { run('/usr/bin/codesign', ['--force', '--sign', '-', fresh], { stdio: 'ignore', timeout: 20_000 }) } catch { /* no codesign here */ }
+    if (own) fs.renameSync(own, before)
+    try { fs.renameSync(fresh, app) } catch (error) { if (own) fs.renameSync(before, own); throw error }
+  } finally { fs.rmSync(fresh, { recursive: true, force: true }) }
+  if (own) { try { fs.rmSync(before, { recursive: true, force: true }) } catch { /* a hidden folder stays; the app is the new one */ } }
+  let link = ''
+  let refused = false
+  if (desktop) {
+    try {
+      if (old && /\.command$/.test(old)) fs.rmSync(old, { force: true }) // the icon of before, and nothing else that may stand in the note
+      // Only the app was deleted: its link of before leads to the new one again, no second one beside it.
+      let same = false
+      try { same = Boolean(old) && fs.readlinkSync(old) === app } catch { /* no link there */ }
+      const at = same ? old : free(desktop, '')
+      if (!same) fs.symlinkSync(app, at)
+      link = at
+    } catch { refused = true }
+  }
+  return { app, link, refused }
+}
+
+/**
+ * The one question of an install, to a person at a terminal (no answer in 30 s: yes). Not asked when an agent, a script
+ * or the one-line installer starts the Oasis: nobody could answer there, and the icon is made.
+ */
+export function wantsIconQuestion({ plan, installed, stdin, stdout, answered = '' }) {
+  return plan === 'make' && !installed && !answered && Boolean(stdin) && Boolean(stdout)
+}
+/** 'yes', 'no', or null when it is neither. Enter alone is the recommended yes. */
+export function yesOrNo(answer) {
+  const said = String(answer ?? '').toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').replace(/ +/g, ' ').trim()
+  if (/^(|y|yes|yep|yeah|ja|ok|okay|sure|yes please|ja bitte)$/.test(said) && !(said === '' && String(answer ?? '').trim())) return 'yes'
+  if (/^(n|no|nope|nah|nein|no thanks|no thank you|nein danke)$/.test(said)) return 'no'
+  return null
+}
+
+/**
+ * One question to a person at a terminal: 'yes', 'no' or 'stop'. Enter, or no answer for `wait`, is the recommended yes.
+ * Ctrl+C and Ctrl+D stop everything (Hacker, 2 Jan: they counted as a yes, and a five-minute install went on). Something
+ * that is neither a yes nor a no is asked once more, and then it is a no.
+ */
+export function askPerson(question, { input = process.stdin, output = process.stdout, wait = 30_000, terminal = undefined } = {}) {
+  const rl = createInterface({ input, output, ...(terminal === undefined ? {} : { terminal }) })
+  return new Promise((resolve) => {
+    let over = false
+    let timer
+    const end = (answer) => { if (over) return; over = true; clearTimeout(timer); rl.close(); resolve(answer) }
+    rl.on('SIGINT', () => { output.write('\n'); end('stop') })
+    rl.on('close', () => end('stop'))
+    const ask = (words, again) => {
+      clearTimeout(timer)
+      timer = setTimeout(() => { output.write('\n'); end('yes') }, wait)
+      rl.question(words, (text) => {
+        const said = yesOrNo(text)
+        if (said || again) end(said ?? 'no')
+        else ask('Please answer y or n: ', true)
+      })
+    }
+    ask(question, false)
+  })
+}
+
+/** False when the person stopped the start here: nothing is written then. */
+async function askAboutIcon() {
+  let state = null
+  try { state = JSON.parse(fs.readFileSync(ICON_STATE(), 'utf8')) } catch { /* none yet */ }
+  const plan = SLIM ? desktopIconPlan({ state, iconExists: false, version: oasisVersion(), disabled: iconDisabled() }) : 'none'
+  if (!wantsIconQuestion({ plan, installed: INSTALLED, stdin: process.stdin.isTTY, stdout: process.stdout.isTTY, answered: iconWanted() ? 'yes' : '' })) return true
+  const answer = await askPerson(process.platform === 'darwin'
+    ? 'Put the Oasis into your Applications, with an icon on your Desktop? (recommended) [Y/n] '
+    : 'Put an Oasis icon on your desktop? (recommended) [Y/n] ')
+  if (answer === 'stop') return false
+  if (answer === 'no') writeIconState({ declined: true })
+  return true
+}
+
+/** `--icon`: yes without the question, and the way back after a no or a deleted icon. */
+const iconWanted = () => args.includes('--icon')
+const iconDisabled = () => process.env.OASIS_NO_DESKTOP_ICON === '1' || args.includes('--no-icon')
+function writeIconState(state) {
+  fs.mkdirSync(path.dirname(ICON_STATE()), { recursive: true })
+  fs.writeFileSync(ICON_STATE(), JSON.stringify({ ...state, at: new Date().toISOString() }, null, 2))
 }
 
 /**
@@ -1103,21 +1279,37 @@ function desktopIcon() {
   const version = oasisVersion()
   let state = null
   try { state = JSON.parse(fs.readFileSync(ICON_STATE(), 'utf8')) } catch { /* none yet */ }
-  const plan = desktopIconPlan({ state, iconExists: !!state?.path && fs.existsSync(state.path), version, disabled: process.env.OASIS_NO_DESKTOP_ICON === '1' || args.includes('--no-icon') })
+  const mac = process.platform === 'darwin'
+  const plan = desktopIconPlan({ state, iconExists: !!(state?.app || state?.path) && fs.existsSync(state.app || state.path), version, disabled: iconDisabled(), mac, wanted: iconWanted(), moved: mac ? macAppMoved(state, HOME) : '' })
   if (plan === 'none') return
   try {
+    if (plan === 'renew') {
+      try {
+        makeMacApp({ applications: path.dirname(state.app), desktop: '', home: HOME, node: process.execPath, env: process.env, icon: path.join(HOME, 'public', 'icons', 'oasis-local.icns'), own: state.app })
+      } catch (error) {
+        say(`(${state.app} still opens the folder it was made in, and your Mac did not let it be changed: ${String(error?.message || error).split('\n')[0]}. Delete it, then run \`node scripts/oasis.mjs start --icon\` here.)`)
+        return
+      }
+      writeIconState({ ...state, home: HOME, version })
+      say(`${state.app} opens the Oasis in this folder now.`)
+      return
+    }
+    if (mac) {
+      const made = makeMacApp({ applications: applicationsFolder(), desktop: desktopFolder(), home: HOME, node: process.execPath, env: process.env, icon: path.join(HOME, 'public', 'icons', 'oasis-local.icns'), old: state?.path })
+      writeIconState({ path: made.link || made.app, app: made.app, home: HOME, name: 'Oasis', version, ...(made.refused ? { desktopRefused: true } : {}) })
+      say(`The Oasis is in your Applications now: ${made.app}.${made.link ? ' An icon on your Desktop opens it too.' : made.refused ? ' Your Mac did not let it put an icon on the Desktop.' : ''} Don't want it? Delete it; it won't come back.`)
+      return
+    }
     const desktop = state?.path ? path.dirname(state.path) : desktopFolder()
     if (!desktop) return
     const name = iconName(version)
-    const ext = WIN ? '.lnk' : process.platform === 'darwin' ? '.command' : '.desktop'
+    const ext = WIN ? '.lnk' : '.desktop'
     const file = iconPlace({ desktop, name, ext, home: HOME, own: state?.path })
     const starterText = iconStarter({ platform: process.platform, home: HOME, node: process.execPath, env: process.env })
     if (WIN) {
       const starter = path.join(HOME, 'open-oasis.cmd')
       fs.writeFileSync(starter, starterText)
       writeShortcut({ file, target: starter, home: HOME, icon: path.join(HOME, 'public', 'icons', 'oasis-local.ico') })
-    } else if (process.platform === 'darwin') {
-      fs.writeFileSync(file, starterText, { mode: 0o755 })
     } else {
       const starter = path.join(HOME, 'open-oasis.sh')
       // The Desktop Entry spec escapes ", $, ` and \ inside Exec in two layers; a path holding one gets no icon
@@ -1127,14 +1319,21 @@ function desktopIcon() {
       fs.writeFileSync(file, ['[Desktop Entry]', 'Type=Application', `Name=${name}`, `Exec=sh "${starter}"`, `Icon=${path.join(HOME, 'public', 'icons', 'oasis-local-192.png')}`, 'Terminal=false', ''].join('\n'), { mode: 0o755 })
     }
     if (plan === 'rename' && state?.path && state.path !== file) fs.rmSync(state.path, { force: true })
-    fs.mkdirSync(path.dirname(ICON_STATE()), { recursive: true })
-    fs.writeFileSync(ICON_STATE(), JSON.stringify({ path: file, name, version, at: new Date().toISOString() }, null, 2))
+    writeIconState({ path: file, name, version })
     say(plan === 'make'
       ? `Put an icon on your desktop: "${path.basename(file, ext)}". It opens the Oasis. Don't want it? Delete it; it won't come back.`
       : `Renamed the desktop icon to "${path.basename(file, ext)}".`)
   } catch (error) {
     say(`(No desktop icon: ${String(error?.message || error).split('\n')[0]}. The Oasis works the same; \`node scripts/oasis.mjs open\` opens it.)`)
   }
+}
+
+/** What Oasis.app runs: the same as `open`, with a word on the screen while a stopped Oasis starts (no window shows it). */
+async function app() {
+  if (!(await portOpen(WEB_PORT)) && process.platform === 'darwin') {
+    try { spawn('/usr/bin/osascript', ['-e', 'display notification "It opens in your browser in a moment." with title "The Oasis is starting"'], { detached: true, stdio: 'ignore' }).unref() } catch { /* it starts all the same */ }
+  }
+  return open()
 }
 
 /** Opens the village in the default browser with the key; starts the Oasis first if it is not running. */
@@ -1222,6 +1421,7 @@ async function main() {
   if (command === 'start') return INSTALLED ? installedStart() : start()
   if (command === 'setup') return (await setup()) ? 0 : 6
   if (command === 'open') return open()
+  if (command === 'app') return app()
   if (command === 'update') return updateCommand()
   if (command === 'link') return link()
   if (command === 'status') return status()

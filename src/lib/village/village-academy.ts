@@ -746,7 +746,7 @@ export function academySkillNeeds(skill: Pick<AcademySkill, 'keys' | 'tools' | '
     return { met: true, missing: null, setup: null }
   }
   if (tools.includes('ffmpeg') && !have.tools.has('ffmpeg')) {
-    return { met: false, first: 'ffmpeg', missing: 'This computer has no ffmpeg yet (the video tool).', setup: 'Ask your agent: "Install ffmpeg on this computer and check it runs."' }
+    return { met: false, first: 'ffmpeg', missing: 'The video tool, ffmpeg, is not set up here yet.', setup: 'One-time setup, about 15 to 20 minutes: it finds the ffmpeg that came with the Oasis and fetches about 700 MB of tools. If it cannot, ask your agent: "Install ffmpeg on this computer and check it runs."', setupAction: 'studio' }
   }
   if (tools.includes('transcriber') && !have.tools.has('transcriber')) {
     return { met: false, first: 'its setup', missing: 'This computer cannot turn speech into text yet.', setup: "One-time setup, about 15 to 20 minutes: it installs a transcriber and fetches about 700 MB. Or add an ElevenLabs or OpenAI key in Keys.", setupAction: 'studio' }

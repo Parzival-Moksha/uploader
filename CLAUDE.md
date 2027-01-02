@@ -48,7 +48,7 @@ node scripts/oasis.mjs start
 
 That is the only command. The first time it installs the packages (pnpm, from the lockfile), writes `.env`, creates the database and builds the app: several minutes. It prints `Step N of M` with the time left about every 25 seconds: give the command ten minutes and read its output. Later starts take seconds.
 
-**After the first start, the user opens the Oasis from its desktop icon** (`Oasis <version>`), not through you. If you ran the start inside your own session (a background task, a shell of yours), the servers can stop when your session ends or resets: on Windows that happened to a real install (4 Dec 2026), and the icon brought it back. The block for the user says so.
+**After the first start, the user opens the Oasis from its icon** (on the desktop, `Oasis <version>`; on a Mac `Oasis` in Applications, with an icon on the Desktop), not through you. Started from a terminal by a person, the Oasis asks once whether to make it; started by you it does not ask and makes it (`--no-icon` leaves it out, `--icon` brings it back after a no). If you ran the start inside your own session (a background task, a shell of yours), the servers can stop when your session ends or resets: on Windows that happened to a real install (4 Dec 2026), and the icon brought it back. The block for the user says so.
 
 It ends with a block headed `For the user (pass this on word for word)`: where the Oasis is open, how long the start took, the first thing to do, and how to open it again. **Pass that block on to the user word for word.** Do not open a browser yourself and do not guess the address or the ports: the start script opens the user's default browser with the Oasis's local key.
 

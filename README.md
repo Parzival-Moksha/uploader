@@ -20,6 +20,8 @@ Your own Claude Code sessions, and the Codex or Claude Code agents you summon, a
 | **Claude Code** (or Codex) | the one line just below this table | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | **Signed in** | that same line starts the sign-in | run `claude` once and sign in when it asks |
 
+**On a Mac, your first paste may be stopped.** Terminal can say "Possible malware, Paste blocked" when you paste a line you copied from a website. Read the line you paste first: it must be the one printed on this page. Then Paste Anyway is right for it; never for a line somebody sends you. If it says "Malware Detected", don't paste it. [Apple's page about these messages](https://support.apple.com/127377)
+
 **Claude Code on Windows, one paste in PowerShell.** It installs Claude Code with Anthropic's own installer, lets Windows find `claude` in new terminals (it adds the folder `$env:USERPROFILE\.local\bin` to your user PATH, once), and starts the sign-in: sign in when it asks.
 
 ```powershell
