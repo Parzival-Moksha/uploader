@@ -4,6 +4,7 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { Html } from '@react-three/drei'
 import { isKeptDoor, KEEP_LINES } from '../../lib/keep/keep-it'
 import { personalDoorActions } from '../../lib/forge/touch-target'
+import { registerSlidePortal } from '../../lib/slide-cover-draw'
 import { WORLD_Z_RANGE } from '../../lib/ui-kit/layers'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
@@ -34,11 +35,8 @@ import {
   PORTAL_ZERO_RETURN_GATE_ID,
   settleReturnPortal,
   upsertPortalZeroReturnGate,
-  type ReturnSight,
 } from '../../lib/portal-zero-return-gate'
-import { deckReturnSights, readDeckLook } from '../../lib/powerpoint-presets'
-import { slideDeckSlides } from '../../lib/presentation-mode'
-import { readStandScale, type SlidePlace } from '../../lib/slide-place'
+import { sightsForWorld } from '../../lib/powerpoint-presets'
 import { settledWorldId } from '../../lib/village/agent-selection'
 import { openWorldDestination } from '../../lib/world-open'
 import { createWorld, loadWorld, saveWorld, watchPortalWorldAvailability, type WorldState } from '../../lib/forge/world-persistence'
@@ -327,25 +325,6 @@ async function waitForWorldReady(worldId: string, timeoutMs = 1800): Promise<voi
   }
 }
 
-function sightsForWorld(state: {
-  slideAlignment?: unknown
-  slideStandScale?: unknown
-  slidePlaces?: SlidePlace[] | null
-  catalogPlacements?: { id: string; imageUrl?: string }[] | null
-  placedCatalogAssets?: { id: string; imageUrl?: string }[] | null
-}): ReturnSight[] {
-  const alignment = readDeckLook(state).alignment
-  const slides = slideDeckSlides(state.catalogPlacements || state.placedCatalogAssets)
-  if (alignment === 'places') {
-    const places = slides.flatMap(slide => {
-      const place = state.slidePlaces?.find(row => row.slideId === slide.id)
-      return place ? [place] : []
-    })
-    return deckReturnSights(alignment, places.length, places, readStandScale(state.slideStandScale))
-  }
-  return deckReturnSights(alignment, slides.length, undefined, readStandScale(state.slideStandScale))
-}
-
 async function saveSettledReturn(
   worldId: string,
   targetState: WorldState,
@@ -543,6 +522,31 @@ function PortalGateWarmup({ gates }: { gates: PortalGate[] }) {
           }}
         />
       ))}
+    </group>
+  )
+}
+
+// Only a mounted door participates, never the offscreen warmup copy.
+// Drei Html is rendered outside the canvas and needs the same mask.
+function DeckAwareGate({ gate, enter }: { gate: PortalGate; enter?: () => void }) {
+  const visual = useRef<THREE.Group>(null)
+  const action = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (visual.current) return registerSlidePortal(visual.current, action)
+  }, [gate.variant, gate.label, Boolean(enter)])
+  return (
+    <group ref={visual}>
+      <PortalGateVisual gate={gate} />
+      {enter && (
+        <Html position={[0, 1.4, 0]} center zIndexRange={WORLD_Z_RANGE}>
+          <div ref={action}>
+            <KitButton variant="primary" data-film-hide="" data-kept-door="" onClick={event => { event.stopPropagation(); enter() }}
+              style={{ whiteSpace: 'nowrap', letterSpacing: '0.03em', fontSize: 13 }}>
+              {KEEP_LINES.door}
+            </KitButton>
+          </div>
+        </Html>
+      )}
     </group>
   )
 }
@@ -1005,13 +1009,7 @@ export function PortalGateLayer() {
                 e.stopPropagation()
                 if (e.button === 0 && e.delta <= 6) enter()
               }}>
-              <PortalGateVisual gate={childGate} />
-              <Html position={[0, 1.4, 0]} center zIndexRange={WORLD_Z_RANGE}>
-                <KitButton variant="primary" data-film-hide="" data-kept-door="" onClick={event => { event.stopPropagation(); enter() }}
-                  style={{ whiteSpace: 'nowrap', letterSpacing: '0.03em', fontSize: 13 }}>
-                  {KEEP_LINES.door}
-                </KitButton>
-              </Html>
+              <DeckAwareGate gate={childGate} enter={enter} />
             </group>
           )
         }
@@ -1028,7 +1026,7 @@ export function PortalGateLayer() {
             initialScale={gate.scale ?? 1}
             allowTransform={!isLocalGate}
           >
-            <PortalGateVisual gate={childGate} />
+            <DeckAwareGate gate={childGate} />
           </SelectableWrapper>
         )
       })}

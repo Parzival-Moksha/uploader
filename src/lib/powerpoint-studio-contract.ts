@@ -5,6 +5,8 @@
 // Alignment IDs match that list, plus carousel.
 // Audience plan validation matches Euler's 28dc25f1a (packages/oasis-room-server/src/rooms/PresentationRoom.ts) readPlan byte-for-byte.
 
+import { STEPS, type StepId } from './slide-steps'
+
 export type HallidayPresetId =
   | 'halliday-vault'
   | 'oasis-courtyard'
@@ -28,14 +30,9 @@ export type StudioSkyId =
   | 'twilight'
   | 'obsidian'
 
-export type StudioTransitionId =
-  | 'fly-through'
-  | 'crossfade'
-  | 'cut'
-  | 'orbit-swoop'
-  | 'rise-reveal'
+export type StudioTransitionId = StepId
 
-export type LegacySlideEffect = 'fly' | 'fade' | 'cut'
+export type LegacySlideEffect = 'fly' | 'cut'
 
 /** Exact 6 interactive audience slide kinds from Euler's PresentationRoom.ts (28dc25f1a). */
 export type AudienceSlideKind = 'poll' | 'words' | 'rating' | 'quiz' | 'qa' | 'text'
@@ -87,11 +84,11 @@ export interface AppliedSlideStudio {
 }
 
 export const STUDIO_PRESET_WORLD_MAP: Record<HallidayPresetId, { skyId: string; groundId: string; apiStyle: 'boards' | 'stars' }> = {
-  'halliday-vault': { skyId: 'night007', groundId: 'none', apiStyle: 'stars' },
-  'oasis-courtyard': { skyId: 'clear_day', groundId: 'sand', apiStyle: 'boards' },
-  'gallery-hall': { skyId: 'oasis_dusk', groundId: 'marble', apiStyle: 'boards' },
-  'cyber-stage': { skyId: 'cyber_dusk', groundId: 'metal', apiStyle: 'stars' },
-  'vanilla-procedural': { skyId: 'clear_day', groundId: 'grass', apiStyle: 'boards' },
+  'halliday-vault': { skyId: 'night007', groundId: 'sbs1_tile_tile_02_128x128', apiStyle: 'stars' },
+  'oasis-courtyard': { skyId: 'oasis_dusk', groundId: 'marble', apiStyle: 'boards' },
+  'gallery-hall': { skyId: 'oasis_dusk', groundId: 'cobble', apiStyle: 'boards' },
+  'cyber-stage': { skyId: 'cyber_dusk', groundId: 'sbs2_tile_tile_02_128x128', apiStyle: 'stars' },
+  'vanilla-procedural': { skyId: 'clear_day', groundId: 'rocks', apiStyle: 'boards' },
 }
 
 export const STUDIO_SKY_WORLD_MAP: Record<StudioSkyId, string> = {
@@ -115,7 +112,7 @@ export const STUDIO_ALIGNMENT_LAYOUT_MAP: Record<StudioAlignmentId, 'circle' | '
 const PRESET_IDS = Object.keys(STUDIO_PRESET_WORLD_MAP) as HallidayPresetId[]
 const ALIGNMENT_IDS = Object.keys(STUDIO_ALIGNMENT_LAYOUT_MAP) as StudioAlignmentId[]
 const SKY_IDS = Object.keys(STUDIO_SKY_WORLD_MAP) as StudioSkyId[]
-const TRANSITION_IDS: readonly StudioTransitionId[] = ['fly-through', 'crossfade', 'cut', 'orbit-swoop', 'rise-reveal']
+const TRANSITION_IDS = STEPS.map(step => step.id)
 const AUDIENCE_KINDS: readonly AudienceSlideKind[] = ['poll', 'words', 'rating', 'quiz', 'qa', 'text']
 
 function isOneOf<T extends string>(list: readonly T[], value: unknown): value is T {
@@ -129,7 +126,6 @@ export function clampTransitionSec(value: unknown): number {
 }
 
 export function transitionToLegacyEffect(transition: StudioTransitionId): LegacySlideEffect {
-  if (transition === 'crossfade') return 'fade'
   if (transition === 'cut') return 'cut'
   return 'fly'
 }
@@ -327,7 +323,7 @@ export function sanitizeSlideStudio(raw: unknown, slideCount: number): Normalize
   const preset: HallidayPresetId = isOneOf(PRESET_IDS, obj.preset) ? obj.preset : 'vanilla-procedural'
   const alignment: StudioAlignmentId = isOneOf(ALIGNMENT_IDS, obj.alignment) ? obj.alignment : 'places'
   const sky: StudioSkyId = isOneOf(SKY_IDS, obj.sky) ? obj.sky : 'auto'
-  const transition: StudioTransitionId = isOneOf(TRANSITION_IDS, obj.transition) ? obj.transition : 'fly-through'
+  const transition: StudioTransitionId = obj.transition === 'crossfade' ? 'cut' : isOneOf(TRANSITION_IDS, obj.transition) ? obj.transition : 'fly-through'
   const transitionSec = clampTransitionSec(obj.transitionSec)
   const audienceEnabled = obj.audienceEnabled !== false
   const audiencePlan = audienceEnabled ? sanitizeAudiencePlan(obj.audiencePlan, slideCount) : null

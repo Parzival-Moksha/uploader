@@ -36,6 +36,8 @@ import { followBodyVisualY } from '../../lib/forge/avatar-visual-y'
 import { STEP, WalkArrival, floorAt, moveWithSolids, solidsOn } from '../../lib/forge/solids'
 import { avatarFrameFor } from '../../lib/forge/panel-height-hold'
 import { phoneShoulderShift, phoneShoulderWeight } from '../../lib/forge/phone-camera'
+import { followSlideCamera } from '../../lib/slide-walk-camera'
+import { usePresentationState } from '../../lib/presentation-mode'
 import { followRoomCamera, nearForView, setRoomCutaway } from '../../lib/forge/room-camera'
 import { worldSolidIndex } from '../../lib/forge/world-solids'
 import { renderedGroundPresetIds } from '../../lib/forge/ground-textures'
@@ -375,6 +377,7 @@ export function PlayerAvatar({
   const _fpFeet = useRef(new THREE.Vector3())
   const _fpPos = useRef(new THREE.Vector3())
   const _fpLook = useRef(new THREE.Vector3())
+  const slideFollow = useRef({ reach: Infinity })
   const roomFollow = useRef({ shift: 0, hold: 0, clearance: 0 })
   const frameCameraRef = useRef<THREE.Camera | null>(null)
   const wasThirdPersonActiveRef = useRef(false)
@@ -1764,6 +1767,11 @@ export function PlayerAvatar({
             geometry.walls, geometry.surfaces)
         } else {
           roomFollow.current.shift = roomFollow.current.hold = roomFollow.current.clearance = 0
+        }
+        if (fp < 1 && !cinematic && !isWorldTravelActive() && usePresentationState.getState().phase === 'walking') {
+          if (followSlideCamera(cam.position, positionRef.current, k, slideFollow.current, delta)) group.visible = false
+        } else {
+          slideFollow.current.reach = Infinity
         }
         setRoomCutaway(cam, cut)
         cam.near = nearForView(cam)

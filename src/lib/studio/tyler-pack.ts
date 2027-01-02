@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { privatePython } from '../../../packages/oasis-agent-engine/src/voice-python.js'
+// A type only: summon-tyler.ts is page code, and a value from it brings the page's store into the server route (the build stops).
 import type { TylerSetup } from './summon-tyler'
 import { tylerAllowRules, type TylerAllowFile, type TylerAllowRules } from './tyler-allow'
 
@@ -23,6 +24,28 @@ export const TYLER_SETUP_DONE = '.setup-done'
 const SETUP_MARK = '2'
 export function tylerSetupDone(cwd: string, platform: NodeJS.Platform = process.platform): boolean {
   try { return fs.readFileSync(path.join(cwd, TYLER_SETUP_DONE), 'utf8').trim() === SETUP_MARK || platform !== 'win32' } catch { return false }
+}
+
+/** The setup is done but the speaker models are not there (tylerVoicesMissing): said wherever "ready" is said. */
+function voicesMissingLine(why: 'changed' | 'offline' | 'missing'): string {
+  const reason = why === 'changed' ? 'the maker of one file it needs replaced it, and the new one is not checked yet.'
+    : why === 'offline' ? 'one file it needs did not download.' : 'one file it needs is missing.'
+  return `The Studio cannot tell voices apart yet: ${reason}`
+}
+
+/** A finished setup without its two speaker models: the line that says so, else null (also for a setup from before 1 Jan 2027, whose config
+ *  has no reason). The files themselves are looked at, so it ends by itself once they are there. */
+export function tylerVoicesMissing(cwd: string): string | null {
+  if (!tylerSetupDone(cwd)) return null
+  let config: { diarization?: unknown; diarization_why?: unknown } = {}
+  try { config = JSON.parse(fs.readFileSync(path.join(cwd, 'config.json'), 'utf8')) as typeof config } catch { /* no config: the default place */ }
+  const places = [typeof config?.diarization === 'string' ? config.diarization : '', path.join(cwd, '.cache', 'diarization')]
+  if (places.some(dir => dir && fs.existsSync(path.join(dir, 'segmentation.onnx')) && fs.existsSync(path.join(dir, 'embedding.onnx')))) return null
+  // A second try that stopped before it came to the models says its own reason, not the old one (Sol); here, so every place says the same (Academy).
+  const run = runs().get(path.resolve(cwd))
+  if (run?.again && run.error) return `The Studio cannot tell voices apart yet. The last try stopped: ${run.error}`
+  const why = config?.diarization_why
+  return voicesMissingLine(why === 'changed' || why === 'offline' ? why : 'missing')
 }
 
 export function tylerPackSource(root: string = process.cwd()): string {
@@ -46,8 +69,11 @@ function sizeOf(dir: string, budget = { files: 200_000 }): number {
 
 /** How far a Tyler folder's setup is. Pure apart from reading the folder: tested with a temporary one. */
 export function tylerSetupProgress(cwd: string): TylerSetup {
-  if (tylerSetupDone(cwd)) return { done: true, started: true, bytes: TYLER_SETUP_BYTES, expected: TYLER_SETUP_BYTES, error: null }
   const run = runs().get(path.resolve(cwd))
+  if (tylerSetupDone(cwd) && !(run?.again && run.running)) {
+    const voices = tylerVoicesMissing(cwd)
+    return { done: true, started: true, bytes: TYLER_SETUP_BYTES, expected: TYLER_SETUP_BYTES, error: null, ...(voices ? { voices } : {}) }
+  }
   const present = TYLER_SETUP_DIRS.filter(dir => fs.existsSync(path.join(cwd, dir)))
   const bytes = present.reduce((sum, dir) => sum + sizeOf(path.join(cwd, dir)), 0)
   return { done: false, started: present.length > 0 || Boolean(run?.running), bytes, expected: TYLER_SETUP_BYTES, error: run && !run.running ? run.error : null }
@@ -56,7 +82,7 @@ export function tylerSetupProgress(cwd: string): TylerSetup {
 // The one-time setup, started at summon (Tyler, 1 Dec: '<python> setup.py --oasis-root <the Oasis>' in his folder; it
 // prints "SETUP n/5: …" then "SETUP DONE" or "SETUP FAILED: <why>"). One run per folder at a time; its last word is
 // kept for GET /api/studio/tyler. The command is fixed here: no part of it comes from a request.
-interface SetupRun { running: boolean; error: string | null }
+interface SetupRun { running: boolean; /** A second try for the speaker models, still going. */ again?: boolean; error: string | null }
 const g = globalThis as unknown as { __oasisTylerSetups?: Map<string, SetupRun> }
 const runs = () => (g.__oasisTylerSetups ||= new Map())
 
@@ -66,11 +92,12 @@ export function tylerPython(env: NodeJS.ProcessEnv = process.env, platform: Node
   return platform === 'win32' ? [['py', ['-3.13']], ['py', ['-3']], ['python', []]] : [['python3', []], ['python', []]]
 }
 
-/** Starts the setup in a Tyler folder unless it is done or already running. */
-export function startTylerSetup(cwd: string, oasisRoot: string = process.cwd(), own: (folder: string) => Promise<string> = folder => privatePython(folder, undefined)): void {
+/** Starts the setup in a Tyler folder unless it is done or already running. `again`: also when only the speaker models are missing. */
+export function startTylerSetup(cwd: string, oasisRoot: string = process.cwd(), own: (folder: string) => Promise<string> = folder => privatePython(folder, undefined), again = false): void {
   const key = path.resolve(cwd)
-  if (tylerSetupDone(cwd) || runs().get(key)?.running) return
-  const run: SetupRun = { running: true, error: null }
+  const retry = again && tylerVoicesMissing(cwd) !== null
+  if ((tylerSetupDone(cwd) && !retry) || runs().get(key)?.running) return
+  const run: SetupRun = { running: true, error: null, ...(retry ? { again: true } : {}) }
   runs().set(key, run)
   const python = tylerPython().find(([cmd, args]) => newEnough(spawnSync(cmd, [...args, '--version'], { windowsHide: true, timeout: 10_000 })))
   if (python) { runSetup(python, cwd, oasisRoot, run); return }
@@ -133,18 +160,20 @@ function sameContent(a: string, b: string): boolean {
 /**
  * Puts the pack into the Tyler folder: a pack file that is missing is copied, and one whose content differs is
  * replaced, so a fixed setup.py or CLAUDE.md reaches a machine that summoned Tyler before (Merge Goat on 000c1ac4).
+ * What a Tyler folder makes for itself (OWN_STATE) is never taken from the pack: in a checkout someone ran the tools in, it is there too.
  * Everything else in the folder (his work, config.json, .venv, .cache) is left alone. No links followed on either
  * side: a link already in the folder (dangling or not), or a folder that is a link, is left alone and nothing is
  * written through it (Merge Goat on 4edb85ad). A replaced file is written beside it and renamed over it.
  */
-export function copyPack(from: string, to: string): void {
+const OWN_STATE = new Set(['config.json', TYLER_SETUP_DONE, ...TYLER_SETUP_DIRS, '__pycache__', 'work'])
+export function copyPack(from: string, to: string, top = true): void {
   if (kindAt(to) === 'none') fs.mkdirSync(to, { recursive: true })
   if (kindAt(to) !== 'dir') return
   for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
     const source = path.join(from, entry.name)
     const target = path.join(to, entry.name)
-    if (entry.isSymbolicLink()) continue
-    if (entry.isDirectory()) { copyPack(source, target); continue }
+    if (entry.isSymbolicLink() || (top && OWN_STATE.has(entry.name))) continue
+    if (entry.isDirectory()) { copyPack(source, target, false); continue }
     if (!entry.isFile()) continue
     const there = kindAt(target)
     if (there === 'none') {
@@ -156,6 +185,17 @@ export function copyPack(from: string, to: string): void {
       fs.renameSync(fresh, target)
     }
   }
+}
+
+/**
+ * An update of the Oasis brings a new prompt and new tools together, but the tools run in a Tyler folder made earlier: Make Video
+ * brings that folder up to date first (Sol Reviewer on bca0ac53: the new prompt asked an old studio_job.py for --hear). No Tyler
+ * folder yet: nothing, the summon makes it. -> null when it is up to date, else why not.
+ */
+export function refreshPack(source: string, studioRoot: string): string | null {
+  const cwd = path.join(studioRoot, 'tyler')
+  if (kindAt(path.join(cwd, 'studio_job.py')) !== 'file') return null
+  try { copyPack(source, cwd); return null } catch (error) { return error instanceof Error ? error.message : String(error) }
 }
 
 /**

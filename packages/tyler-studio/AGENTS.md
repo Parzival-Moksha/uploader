@@ -78,10 +78,16 @@ Do exactly this:
 3. On success with the JSON line (an older Oasis; after `STUDIO JOB DONE` the video and shorts are already placed: skip to 4b),
    do what `when done:` says. The job ends with FOUR things in the world, each replacing the last job's (fixed ids),
    every video PAUSED (never autoplay). Read `studio-screen`'s position and rotation with `get_world_state`; every offset below is
-   added to that position, with the screen's rotation. `place_media` ignores scale, so set it after with `modify_object`.
+   added to that position, with the screen's rotation. Without `scale`, `place_media` draws 2 m tall; `modify_object` scale multiplies that.
    - **the video**: `place_media` id `studio-result-video`, url `/api/studio/file/results/<job>.mp4`, kind video, audioState paused,
      name = a short title, offset (0.34, -2.33, 0); then `modify_object` `studio-result-video` scale 2.35. (At the screen's exact
      position it hides inside the screen.)
+   - **four styles of one clip** (the JSON has `styles`, from `style: on:all`): call `studio_run` `job` with `worldId` = the Studio world and the
+     Oasis places all four. By hand only if it says it placed nothing: no `results/<job>.mp4` exists, place each film of the list,
+     url `/api/studio/file/results/<job>-<style>.mp4`, kind video, paused, name = its style, two by two on the screen, `scale` 1.4 given to `place_media` (no `modify_object`):
+     vanilla id `studio-result-video` offset (0.15, 1.15, 1.75); fast `studio-result-video-2` (0.15, 1.15, -1.75); machine-gun
+     `studio-result-video-3` (0.15, -1, 1.75); schizo `studio-result-video-4` (0.15, -1, -1.75). Skip 4b and 4c; say which is
+     which and where the files are. After any other job: `remove_object` `studio-result-video-2`, `-3` and `-4` if they stand there.
    - **the short**, if the JSON has `short`: id `studio-result-short`, url `/api/studio/file/results/<job>-short.mp4`, kind video,
      paused, name "Short: <title>", offset (0.34, -2.33, 7.6), then scale 2.35 (it stands left of the screen as you face it).
      No short this time: `remove_object` `studio-result-short`, so the last job's short doesn't stand beside this video.
@@ -178,7 +184,7 @@ The steps, with Claude in Chrome:
 | station | detail for on |
 |---|---|
 | captions | plain, calm, karaoke, punch, full-schizo (auto = karaoke) |
-| style | vanilla, machine-gun; off = gentle; auto = vanilla, or gentle with no zooms on a screen recording |
+| style | vanilla (pauses up to 500 ms), fast (200), machine-gun (100, and the quiet around each cut closed to 60), schizo (50, closed the same way, and each sentence starts 200 ms before the last one ends; an experiment), while Cutting Pauses is on auto; a pause length set there wins; **on:all = the same clip in all four**, results/<job>-vanilla.mp4, -fast, -machine-gun and -schizo (the clip is heard once; no short, thumbnail or upload text): what the Style skill asks for; off = gentle; auto = medium cuts at 200 ms, or gentle with no zooms on a screen recording |
 | sfx, vfx, fx-corner | on/off (auto = on; on a screen recording vfx auto = off) |
 | fx-corner, in a teaching film | a recording of someone working the Studio: each station turned DURING the take is named on screen as it was set up ("SETTING UP · SHORTS: ON"), from the log Make Video saves beside the job file and OBS's start time in the clip's name; "setup_labels" in the result lists them. No such turns, or no time in the name: none |
 | music | a name from music/library/library.json in the Oasis's studio-pack (explore, drive, war, monument, ...); auto picks by the cut |
@@ -191,7 +197,7 @@ The steps, with Claude in Chrome:
 | illustration, voice | not built yet: the job says so in "notes" |
 
 ## Rules
-- Speaker labels are local by default. Only a job marked speaker-labels: elevenlabs may send its audio to ElevenLabs for speaker labels. Upload no video unless the person asks for it by name.
+- Speaker labels are local by default. When `studio_run` setup or the result says the Studio cannot tell voices apart yet, make the video without them and tell the person so in one line, with the reason it gives; never fetch or swap the speaker files yourself. Only a job marked speaker-labels: elevenlabs may send its audio to ElevenLabs for speaker labels. Upload no video unless the person asks for it by name.
 - No key is needed for any of this. If someone asks for more (thumbnails, narration, new music, uploads), say which key or account that
   skill needs (see LICENSES.md and the Studio's skills board) and offer what you can do without it.
 - Delete nothing. The job never overwrites; the person clears their own results.

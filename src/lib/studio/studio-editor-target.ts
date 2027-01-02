@@ -2,7 +2,7 @@ import { Euler, Matrix3, Matrix4, Quaternion, Vector3 } from 'three'
 
 export const STUDIO_RULES_EDITOR_ID = 'studio-rules-editor'
 export const STUDIO_RECORDING_TOP = .88
-export const STUDIO_RULES_OFFSET = [2.1, .90, -.37] as const
+export const STUDIO_RULES_OFFSET = [-2.1, .90, -.37] as const
 
 type Scale = number | readonly number[]
 interface Shrine { id: string; type: string; action?: { type: string }; position: readonly number[]; rotation?: readonly number[]; scale?: Scale }

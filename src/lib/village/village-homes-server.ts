@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
+import { readVillageFile, saveVillageFile } from '@/lib/village/village-file'
 import { EMPTY_HOMES, HOME, cleanHome, isHomeKey, parseHomesFile, withAnswer, withCall, withHome, withRequest, withRing, withStay, withVillageWorld, type HomeRequest, type HomesFile } from '@/lib/village/village-homes'
 
 export function homesFilePath(env: NodeJS.ProcessEnv = process.env): string {
@@ -12,11 +13,15 @@ export function homesFilePath(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 export async function readHomes(file = homesFilePath()): Promise<HomesFile> {
-  try {
-    return parseHomesFile(JSON.parse(await fs.readFile(file, 'utf8')))
-  } catch {
-    return { ...EMPTY_HOMES, homes: {}, requests: [], done: [], calls: {}, rings: {}, stays: {} }
-  }
+  return (await read(file)).homes
+}
+
+/** A file that is there but cannot be read right now throws (village-file.ts); one that is no JSON reads as empty, `broken`. */
+async function read(file: string): Promise<{ homes: HomesFile; broken: boolean }> {
+  const text = await readVillageFile(file)
+  const empty = (): HomesFile => ({ ...EMPTY_HOMES, homes: {}, requests: [], done: [], calls: {}, rings: {}, stays: {} })
+  if (text === null) return { homes: empty(), broken: false }
+  try { return { homes: parseHomesFile(JSON.parse(text)), broken: false } } catch { return { homes: empty(), broken: true } }
 }
 
 // One change at a time: two writers (the owner's page and an agent's script) never lose each other's change.
@@ -24,11 +29,11 @@ let chain: Promise<unknown> = Promise.resolve()
 
 async function change(fn: (file: HomesFile) => HomesFile, file = homesFilePath()): Promise<HomesFile> {
   const job = chain.then(async () => {
-    const next = fn(await readHomes(file))
-    await fs.mkdir(path.dirname(file), { recursive: true })
-    const temp = `${file}.${process.pid}.${Date.now()}.tmp`
-    await fs.writeFile(temp, `${JSON.stringify(next, null, 1)}\n`, 'utf8')
-    await fs.rename(temp, file)
+    const { homes, broken } = await read(file)
+    // The save below replaces it: what is left of it stays beside it.
+    if (broken) await fs.copyFile(file, `${file}.broken-${Date.now()}`)
+    const next = fn(homes)
+    await saveVillageFile(file, next)
     return next
   })
   chain = job.catch(() => {})

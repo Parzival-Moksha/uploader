@@ -44,7 +44,7 @@ other settings (a variation): go.
 - Then your PLAN with TodoWrite: 8 to 12 steps, each with a minute guess. That is the "of 10" in every message.
 
 ## 2. Hear the clip
-Label speakers locally unless this job explicitly says speaker-labels: elevenlabs. An available key by itself does not authorize sending any recording audio out. Upload is a separate choice.
+Label speakers locally unless this job explicitly says speaker-labels: elevenlabs. An available key by itself does not authorize sending any recording audio out. If the local speaker models are missing, make the video without labels and say so in the result. Upload is a separate choice.
 
 `studio_job.py` has the tools (its `--hear` / `--render --plan` / `--look` verbs when present; otherwise its functions and
 ffmpeg yourself). Read every word with its time, look at stills across the clip, and find what the person SAID to the editor

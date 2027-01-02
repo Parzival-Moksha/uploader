@@ -12,7 +12,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { TYLER_SETUP_DONE, startTylerSetup, tylerSetupProgress } from './tyler-pack'
+import { TYLER_SETUP_DONE, refreshPack, startTylerSetup, tylerPackSource, tylerSetupProgress } from './tyler-pack'
 
 export const STUDIO_RUN_VERBS = ['setup', 'job', 'thumbs'] as const
 export type StudioRunVerb = (typeof STUDIO_RUN_VERBS)[number]
@@ -101,9 +101,9 @@ export async function runStudioSetup(ty: string, oasisRoot: string, deps: { star
   const until = Date.now() + (deps.waitMs ?? SETUP_WAIT_MS)
   for (;;) {
     const p = progress(ty)
-    if (p.done) return { ok: true, message: 'SETUP DONE: studio_run job and thumbs can run' }
+    if (p.done) return { ok: true, message: `SETUP DONE: studio_run job and thumbs can run${p.voices ? `. ${p.voices} Videos are made without speaker labels` : ''}` }
     if (p.error) return { ok: false, message: `SETUP FAILED: ${p.error}` }
-    if (Date.now() >= until) return { ok: false, message: `the setup is still running (${Math.round(Math.min(p.bytes, p.expected) / 1e6)} of about ${Math.round(p.expected / 1e6)} MB): call studio_run setup again` }
+    if (Date.now() >= until) return { ok: false, message: `the setup is still running (${Math.round(Math.min(p.bytes, p.expected) / 1e6)} of about ${Math.round(p.expected / 1e6)} MB on disk): call studio_run setup again` }
     await new Promise((r) => setTimeout(r, deps.stepMs ?? 2000))
   }
 }
@@ -119,6 +119,10 @@ export interface StartOptions {
   agent: string
   /** Its small figure beside that agent (studio-build-file.ts): the file and its body, or null. */
   build?: { file: string; body: Record<string, unknown> } | null
+  /** Where the results go for a job no Make Video press started (a skill's): a world the calling agent may change. */
+  worldId?: string | null
+  /** The pack this Tyler folder is brought up to date from: this Oasis's own; null leaves the folder as it is. */
+  packFrom?: string | null
   runnerPath?: string
   spawn?: typeof nodeSpawn
   waitMs?: number
@@ -160,9 +164,13 @@ export async function startStudioRun(ty: string, verb: 'job' | 'thumbs', job: un
   if (going && going.job === id && going.verb === verb) return { ok: true, message: `${head} RUNNING ${id}: ${statusLine(going)}`, data: { job: id, state: going.state, line: statusLine(going) } }
   if (going) return { ok: false, message: `another job (${going.job}) is running: ${statusLine(going)}; call again when it is done` }
 
+  // A job no press started (a skill's) meets an older Tyler folder too: the tools first, as Make Video does.
+  const stale = o.packFrom === null ? null : refreshPack(o.packFrom ?? tylerPackSource(), o.studioRoot)
+  if (stale) return { ok: false, message: `${head} NOT STARTED ${id}: Tyler's tools could not be brought up to date (${stale}); call again in a moment` }
+
   const runFile = RUN_FILE(runsDir, verb, id)
   const token = crypto.randomBytes(16).toString('hex')
-  writeRun(runFile, { job: id, verb, state: 'running', token, startedAt: Date.now(), worldId: whereOf(runsDir, id) })
+  writeRun(runFile, { job: id, verb, state: 'running', token, startedAt: Date.now(), worldId: whereOf(runsDir, id) ?? o.worldId ?? null })
   const specFile = runFile.replace(/\.json$/, '.spec.json')
   fs.writeFileSync(specFile, JSON.stringify({ runFile, cmd: c.cmd, args: c.args, cwd: ty, timeoutMs: RUN_TIMEOUT_MS[verb], base: o.base, engine: o.engine, agent: o.agent, buildFile: o.build?.file ?? null, buildBody: o.build?.body ?? null }))
   const runner = o.runnerPath ?? path.join(process.cwd(), 'scripts', 'studio-job-run.mjs')

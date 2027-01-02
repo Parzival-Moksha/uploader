@@ -4,14 +4,14 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { isSlideDeckWorld, slideDeckSlides } from '../lib/presentation-mode'
-import { remapSlideTransforms, slideIdMapOf } from '../lib/slide-manage'
+import { remapSlideTransforms, slideIdMapOf, undoDelete, type DeckBefore } from '../lib/slide-manage'
 import { adoptAuthoredSlides, applyAlignment, authoredForSave, captureAuthored, deckLookForSave, DECK_LOOK_DEFAULT, legacyEffect, readAuthored, readDeckLook, remapAuthored, restoreAuthored, standScaleForSave, type AlignmentId, type AuthoredDeck, type SkyMoodId, type TransitionId, type WorldPresetId } from '../lib/powerpoint-presets'
 import { readSlideEffect, readSlidePlaces, readSlideTransitionSeconds, readStandScale, slideDeckForSave, SLIDE_EFFECT_DEFAULT, SLIDE_TRANSITION_DEFAULT, STAND_SCALE_DEFAULT, type SlideEffect, type SlidePlace } from '../lib/slide-place'
 import { formExitPortalPosition } from '../lib/google-form-hall'
 import { collabGuestHoldsWorld, collabOnlineWorldCanEdit, isCollabGuest, isCollabOnlineWorld, isCollabWorldFenced, useCollabSession } from '../lib/collab/collab-session'
 import { spellSoundFor } from '../lib/spell-sounds'
 import { create } from 'zustand'
-import type { ConjuredAsset, CraftedScene, CatalogPlacement, ObjectBehavior, ObjectInteractionAction, WorldLight, WorldLightType, GeneratedImage } from '../lib/conjure/types'
+import type { ConjuredAsset, CraftedScene, CatalogPlacement, SlideCompanion, ObjectBehavior, ObjectInteractionAction, WorldLight, WorldLightType, GeneratedImage } from '../lib/conjure/types'
 import { DEFAULT_WORLD_LIGHTS } from '../lib/conjure/types'
 import type { TerrainParams } from '../lib/forge/terrain-generator'
 import { countWorldContent, putNewerOnTop } from '../lib/forge/world-content'
@@ -171,7 +171,7 @@ import {
 import { clipCopying, makeStudioVideo } from '../lib/studio/studio-client'
 import { openStudioRecording } from '../lib/studio/studio-rules-client'
 import { isRetiredSpeakerStation } from '../lib/studio/station-decor'
-import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, studioCopyingLine, STUDIO_STATIONS, oneJobStationsToReset, stationById, stationStatus, stationStatusLine, stationValue } from '../lib/studio/studio-ids'
+import { MAKE_VIDEO_SOUND, STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, studioCopyingLine, STUDIO_STATIONS, oneJobStationsToReset, stationById, stationStatus, stationStatusLine, stationValue } from '../lib/studio/studio-ids'
 import { studioSkillToLearn, studioStationKeychain } from '../lib/studio/studio-locks'
 import { noteStationTurn } from '../lib/studio/studio-notes'
 import { applyShow, noteShowStation } from '../lib/studio/shows-client'
@@ -878,6 +878,8 @@ interface OasisState {
   selectedObjectId: string | null      // id of selected crafted scene or asset
   inspectedObjectId: string | null     // id of object with inspector open (double-click)
   transformMode: 'translate' | 'rotate' | 'scale'
+  /** Settings > Controls: ring, arrows and double click for the fields, as before 1 Jan 2027 (lib/forge/old-handles.ts). */
+  oldHandles: boolean
   transforms: Record<string, {        // object id → transform overrides (all fields optional for partial overrides)
     position?: [number, number, number]
     rotation?: [number, number, number]
@@ -918,7 +920,10 @@ interface OasisState {
   setSlideAlignment: (alignment: AlignmentId) => void
   setSlideTransition: (transition: TransitionId) => void
   setSlideSky: (sky: SkyMoodId) => void
+  setSlideCompanion: (slideKey: string, companion?: SlideCompanion) => boolean
   replaceSlideDeck: (placements: CatalogPlacement[], places: SlidePlace[], ids?: Record<string, string>) => void
+  /** The deck from just before a delete, back again. False when it was edited since. */
+  undoSlideDelete: (before: DeckBefore<CatalogPlacement>, after: readonly string[]) => boolean
   activeWorldId: string
   worldRegistry: WorldMeta[]
   /** The objects in this store came from a room (an Online World, or the host's world on a guest page). Set in the same step
@@ -2586,6 +2591,7 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
   selectedObjectId: null,
   inspectedObjectId: null,
   transformMode: 'translate' as const,
+  oldHandles: false,
   transforms: {},
   behaviors: {},
   audioPlaybackScopes: {},
@@ -3599,29 +3605,30 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     if (action?.type === 'studio_make_video') {
       // A summon or a job going: further presses do nothing until it resolves (Anorak, 2 Dec 03:40; studio-job-follow.ts).
       if (studioJobBusy()) return
+      // One sound for every press that gets an answer, also with no recording yet (the owner pressed F there, 1 Jan: "I
+      // don't like that"). The line on the button says what is missing. Pressed again, the sound starts over.
+      if (isBrowser) try { useAudioManager.getState().playUrl(MAKE_VIDEO_SOUND.url, MAKE_VIDEO_SOUND.volume) } catch { /* no sound */ }
+      const pressedAt = Date.now()
       const state = get()
       const valueOf = (objectId: string) => state.spatialWebObjects.find(entry => entry.id === objectId)?.value
-      // No clip yet: no flash and no fanfare, one plain line (Anorak, 1 Dec: say exactly what he sees, plainly).
+      // No clip yet: no flash, one plain line (Anorak, 1 Dec: say exactly what he sees, plainly).
       // A picked clip still on its way (a long take copies for a minute or more): say so, whether or not an older clip
       // is on the shrine (Tyler: it would have sent the old one), and not 'Pick a clip first'.
       const copy = clipCopying()
       if (copy) {
         const line = studioCopyingLine(copy.name, copy.percent)
-        playSpatialWebSound('buttonClick')
         markInteraction({ description: line, errorMessage: undefined }, event)
         scheduleSpatialInteractionSave()
         return
       }
       const pickedClip = valueOf(STUDIO_IDS.shrine)
       if (typeof pickedClip !== 'string' || !pickedClip) {
-        playSpatialWebSound('error')
         markInteraction({ description: STUDIO_NO_CLIP_LINE, errorMessage: STUDIO_NO_CLIP_LINE }, event)
         scheduleSpatialInteractionSave()
         return
       }
-      playSpatialWebSound('winner')
       markInteraction({ description: 'Sending…', errorMessage: undefined }, event)
-      get().spawnPlacementVfx(effectPosition, 'realitydetonation')
+      get().spawnPlacementVfx(effectPosition, 'realitydetonation', { silent: true })
       setStudioJobPhase('sending')
       let result: Awaited<ReturnType<typeof makeStudioVideo>>
       try {
@@ -3637,7 +3644,8 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
       } catch (error) {
         result = { ok: false, line: `Make Video failed: ${error instanceof Error ? error.message : String(error)}` }
       }
-      if (!result.ok) playSpatialWebSound('error')
+      // Refused at once: the line says why, and nothing clanks into the drums. A failure that comes later is heard.
+      if (!result.ok && Date.now() - pressedAt > 2000) playSpatialWebSound('error')
       patchSpatialObject(id, { description: result.line, errorMessage: result.ok ? undefined : result.line })
       // Sent: the button follows the job: 'Tyler is editing…' until his result is in the world (Done) or his turn ends
       // without it (his own reason); presses stay idle meanwhile (Anorak 03:40).
@@ -4792,6 +4800,18 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     set({ slideSky: next })
     scheduleSave()
   },
+  setSlideCompanion: (slideKey, companion) => {
+    if (!canWriteCurrentWorld()) return false
+    const { placedCatalogAssets } = get()
+    const slide = slideDeckSlides(placedCatalogAssets).find(row => (row.slideKey || row.id) === slideKey)
+    if (!slide) return false
+    const updated = { ...slide }
+    if (companion) updated.slideCompanion = companion
+    else delete updated.slideCompanion
+    set({ placedCatalogAssets: placedCatalogAssets.map(row => row === slide ? updated : row) })
+    scheduleSave()
+    return true
+  },
   replaceSlideDeck: (placements, places, ids) => {
     if (!canWriteCurrentWorld()) return
     const state = get()
@@ -4804,6 +4824,15 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
     const slideAuthored = adopted && adopted.places.length > 0 ? adopted : null
     set({ placedCatalogAssets: placements.slice(), slidePlaces: readSlidePlaces(places), transforms, slideAuthored })
     scheduleSave()
+  },
+  undoSlideDelete: (before, after) => {
+    if (!canWriteCurrentWorld()) return false
+    const back = undoDelete(get(), before, after)
+    if (!back) return false
+    const slideAuthored = back.slideAuthored ? adoptAuthoredSlides(back.slideAuthored, back.placedCatalogAssets, back.slidePlaces) : null
+    set({ ...back, slideAuthored, transforms: back.transforms as OasisState['transforms'] })
+    scheduleSave()
+    return true
   },
   applyRemoteSkyChange: (skyBackgroundId: string) => {
     set({ worldSkyBackground: skyBackgroundId })
@@ -6123,6 +6152,14 @@ export const useOasisStore = create<OasisState>((set, get, api) => {
 // Closing, removing and traveling away from a focused window can all drop
 // the last focus owner. Swapping one owner for another keeps the focus.
 useOasisStore.subscribe((now, before) => {
+  // Local deletes, peer deletes and snapshots can all remove the picture
+  // under a text field. Retire only a picture that belonged to this list.
+  const image = now.focusedImageId
+  if (image && image === before.focusedImageId && now.placedCatalogAssets !== before.placedCatalogAssets &&
+      !now.placedCatalogAssets.some(a => a.id === image) && before.placedCatalogAssets.some(a => a.id === image)) {
+    now.focusImage(null)
+    return
+  }
   if ((before.focusedAgentWindowId || before.focusedImageId) && !now.focusedAgentWindowId && !now.focusedImageId) {
     useInputManager.getState().endInteraction('agent-focus')
   }

@@ -39,4 +39,4 @@ Downloaded at setup, not shipped:
 - sherpa-onnx (Apache-2.0, pypi.org/project/sherpa-onnx), for Diarization;
 - msvc-runtime 14.51 (its DLLs are Microsoft's own Visual C++ runtime files, unchanged and signed by Microsoft, under Microsoft's redistributable terms; from pypi.org/project/msvc-runtime with a pinned sha256), Windows only; into the Studio's own folder, never into Windows;
 - the pyannote segmentation 3.0 model as ONNX (MIT, pyannote/segmentation-3.0, from github.com/k2-fsa/sherpa-onnx releases);
-- the WeSpeaker ResNet34 speaker model trained on VoxCeleb, as ONNX (CC BY 4.0, wespeaker/wespeaker, from github.com/k2-fsa/sherpa-onnx releases).
+- the WeSpeaker ResNet34 speaker model trained on VoxCeleb, as ONNX (CC BY 4.0, wespeaker/wespeaker, from huggingface.co/csukuangfj/speaker-embedding-models, by the maker of sherpa-onnx).

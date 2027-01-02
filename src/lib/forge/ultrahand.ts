@@ -1,5 +1,5 @@
 // ░▒▓ ULTRAHAND — hold a thing of any size at the end of a beam (Battlemage, 24 Dec 2026) ▓▒░
-// G takes what he points at. It hangs on the ray from his eye through the cursor (or the crosshair) at the depth it was
+// G takes the thing he selected, or else what he points at. It hangs on the ray from his eye through the cursor (or the crosshair) at the depth it was
 // taken, so walking and looking carry it. The wheel pushes and pulls, Ctrl and the wheel sizes, Q and E turn it round
 // its own middle, Shift sets it on what is under it. This file moves the thing; keys and looks: components/forge/Ultrahand.tsx.
 
@@ -90,6 +90,24 @@ function canHoldNode(node: THREE.Object3D): boolean {
   return Boolean(objectRecord(s, id))
 }
 
+/** The thing he selected, when it can be held and lies before him: G takes that one, wherever the cursor is now, because
+ *  the sign at it says so. */
+function selectedNode(scene: THREE.Object3D, ray?: THREE.Ray): THREE.Object3D | null {
+  const id = useOasisStore.getState().selectedObjectId
+  if (!id) return null
+  let found: THREE.Object3D | null = null
+  scene.traverseVisible(node => { if (!found && node.userData.oasisObjectId === id) found = node })
+  const node = found as THREE.Object3D | null
+  if (!node || !canHoldNode(node)) return null
+  if (!ray) return node
+  const box = drawnBounds(node)
+  const middle = box.isEmpty() ? new THREE.Vector3().setFromMatrixPosition(node.matrixWorld) : box.getCenter(new THREE.Vector3())
+  return middle.sub(ray.origin).normalize().dot(ray.direction) > 0.2 ? node : null
+}
+
+/** Whether G can move the thing he selected (the sign at it). */
+export const canHoldSelected = (scene: THREE.Object3D): boolean => selectedNode(scene) !== null
+
 /** Shared target selection for both mobile Grab prompt (`canTake`) and actual grab (`take`), so prompt and tap never disagree. */
 function pickTarget(scene: THREE.Object3D, aim: UltrahandAim): { node: THREE.Object3D | null; hit: ReturnType<typeof aimedObject>; beside: boolean } {
   const s = useOasisStore.getState()
@@ -101,6 +119,8 @@ function pickTarget(scene: THREE.Object3D, aim: UltrahandAim): { node: THREE.Obj
     pointsAtGround(hit.node, aim.ray, aim.player ? aim.player[1] : null)
   const lockedForm = hitId !== null && isFormPartLocked(s, hitId)
   const aimed = hit && !underfoot && !lockedForm && !isAgent(hit.node) ? hit.node : null
+  const chosen = selectedNode(scene, aim.ray)
+  if (chosen && chosen !== aimed) return { node: chosen, hit: null, beside: false }
   if (aimed) return { node: aimed, hit, beside: false }
   const near = aim.player ? nearestObject(scene, aim.player) : null
   return { node: near, hit: null, beside: Boolean(near) }
@@ -221,10 +241,12 @@ export function createUltrahand() {
       box.getCenter(home)
       box.getSize(half).multiplyScalar(0.5)
       centre.copy(home)
-      const point = beside || !hit ? home.clone() : hit.point
-      grip.copy(node.worldToLocal(point.clone()))
+      // Selected, with the cursor somewhere else: it stays where it is and follows the cursor from there.
+      const apart = !beside && !hit
+      depth = depthGoal = hit ? hit.distance : home.distanceTo(aim.ray.origin)
+      const point = hit ? hit.point : apart ? aim.ray.at(depth, new THREE.Vector3()) : home.clone()
+      grip.copy(node.worldToLocal((apart ? home : point).clone()))
       offset.copy(home).sub(point)
-      depth = depthGoal = beside ? point.distanceTo(aim.ray.origin) : hit!.distance
       // Never pulled in behind his own back, where he could not see it. What was taken nearer stays where it was.
       const eye = aim.player ? Math.hypot(aim.ray.origin.x - aim.player[0], aim.ray.origin.z - aim.player[2]) : 0
       nearLimit = Math.min(depth, eye + 0.8)
@@ -303,7 +325,7 @@ export function createUltrahand() {
 export const HINT_GRABS = 3
 const HINT_KEY = 'oasis-ultrahand-grabs'
 
-/** Counts this grab; true while the hints still show (his first three grabs in this browser). */
+/** Counts this grab; true while all the hints show (his first three grabs in this browser; later only how to size, let go and snap). */
 export function countGrab(storage: Pick<Storage, 'getItem' | 'setItem'> | null): boolean {
   if (!storage) return false
   try {
@@ -312,4 +334,18 @@ export function countGrab(storage: Pick<Storage, 'getItem' | 'setItem'> | null):
     storage.setItem(HINT_KEY, String(before + 1))
     return true
   } catch { return false }
+}
+
+/** The plates, two above the thing and two below. How to size it, let go and set it down always stand there (the owner, 1 Jan
+ *  2027: "we need is first of all getting rid of the fucking arrows, but then how do we scale it?", and nothing told them that
+ *  G lets go and Shift snaps); the other two only on the first grabs. Q and E, which turn it, stand at its sides. */
+export function grabHints(key: string, all: boolean): Array<string | null> {
+  const main = `[${key}] to release   [Shift] to snap to the ground`
+  return [all ? '[Wheel] farther or nearer' : null, '[Ctrl] + [Wheel] bigger or smaller', main, all ? '[Esc] put it back' : null]
+}
+
+/** The sign at a thing he just clicked: one line, how to grab it. With the old arrows on, their keys too. '' = cleared key. */
+export function selectedHints(keys: { grab: string; move: string; turn: string; scale: string }, old: boolean): string[] {
+  const ways = old ? ([[keys.move, 'move'], [keys.turn, 'turn'], [keys.scale, 'size']] as const).filter(([key]) => key) : []
+  return [keys.grab ? `[${keys.grab}] to grab` : '', ways.map(([key, word]) => `[${key}] ${word}`).join('   ')].filter(Boolean)
 }

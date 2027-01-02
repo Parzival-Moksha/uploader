@@ -1,6 +1,6 @@
 // ░▒▓ ACADEMY, SERVER SIDE — reads the skill content, keeps the trainees' progress ▓▒░
 // Content: skills.json + keys.json (and further sets, skills-<id>.json + keys-<id>.json) in OASIS_ACADEMY_DIR (default: data/academy in the Oasis folder);
-// When the folder is missing, use the bundled starter set.
+// When the folder is missing, use what the Oasis ships: the starter path and the full tree.
 // Progress: data/academy.local.json (gitignored like every data/*.local.json), one writer at a time.
 
 import { promises as fs } from 'node:fs'
@@ -11,7 +11,7 @@ import { writeFileCrashSafe } from './atomic-write'
 
 import { academyDirSetting } from './oasis-settings'
 import publicCatalog from './village/academy-public-catalog.json'
-import { ACADEMY_SAMPLE_KEYS, ACADEMY_SAMPLE_SKILLS } from './village/academy-sample'
+import { ACADEMY_SAMPLE_KEYS, ACADEMY_SAMPLE_SKILLS, TREE_SKILL, otherSkillId } from './village/academy-sample'
 import {
   RETIRED_KEYS,
   RETIRED_SKILLS,
@@ -20,10 +20,12 @@ import {
   normalizeAcademyContent,
   parseAcademyFile,
   skillKeyIds,
+  skillState,
   traineeView,
   type AcademyContent,
   type AcademyFile,
   type AcademyResponse,
+  type AcademyTraineeRecord,
   type AcademyUpdate,
   type AcademyUpdateResult,
 } from './village/village-academy'
@@ -37,6 +39,7 @@ export function academyStatePath(): string {
 }
 
 const SAMPLE = normalizeAcademyContent(ACADEMY_SAMPLE_SKILLS, ACADEMY_SAMPLE_KEYS, 'sample') as AcademyContent
+const TREE = normalizeAcademyContent(publicCatalog.skills, publicCatalog, 'sample') as AcademyContent
 
 type Raw = Record<string, unknown>
 const isRaw = (value: unknown): value is Raw => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -90,12 +93,17 @@ interface LoadedSet {
 }
 
 /**
- * One skill, one amount: a shipped skill added to a set takes the XP another set of the folder gives it, so the map
- * shows what is paid.
+ * One skill, one amount, so the map shows what is paid: a skill in two sets, also under two ids,
+ * pays what the first set says, and a shipped skill added to a set takes the XP another set of the folder gives it.
  */
 function sameXp(sets: LoadedSet[]): LoadedSet[] {
-  return sets.map(set => {
+  return sets.map((set, at) => {
     const own = new Map<string, number>()
+    for (const skill of set.content.skills) {
+      const xp = sets.slice(0, at).flatMap(other => other.content.skills.filter(item => !other.added?.includes(item.id)))
+        .find(item => item.id === skill.id || item.id === otherSkillId(skill.id))?.xp
+      if (xp !== undefined && xp !== skill.xp) own.set(skill.id, xp)
+    }
     for (const other of sets) for (const skill of other.content.skills) {
       if (set.added?.includes(skill.id) && !other.added?.includes(skill.id) && !own.has(skill.id)) own.set(skill.id, skill.xp)
     }
@@ -104,6 +112,12 @@ function sameXp(sets: LoadedSet[]): LoadedSet[] {
     return { ...set, rev: `${set.rev}.${[...own.values()].join('-')}`, content: { ...set.content, skills } }
   })
 }
+
+/** What a fresh install has. `sample` marks both as shipped: they never price a skill a folder set supplied. */
+const SHIPPED_SETS: LoadedSet[] = sameXp([
+  { id: ACADEMY_MAIN_SET, rev: 'sample', content: SAMPLE },
+  { id: 'full', rev: 'sample', content: TREE },
+]).map(set => ({ ...set, rev: 'sample' }))
 
 const cached = new Map<string, LoadedSet>()
 // The Academy and Profile routes may have separate module caches. Remember
@@ -132,7 +146,7 @@ function rememberSource(sources: Map<string, string>, skill: string, set: string
 /**
  * The folder's sets: `skills.json` + `keys.json` is the main one, `skills-<id>.json` + `keys-<id>.json`
  * another (the full tree next to the film's 13). Each is re-read only when one of its files changed.
- * No folder, or nothing usable in it: the sample.
+ * No folder, or nothing usable in it: the starter path and the full tree the Oasis ships.
  */
 export async function loadAcademySets(forAward = false): Promise<LoadedSet[]> {
   const dir = academyDir()
@@ -143,7 +157,7 @@ export async function loadAcademySets(forAward = false): Promise<LoadedSet[]> {
     // Missing is the normal starter catalog only before a folder set was seen.
     if (forAward && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     if (forAward && knownSources(dir).size) throw new Error('Academy is waiting for its skill catalog.')
-    return [{ id: ACADEMY_MAIN_SET, rev: 'sample', content: SAMPLE }]
+    return SHIPPED_SETS
   }
   const found = names
     .map(name => /^skills(?:-([a-z0-9][a-z0-9_]{0,30}))?\.json$/i.exec(name))
@@ -190,7 +204,7 @@ export async function loadAcademySets(forAward = false): Promise<LoadedSet[]> {
     }
   }
   if (!sets.length && forAward && knownSources(dir).size) throw new Error('Academy is waiting for its skill catalog.')
-  return sets.length ? sameXp(sets) : [{ id: ACADEMY_MAIN_SET, rev: 'sample', content: SAMPLE }]
+  return sets.length ? sameXp(sets) : SHIPPED_SETS
 }
 
 /** Every skill of every set, the main set's wording first: what a mark may name. */
@@ -250,6 +264,20 @@ async function writeState(file: StoredAcademy): Promise<void> {
   await writeFileCrashSafe(academyStatePath(), `${JSON.stringify(file, null, 2)}\n`)
 }
 
+/** Six skills have another id on the starter path than in the full tree (imagegen is draw there). */
+const OTHER_NAMES = Object.entries(TREE_SKILL).filter(([own, tree]) => own !== tree)
+
+/** What was earned under a skill's other id counts in a set that has it under this one. Only for showing: nothing is written. */
+function withOtherNames(skills: AcademyContent['skills'], record: AcademyTraineeRecord): AcademyTraineeRecord {
+  const here = new Set(skills.map(skill => skill.id))
+  const marks = { ...record.skills }
+  const rank = { none: 0, claimed: 1, verified: 2 }
+  for (const [own, tree] of OTHER_NAMES) for (const [from, to] of [[own, tree], [tree, own]]) {
+    if (here.has(to) && !here.has(from) && rank[skillState(record.skills, from)] > rank[skillState(record.skills, to)]) marks[to] = record.skills[from]
+  }
+  return { ...record, skills: marks }
+}
+
 /**
  * One set with every trainee's progress in it. `have`: the content revision the caller already holds;
  * when it still is the current one, the content is left out and only the trainees travel.
@@ -272,7 +300,7 @@ export async function academySnapshot(setId?: string | null, have?: string | nul
   const set = sets.find(item => item.id === (setId || ACADEMY_MAIN_SET).toLowerCase()) || sets[0]
   const trainees = Object.entries(file.trainees)
     .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
-    .map(([key, record]) => traineeView(set.content, key, record))
+    .map(([key, record]) => traineeView(set.content, key, withOtherNames(set.content.skills, record)))
   return {
     set: set.id,
     rev: set.rev,
@@ -293,7 +321,8 @@ function pendingSkills(file: StoredAcademy, updated?: AcademyFile) {
       }
     }
   }
-  for (const award of file.awards || []) ids.delete(award.id)
+  // One skill pays once, whichever of its two ids it was checked under. Receipts already written stay as they are.
+  for (const { id } of file.awards || []) for (const paid of [id, otherSkillId(id)]) if (paid) ids.delete(paid)
   return ids
 }
 
@@ -322,7 +351,10 @@ function priceSkills(file: StoredAcademy, pending: Set<string>, sets: LoadedSet[
   for (const set of sets) {
     for (const { id, name, xp } of set.content.skills) {
       if (sources.has(id) && (set.rev === 'sample' || sources.get(id) !== set.id)) continue
-      if (pending.delete(id)) awards.push({ id, name, xp })
+      if (!pending.delete(id)) continue
+      awards.push({ id, name, xp })
+      const other = otherSkillId(id)
+      if (other) pending.delete(other)
     }
   }
   // A skill that left the Academy has no catalog to wait for: it pays the XP it had.
@@ -372,6 +404,14 @@ export function updateAcademy(update: AcademyUpdate): Promise<AcademyUpdateResul
     const skills = allSkills(sets)
     const result = applyAcademyUpdate(file, skills, update, Date.now())
     if (!result.ok) return result
+    // A mark taken away goes under the skill's other id too: it would show again otherwise.
+    const other = update.state === 'none' ? otherSkillId(String(update.skill).trim()) : undefined
+    if (other) for (const key of update.everyone === true ? Object.keys(result.file.trainees) : [result.key]) {
+      const record = result.file.trainees[key]
+      if (!record?.skills[other]) continue
+      const { [other]: _gone, ...left } = record.skills
+      result.file.trainees[key] = { ...record, skills: left }
+    }
     // An ordinary edit can use cached display data. Carry unresolved IDs
     // forward without inventing their XP from the display or the request.
     const receipts = local

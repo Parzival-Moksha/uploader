@@ -43,6 +43,7 @@ export const defaultSettings: OasisSettings = {
   // FPS COUNTER
   fpsCounterEnabled: false,
   showKeyHints: false,
+  arrowsOnSelect: false,
   oldOnboarding: false,
   fpsCounterFontSize: 14,
   loadingDebugger: false,

@@ -4,15 +4,15 @@
 
 import type { SlideDoorway, SlidePose } from './slide-place'
 
-export type MotionKind = 'cut' | 'fade' | 'fly' | 'swoop' | 'rise'
+export type MotionKind = 'cut' | 'fly' | 'swoop' | 'rise'
 
 /** Metres the incoming room starts above its mount on Rise, and sheds by the landing. Halfway is half of this. */
 export const SLIDE_RISE_LIFT = 1.6
 
-/** A cut when the slider is 0. A fade when the system asked for less motion, and in VR. Otherwise the flight. */
+/** A cut when the slider is 0. A cut when the system asked for less motion, and in VR. Otherwise the flight. */
 export function motionKind(seconds: number, reduced: boolean, vr: boolean): MotionKind {
   if (!(seconds > 0)) return 'cut'
-  if (reduced || vr) return 'fade'
+  if (reduced || vr) return 'cut'
   return 'fly'
 }
 
@@ -20,12 +20,12 @@ export type SlideEffectChoice = 'fly' | 'fade' | 'cut'
 
 /**
  * What this press does. Cut is instant even when the slider is not 0. A length of 0 is still a cut.
- * Less motion and VR never fly: they fade, unless the choice (or the length) is a cut.
- * A place marked still never flies: the visitor stays and the view fades.
+ * Less motion and VR never fly: they cut.
+ * A place marked still never flies: the visitor stays and the view cuts.
  */
 export function departureMotion(step: 'fly' | 'still', seconds: number, reduced: boolean, vr: boolean, effect: SlideEffectChoice = 'fly'): MotionKind {
   if (!(seconds > 0) || effect === 'cut') return 'cut'
-  if (reduced || vr || effect === 'fade' || step === 'still') return 'fade'
+  if (reduced || vr || effect === 'fade' || step === 'still') return 'cut'
   return 'fly'
 }
 
@@ -36,6 +36,8 @@ export interface Flight {
   seconds: number
   kind: Exclude<MotionKind, 'cut'>
   started: number
+  direction?: 1 | -1
+  transitionId?: string
 }
 
 export interface DeckStep {
@@ -66,7 +68,7 @@ function clampIndex(index: number, count: number): number {
  * finish does nothing. At the first or last slide the extra press changes nothing and leaves no lock behind.
  * A length of 0 lands at once.
  */
-export function stepDeck(state: DeckStep, count: number, direction: 1 | -1, seconds: number, kind: MotionKind, now: number): DeckStep {
+export function stepDeck(state: DeckStep, count: number, direction: 1 | -1, seconds: number, kind: MotionKind, now: number, transitionId?: string): DeckStep {
   if (count <= 0) return state
   const from = clampIndex(state.flight ? state.flight.toIndex : state.index, count)
   const to = clampIndex(from + direction, count)
@@ -83,6 +85,8 @@ export function stepDeck(state: DeckStep, count: number, direction: 1 | -1, seco
       seconds,
       kind,
       started: now,
+      direction,
+      transitionId,
     },
   }
 }
@@ -258,16 +262,12 @@ function lineupMotion(from: SlidePose, arrive: SlidePose, time: number, kind: Mo
  * Stand to stand, with the boards left where they are.
  * Ring, arc, and carousel pass the circle's centre: the walk takes the short arc inside the boards,
  * and a swoop bows toward that centre. An aisle (no centre) progresses along Z.
- * A fade and a cut match the doorway flight. The picture is not opened: nothing flies through it.
+ * A cut matches the doorway flight. The picture is not opened: nothing flies through it.
  */
 export function sampleLineup(from: SlidePose, arrive: SlidePose, t: number, kind: MotionKind, center: readonly [number, number] | null): FlightSample {
   const time = Math.min(1, Math.max(0, t))
   if (kind === 'cut' || time >= 1) return { position: [...arrive.position], yaw: arrive.yaw, veil: 0, tunnel: 0 }
-  if (kind === 'fade') {
-    const veil = Math.sin(time * Math.PI)
-    const there = time >= 0.5
-    return { position: there ? [...arrive.position] : [...from.position], yaw: there ? arrive.yaw : from.yaw, veil, tunnel: 0 }
-  }
+
   const here = lineupMotion(from, arrive, time, kind, center)
   // Heading is a step along the position the body actually takes, bow included.
   // The unbowed tangent leaves a Swoop facing across its own movement. A step that
@@ -290,18 +290,14 @@ function poseAt(door: SlideDoorway, metres: number, yaw: number): SlidePose {
 
 /**
  * Where the visitor is along the step. `from` is where they are now, `arrive` is the next place's stand in world
- * metres (already mounted past the picture). A fade keeps them still and covers the view. A cut is the arrival.
+ * metres (already mounted past the picture). A cut is the arrival.
  * A flight walks up to the picture, the picture opens (the next place is already bright behind it), then continues through.
  * The view stays clear the whole flight. There is no tunnel.
  */
 export function sampleFlight(from: SlidePose, door: SlideDoorway, arrive: SlidePose, t: number, kind: MotionKind): FlightSample {
   const time = Math.min(1, Math.max(0, t))
   if (kind === 'cut' || time >= 1) return { position: arrive.position, yaw: arrive.yaw, veil: 0, tunnel: 0 }
-  if (kind === 'fade') {
-    const veil = Math.sin(time * Math.PI)
-    const there = time >= 0.5
-    return { position: there ? arrive.position : from.position, yaw: there ? arrive.yaw : from.yaw, veil, tunnel: 0 }
-  }
+
   if (kind === 'swoop') return sampleSwoop(from, arrive, time)
   if (kind === 'rise') return sampleRise(from, arrive, time)
   // Just in front of the picture, on the visitor's side. Negative metres is back along the flight.

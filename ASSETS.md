@@ -75,6 +75,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/audio/ambience/` | 2 | Adam Clark, "Nightingale song May 2012" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis. Details in manifest.json beside the file | CC0 1.0 (the edits too) |
 | `public/audio/kenney` | 474 | Kenney (kenney.nl) | CC0 1.0 |
 | `public/audio/moksha-2-drew.mp3` | 1 | the Oasis: the line "Moksha, please help us find each other." (voice Drew) | The owner's own (made on his paid ElevenLabs plan; his ruling, 24 Nov), shipped with the Oasis |
+| `public/audio/powerpoint/daily-pill-glide.wav` | 1 | Daily Pill, glide_sound.py | Made by us, procedural wind sound with no recorded drop |
 | `public/audio/spells-cc0/` | 1 | the Oasis: the list of shipped sounds (manifest.json); each sound has its own row | MIT with the code |
 | `public/conjured/anorak-solstice-observatory.glb` | 1 | the Oasis | The owner's own (built in the Oasis by Gemini 4 Neon writing the code, for his 3D world benchmark); MIT with the code |
 | `public/conjured/debugger-amethyst-choir-2.glb` | 1 | the Oasis | The owner's own (built in the Oasis by Claude Opus 5.5 writing the code, for his 3D world benchmark); MIT with the code |
@@ -162,7 +163,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/studio-pack/voice-samples/supertonic-3.mp3` | 1 | https://huggingface.co/Supertone/supertonic-3 | Academy stock-voice recording from Supertonic 3 INT8, whose model is OpenRAIL-M. No model weights included. |
 | `public/thumbs/` | 1128 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
 | `public/thumbs/worlds/` | 5 | the Oasis | Made by us: views rendered from the Oasis worlds below, including their own textures and skies. MIT with the code |
-| `public/ui/` | 291 | the Oasis | Made for the Oasis (generated art); MIT with the code |
+| `public/ui/` | 294 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/ui/keys-open/` | 39 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
 | `public/ui/rail/parchment-btn-` | 5 | the Oasis | Made for the Oasis (5 deckled antique parchment button strips generated with Google Imagen/Nano Banana on the owner's plan, Dec 2026); MIT with the code |
 | `public/ui/rail/parchment-sheet.webp` | 1 | the Oasis | Made for the Oasis (antique torn-edge parchment sheet generated with Google Imagen/Nano Banana on the owner's plan, Dec 2026); MIT with the code |

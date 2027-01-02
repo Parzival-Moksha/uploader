@@ -91,8 +91,8 @@ export interface WorldState {
   slideAlignment?: 'places' | 'alley-45' | 'straight-gallery' | 'amphitheater-arc' | 'orbital-ring' | 'carousel'
   /** How far every stand sits from its board. 1 is today's distance. About 0.7 to 2. Absent: 1. */
   slideStandScale?: number
-  /** fly-through, crossfade, cut, orbit-swoop, or rise-reveal. */
-  slideTransition?: 'fly-through' | 'crossfade' | 'cut' | 'orbit-swoop' | 'rise-reveal'
+  /** Old worlds can still arrive with the retired crossfade id. */
+  slideTransition?: import('../slide-steps').StepId | 'crossfade'
   /** auto uses the preset sky. A mood covers the whole deck. */
   slideSky?: 'auto' | 'starlight' | 'dawn' | 'oasis-day' | 'twilight' | 'obsidian'
   /** The places and board edits from before a line-up. Absent while the deck is on Places, and on a gallery save. */
@@ -132,6 +132,8 @@ export interface WorldMeta {
   ownedByViewer?: boolean
   createdAt: string
   lastSavedAt: string
+  /** When the asker was last in this world (a local Oasis only). Absent: not yet, or unknown. */
+  lastVisitedAt?: string
   visibilityRevision?: string
   /** PvP enabled in this world (room reads this on join). */
   pvpEnabled?: boolean

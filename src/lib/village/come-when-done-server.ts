@@ -2,9 +2,9 @@
 // data/village-come.local.json (git-ignored like the other *.local.json; OASIS_VILLAGE_COME_FILE overrides).
 // The rules: lib/village/come-when-done.ts.
 
-import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
+import { readVillageFile, saveVillageFile } from '@/lib/village/village-file'
 import { EMPTY_COME, applyComeOp, isComeKey, parseComeFile, type ComeFile, type ComeOp, type ComeResult } from '@/lib/village/come-when-done'
 
 export function comeFilePath(env: NodeJS.ProcessEnv = process.env): string {
@@ -12,8 +12,9 @@ export function comeFilePath(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 export async function readCome(file = comeFilePath()): Promise<ComeFile> {
+  const text = await readVillageFile(file) // one that cannot be read right now throws: never taken for an empty one
   try {
-    return parseComeFile(JSON.parse(await fs.readFile(file, 'utf8')))
+    return parseComeFile(JSON.parse(text ?? ''))
   } catch {
     return { ...EMPTY_COME, asked: {}, coming: {}, calls: {} }
   }
@@ -59,10 +60,7 @@ export async function applyComeOps(ops: ComeOp[], file = comeFilePath()): Promis
       results.push(r.result)
     }
     if (next !== before) {
-      await fs.mkdir(path.dirname(file), { recursive: true })
-      const temp = `${file}.${process.pid}.${Date.now()}.tmp`
-      await fs.writeFile(temp, `${JSON.stringify(next, null, 1)}\n`, 'utf8')
-      await fs.rename(temp, file)
+      await saveVillageFile(file, next)
     }
     return { file: next, results }
   })

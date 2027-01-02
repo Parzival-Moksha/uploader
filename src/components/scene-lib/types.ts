@@ -36,6 +36,8 @@ export interface OasisSettings {
   fpsCounterEnabled: boolean
   /** The key list at the top right (CAMERA, BACK, TALK, MAP...). Off by default (the owner, 12 Dec): a clean screen, for recording. Settings > Controls. */
   showKeyHints: boolean
+  /** The old ring, arrows and double click on a selected thing (lib/forge/old-handles.ts). */
+  arrowsOnSelect?: boolean
   /** The old onboarding chain on a local Oasis (the quest tracker, the spawn primer, Rookie Merlin, Quest Zero, the Portal Zero button). Off by default since One Oasis (grill 1A, 19 Dec); the deployed Oasis always runs it. Settings > Misc. */
   oldOnboarding: boolean
   fpsCounterFontSize: number  // 10-24px

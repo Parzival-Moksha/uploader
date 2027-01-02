@@ -19,6 +19,7 @@ import {
   academyLaneColor,
   missingKeysLine,
   nodeLook,
+  toolFirstWords,
   withDeviceSkills,
   skillKeysHeld,
   type AcademyContent,
@@ -26,6 +27,7 @@ import {
   type AcademyNodeLook,
   type AcademySkill,
   type AcademyTraineeView,
+  STUDIO_WITHOUT_KEY,
 } from '../../lib/village/village-academy'
 import type { KeyState } from '../../lib/village/keychain'
 import { showNotice } from '../forge/GlobalNotice'
@@ -40,6 +42,7 @@ import {
   refreshSkillNeeds,
   skillNeeds,
   subscribeSkillNeeds,
+  useSkillNeeds,
   refreshAcademy,
   readerContent,
   readerTrainee,
@@ -57,6 +60,7 @@ import { getKeychainState, openKeychain, refreshKeychainIfOlder, subscribeKeycha
 import { AcademyTraineeSelect } from './AcademyGuide'
 import { isFilmMode } from '@/lib/film-mode'
 import { SkillLabel, SkillParts, sheetBack } from './SkillParts'
+import { SkillArt } from './SkillArt'
 import { KitButton, KitCard, KitChip, KitPanel, useKitStyle } from '../ui-kit'
 
 const LOOK_WORD: Record<AcademyNodeLook, string> = { locked: 'locked', available: 'ready to learn', claimed: 'claimed', verified: 'works' }
@@ -77,7 +81,7 @@ export function resolveSheetMachineNeeds(
     return {
       ...machine,
       missing: missingKeysLine(skill, id => keys.find(key => key.id === id)?.name || id) || machine.missing,
-      setup: fromMap ? 'Add it in the Keys tab above.' : machine.setup,
+      setup: fromMap ? `Add it in the Keys tab above.${machine.setupAction === 'studio' ? ` ${STUDIO_WITHOUT_KEY}` : ''}` : machine.setup,
     }
   }
   return machine
@@ -147,22 +151,31 @@ function ProfPanel({ job, skill }: { job: ProfJobView; skill: AcademySkill }) {
 }
 
 /** Tyler's one-time setup from a skill's sheet (POST /api/studio/tyler, then its progress), then a fresh look. */
-function StudioSetupButton() {
+function StudioSetupButton({ again = false }: { again?: boolean }) {
   const [state, setState] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
   const [line, setLine] = useState('')
   const run = async () => {
     setState('running')
     setLine('Getting the tools ready…')
-    const response = await fetch('/api/studio/tyler', { method: 'POST' }).catch(() => null)
+    const response = await fetch(`/api/studio/tyler${again ? '?again=1' : ''}`, { method: 'POST' }).catch(() => null)
     const started = response ? await response.json().catch(() => null) as { ok?: boolean; error?: string } | null : null
     if (!started?.ok) { setState('error'); setLine(started?.error || 'The setup could not start.'); return }
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 800; i++) { // 40 minutes: an old laptop took 17
       await new Promise(resolve => setTimeout(resolve, 3000))
-      const progress = await fetch('/api/studio/tyler', { cache: 'no-store' }).then(r => r.json()).catch(() => null) as { setup?: { done?: boolean; error?: string | null; bytes?: number; expected?: number } } | null
+      const progress = await fetch('/api/studio/tyler', { cache: 'no-store' }).then(r => r.json()).catch(() => null) as { setup?: { done?: boolean; error?: string | null; bytes?: number; expected?: number; voices?: string } } | null
       const setup = progress?.setup
       if (setup?.error) { setState('error'); setLine(setup.error); return }
-      if (setup?.done) { setState('done'); setLine('Ready.'); void refreshSkillNeeds(); return }
-      if (setup?.expected) setLine(`Getting the tools ready… ${Math.min(99, Math.round(((setup.bytes || 0) / setup.expected) * 100))}%`)
+      if (setup?.done) {
+        // Said as a notice too: the sheet's card goes away the moment nothing is missing.
+        const word = setup.voices ? `The Studio is ready, with one thing missing. ${setup.voices}` : again ? 'The Studio can tell voices apart now.' : 'The Studio is ready.'
+        setState(setup.voices ? 'error' : 'done'); setLine(word); showNotice(word, setup.voices ? 'error' : 'info')
+        void refreshSkillNeeds()
+        return
+      }
+      if (setup?.expected) {
+        const mb = Math.round((setup.bytes || 0) / 1e6), all = Math.round(setup.expected / 1e6)
+        setLine(again ? 'Trying to fetch the missing file…' : mb >= all ? 'Almost done, unpacking the last tools…' : `Getting the tools ready: ${mb} of about ${all} MB on disk. You can walk around meanwhile.`)
+      }
     }
     setState('error')
     setLine('It is taking long: look again in a minute.')
@@ -171,7 +184,7 @@ function StudioSetupButton() {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
       <KitButton data-academy-setup disabled={state === 'running' || state === 'done'} onClick={() => { void run() }}>
-        {state === 'done' ? 'Set up ✓' : 'One-time setup, about a minute'}
+        {state === 'done' ? 'Set up ✓' : again ? 'Try again' : 'Set up tools'}
       </KitButton>
       {line && <span role="status" className={state === 'error' ? 'font-bold' : 'opacity-80'}>{line}</span>}
     </div>
@@ -282,14 +295,17 @@ export function AcademySheet({ skill, content, trainee: marks, trainees }: { ski
           <div className="min-h-0 flex-1 overflow-y-auto break-words pr-1 [scrollbar-width:thin]">
             <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
               <span data-academy-state={look} className="font-bold" style={{ borderLeft: `4px solid ${color}`, paddingLeft: 7 }}>
-                {localDefault ? 'on this device' : LOOK_WORD[look]}{look === 'verified' ? ' ✓' : ''}
+                {localDefault ? 'on this device' : toolFirstWords(look, machine) || LOOK_WORD[look]}{look === 'verified' ? ' ✓' : ''}
               </span>
               {skill.xp > 0 && <span>{skill.xp} XP</span>}
               <span>about {skill.mins} min</span>
               {/* The map shows it above its own bar. */}
               {!readerMap && <AcademyProfileProgress trainee={trainee} skills={content.skills} />}
             </div>
-            <p className="mb-3 text-[15px] leading-snug">{skill.what}</p>
+            <div className="mb-3 flex items-start gap-3">
+              <SkillArt id={skill.id} color={color} size={72} />
+              <p className="min-w-0 flex-1 text-[15px] leading-snug">{skill.what}</p>
+            </div>
 
             {progress && progress.state !== 'none' && progress.proof && (
               <div className="mb-3 text-[12.5px]">
@@ -329,6 +345,11 @@ export function AcademySheet({ skill, content, trainee: marks, trainees }: { ski
                   <b>{machine.missing}</b>
                   {machine.setup && <div>{machine.setup}</div>}
                   {machine.setupAction === 'studio' && <StudioSetupButton />}
+                </KitCard>
+              ) || rawMachine?.notice && (
+                <KitCard data-academy-notice className="mb-3">
+                  <b>{rawMachine.notice}</b>
+                  {rawMachine.setupAction === 'studio' && <StudioSetupButton again />}
                 </KitCard>
               )}
             />
@@ -391,6 +412,7 @@ export function VillageAcademyReader() {
   const open = enabled && reader ? sheetContent?.skills.find(skill => skill.id === reader) || null : null
   const readerActive = Boolean(open)
   const near = enabled && nearby && !menuOpen ? content?.skills.find(skill => skill.id === nearby) || null : null
+  const nearNeeds = useSkillNeeds(near?.id || null)
   useUILayer(VILLAGE_ACADEMY_LAYER, readerActive)
 
   // Progress: every few seconds and when the window is looked at again.
@@ -459,7 +481,7 @@ export function VillageAcademyReader() {
   return (
     <>
       {shown && near && !open && !nearMini && (
-        <PromptBanner accent={academyLaneColor(near.lane)} title={`${near.name} · ${LOOK_WORD[nodeLook(trainee, near)]}`}>
+        <PromptBanner accent={academyLaneColor(near.lane)} title={`${near.name} · ${toolFirstWords(nodeLook(trainee, near), nearNeeds) || LOOK_WORD[nodeLook(trainee, near)]}`}>
           <KeyPrompt control="use" label="Open skill" accent="#38bdf8" primary />
         </PromptBanner>
       )}

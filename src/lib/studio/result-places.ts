@@ -1,6 +1,8 @@
 // ░▒▓ WHERE A MAKE VIDEO JOB'S RESULTS GO — Architect, 4 Dec (the owner: results half-transparent on the big screen, its
 // frame behind them, "a distraction"). Each part at its own station, the big screen where "your video plays":
 //   the video on the screen's face, 4.0 m tall, centred on its centre, 0.15 m in front of it, in a gilt frame;
+//   one clip in four styles (style on:all): the four films two by two on that same face, 1.4 m tall each, in the order
+//     of the Style board (vanilla, fast / machine gun, schizo), each with its name above and its buttons under it;
 //   the shorts on the Shorts station's wall: 1.15 m tall (9:16), bottom edge at 1.97, z -0.64, x -0.9, -0.15, 0.6
 //     (three at most), the wall's own picture hidden while one is there;
 //   the thumbnail in the Thumbnail station's big frame: (0.15, bottom 1.175, -0.645), 1.35 m tall, gilt, the first
@@ -20,6 +22,8 @@ export interface ResultPose {
 
 export interface ResultPlaces {
   video: ResultPose | null
+  /** Four films of one clip, two by two on the screen (style on:all); none without a screen. */
+  films: ResultPose[]
   shorts: ResultPose[]
   thumbnail: ResultPose | null
   /** The existing upload text panel's own pose (only its value changes), or null when the world has none. */
@@ -29,6 +33,10 @@ export interface ResultPlaces {
 /** Shorts on the wall at once (Architect: three at most). */
 export const RESULT_SHORTS_MAX = 3
 export const RESULT_VIDEO_HEIGHT_M = 4.0
+/** A film's title and buttons take half its height again. The Prompt station's wall (3.46 m high, 3.4 m before the screen) hides what hangs
+ *  under 4.2 m from someone in the middle of the room: the lower row's buttons start there, and the upper title ends where one video's does. */
+export const RESULT_FILM_HEIGHT_M = 1.4
+const FILM_SPOTS: ReadonlyArray<readonly [number, number]> = [[-1.75, 1.85], [1.75, 1.85], [-1.75, -0.3], [1.75, -0.3]]   // centres, from the screen's centre
 export const RESULT_SHORT_HEIGHT_M = 1.15
 export const RESULT_THUMB_HEIGHT_M = 1.35
 const SHORT_XS = [-0.9, -0.15, 0.6]
@@ -93,6 +101,7 @@ export function resultPlaces(world: WorldLike): ResultPlaces {
   return {
     // Centred on the screen's centre: its bottom edge half its height below, 0.15 m toward the room.
     video: screen ? { position: frameToWorld(screen, [0, -RESULT_VIDEO_HEIGHT_M / 2, 0.15]), rotationY: round(screen.rotationY), scale: RESULT_VIDEO_HEIGHT_M } : null,
+    films: screen ? FILM_SPOTS.map(([x, y]) => ({ position: frameToWorld(screen, [x, y - RESULT_FILM_HEIGHT_M / 2, 0.15]), rotationY: round(screen.rotationY), scale: RESULT_FILM_HEIGHT_M })) : [],
     shorts: shortsFrame ? SHORT_XS.slice(0, RESULT_SHORTS_MAX).map(x => ({ position: frameToWorld(shortsFrame, [x, 1.97, -0.64]), rotationY: round(shortsFrame.rotationY), scale: RESULT_SHORT_HEIGHT_M })) : [],
     thumbnail: thumbFrame ? { position: frameToWorld(thumbFrame, [0.15, 1.175, -0.645]), rotationY: round(thumbFrame.rotationY), scale: RESULT_THUMB_HEIGHT_M } : null,
     uploadText: text ? { position: text.position.map(round) as Vec3, rotationY: round(text.rotationY), scale: round(text.scale) } : uploadStation ? {

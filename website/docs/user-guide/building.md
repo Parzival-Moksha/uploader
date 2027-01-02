@@ -25,7 +25,7 @@ The **Wizard** button in the spell book opens the console: everything placed in 
 
 ## Move what is placed
 
-Click an object to select it: the object panel shows how to move, turn and scale it, and how to delete it. **Esc** lets go.
+Click an object to select it: it gets a thin outline. Press **G** to grab it, carry it with the mouse, and press **G** again to let it go there. While you hold it, **Q** and **E** turn it, the wheel brings it nearer or farther, and **Ctrl + wheel** makes it bigger or smaller. **Esc** puts it back where it was. **Delete** deletes what is selected, and **Enter** opens its fields for an exact place, turn and size (**Shift + Enter** on a picture or a window, and where **Enter** opens the chat). On a phone, a tap shows a bar of tools instead.
 
 ## Worlds
 

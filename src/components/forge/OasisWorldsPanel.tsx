@@ -1,12 +1,10 @@
 'use client'
 
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { KitButton, KitCard, KitChip } from '@/components/ui-kit'
-import { useLayer } from '@/lib/ui-kit/layers'
-import { safeWorldThumbnail } from '@/lib/forge/world-thumbnail'
-import { localWorldThumbUrl } from '@/lib/forge/world-thumbnail-file'
-import { askForWorldPicture, NEW_WORLD_PICTURE_WAIT_MS, worldPreviewKey, worldPreviews } from '@/lib/forge/world-preview'
-import { WorldPicture, WorldThumbnail } from './WorldCard'
+import { openVillageImages } from '@/components/village/village-actions'
+import { askForWorldPicture, NEW_WORLD_PICTURE_WAIT_MS, worldPreviews } from '@/lib/forge/world-preview'
+import { WorldThumbnail } from './WorldCard'
 import type { WorldMeta } from '@/lib/forge/world-persistence'
 import type { MenuStyleId } from '@/lib/ui-kit/menu-look'
 
@@ -72,7 +70,10 @@ export function matchOasisPlaces(query: string): OasisPlace[] {
   return OASIS_PLACES.filter(p => p.name.toLowerCase().includes(needle))
 }
 
-export type WorldSortMode = 'recent' | 'name' | 'objects'
+export type WorldSortMode = 'visited' | 'newest' | 'name' | 'objects'
+
+/** A world he has not been in yet counts from the day it was made, so one an agent made for him today is not last. */
+const visitedOrMade = (world: WorldMeta) => Date.parse(world.lastVisitedAt || world.createdAt) || 0
 
 export function filterAndSortWorlds(
   worlds: readonly WorldMeta[],
@@ -91,8 +92,8 @@ export function filterAndSortWorlds(
   if (sort === 'objects') {
     return filtered.sort((a, b) => (b.objectCount ?? 0) - (a.objectCount ?? 0) || (a.name || '').localeCompare(b.name || ''))
   }
-  // 'recent': preserve newestWorldsFirst order passed in
-  return filtered
+  // Worlds with the same time keep the order they came in: newest first (newestWorldsFirst), which is also the 'newest' sort.
+  return sort === 'visited' ? filtered.sort((a, b) => visitedOrMade(b) - visitedOrMade(a)) : filtered
 }
 
 export function formatSavedAgo(iso: string | undefined, nowMs = Date.now()): string {
@@ -110,24 +111,6 @@ export function formatSavedAgo(iso: string | undefined, nowMs = Date.now()): str
   if (diffWeeks < 5) return `${diffWeeks}w ago`
   const diffMonths = Math.max(1, Math.round(diffDays / 30))
   return `${diffMonths}mo ago`
-}
-
-/** Ordered high-res candidates for the full-size lightbox: 640x360 disk file first on local installs, then saved URL, then browser capture. */
-export function lightboxThumbnailCandidates(
-  id: string,
-  thumbnailUrl: string | null | undefined,
-  hosted: boolean,
-  capture: string | undefined,
-  basePath = process.env.NEXT_PUBLIC_BASE_PATH || '',
-  version = 0,
-): string[] {
-  const candidates: string[] = []
-  const disk = !hosted ? localWorldThumbUrl(id, basePath, version) : null
-  if (disk) candidates.push(disk)
-  const cover = safeWorldThumbnail(thumbnailUrl)
-  if (cover) candidates.push(basePath + cover)
-  if (capture) candidates.push(capture)
-  return candidates
 }
 
 export function OasisPlacesColumn({
@@ -202,8 +185,8 @@ export function MyWorldCardGrid({
   hosted,
   look,
   onVisit,
-  onExpandPicture,
   onOpenDetails,
+  sort = 'visited',
 }: {
   worlds: readonly WorldMeta[]
   current: string
@@ -211,8 +194,9 @@ export function MyWorldCardGrid({
   hosted: boolean
   look: MenuStyleId
   onVisit: (id: string) => void
-  onExpandPicture: (world: WorldMeta) => void
   onOpenDetails?: (world: WorldMeta) => void
+  /** The line under the name tells the time the list is sorted by: the last visit, else the last save. */
+  sort?: WorldSortMode
 }) {
   return (
     <div className="world-b-grid" data-world-list="option-b">
@@ -221,8 +205,9 @@ export function MyWorldCardGrid({
         const objects = world.objectCount == null
           ? ''
           : `${world.objectCount} ${world.objectCount === 1 ? 'object' : 'objects'}`
-        const saved = formatSavedAgo(world.lastSavedAt)
-        const metaLine = [objects, saved].filter(Boolean).join(' · ')
+        const visited = formatSavedAgo(world.lastVisitedAt)
+        const when = sort !== 'visited' ? formatSavedAgo(world.lastSavedAt) : here ? '' : visited ? `Visited ${visited.toLowerCase()}` : 'Not visited yet'
+        const metaLine = [objects, when].filter(Boolean).join(' · ')
         return (
           <article
             key={world.id}
@@ -232,12 +217,15 @@ export function MyWorldCardGrid({
             aria-current={here ? 'location' : undefined}
           >
             <div className="world-b-media">
+              {/* The picture is a shortcut for the mouse; the name under it is the button for everybody. */}
               <button
                 type="button"
                 className="world-b-media-btn"
-                onClick={() => onExpandPicture(world)}
-                aria-label={`View larger picture of ${world.name}`}
-                title="View larger picture"
+                tabIndex={-1}
+                aria-hidden="true"
+                disabled={here}
+                onClick={() => onVisit(world.id)}
+                title={here ? `${world.name} (you are here)` : `Go to ${world.name}`}
               >
                 <WorldThumbnail
                   id={world.id}
@@ -248,15 +236,7 @@ export function MyWorldCardGrid({
                 />
               </button>
               {here && <span className="world-b-here-pill">Here</span>}
-              <button
-                type="button"
-                className="world-b-expand-btn"
-                onClick={() => onExpandPicture(world)}
-                aria-label={`Enlarge ${world.name} preview`}
-                title="View larger picture"
-              >
-                ⤢
-              </button>
+              <ViewLargerButton name={world.name} />
             </div>
             <div className="world-b-foot">
               <button
@@ -287,160 +267,46 @@ export function MyWorldCardGrid({
   )
 }
 
-const LIGHTBOX_FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+/** The one picture viewer of the Oasis (Mindcraft and the agent panel use it too), with the picture that is on show in `frame`. */
+function viewLarger(frame: Element | null, name: string) {
+  const shown = frame?.querySelector('img')
+  if (shown?.naturalWidth) openVillageImages([{ url: shown.currentSrc || shown.src, name }])
+}
 
-export function WorldPictureLightbox({
-  world,
-  viewer,
-  hosted,
-  look,
-  canRetake = false,
-  onClose,
-}: {
-  world: Pick<WorldMeta, 'id' | 'name' | 'icon' | 'thumbnailUrl' | 'objectCount'> | null
-  viewer: string
-  hosted: boolean
-  look: MenuStyleId
-  /** The player's own local world, and they stand in it: only then can a new picture be taken. */
-  canRetake?: boolean
-  onClose: () => void
-}) {
-  const open = Boolean(world)
-  const z = useLayer('world-picture-lightbox', 'dialog', open, onClose)
-  const openerRef = useRef<HTMLElement | null>(null)
-  const boxRef = useRef<HTMLDivElement | null>(null)
-  const closeBtnRef = useRef<HTMLButtonElement | null>(null)
-  const [failed, setFailed] = useState<string[]>([])
-
-  const key = world ? worldPreviewKey(hosted, viewer, world.id) : ''
-  const capture = useSyncExternalStore(
-    worldPreviews.subscribe,
-    () => (key ? worldPreviews.get(key) : undefined),
-    () => undefined,
+/** The small button on a world's picture. A world without a picture has none (WORLD_MENU_B_CSS). */
+export function ViewLargerButton({ name }: { name: string }) {
+  return (
+    <button
+      type="button"
+      className="world-b-expand-btn"
+      data-world-view-larger=""
+      onClick={event => viewLarger(event.currentTarget.parentElement, name)}
+      aria-label={`View larger picture of ${name}`}
+      title="View larger"
+    >
+      ⤢
+    </button>
   )
+}
 
-  const version = useSyncExternalStore(worldPreviews.subscribe, () => (world ? worldPreviews.fileVersion(world.id) : 0), () => 0)
-  const savedAsk = useSyncExternalStore(worldPreviews.subscribe, () => (world ? worldPreviews.savedAsk(world.id) : 0), () => 0)
+/** A new picture of the world the player stands in, taken as they see it now. */
+export function RetakeWorldPicture({ worldId }: { worldId: string }) {
+  const savedAsk = useSyncExternalStore(worldPreviews.subscribe, () => worldPreviews.savedAsk(worldId), () => 0)
   const [ask, setAsk] = useState<{ id: number; late: boolean } | null>(null)
-  const retake = !ask ? 'no' : savedAsk === ask.id ? 'done' : ask.late ? 'failed' : 'taking'
-
-  useEffect(() => {
-    setFailed([])
-    setAsk(null)
-  }, [world?.id])
-
+  const state = !ask ? 'no' : savedAsk === ask.id ? 'done' : ask.late ? 'failed' : 'taking'
   useEffect(() => {
     if (!ask || ask.late) return
     const timer = window.setTimeout(() => setAsk({ ...ask, late: true }), NEW_WORLD_PICTURE_WAIT_MS)
     return () => window.clearTimeout(timer)
   }, [ask])
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return
-    if (open) {
-      openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      closeBtnRef.current?.focus()
-      return () => {
-        const opener = openerRef.current
-        openerRef.current = null
-        if (opener && opener.isConnected) opener.focus()
-      }
-    }
-  }, [open])
-
-  if (!world) return null
-
-  const trapTab = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    event.stopPropagation()
-    if (event.key !== 'Tab' || !boxRef.current) return
-    const items = Array.from(boxRef.current.querySelectorAll<HTMLElement>(LIGHTBOX_FOCUSABLE))
-    if (items.length === 0) {
-      event.preventDefault()
-      return
-    }
-    const active = document.activeElement instanceof HTMLElement && boxRef.current.contains(document.activeElement)
-      ? document.activeElement
-      : null
-    const idx = active ? items.indexOf(active) : -1
-    const next = event.shiftKey
-      ? items[idx <= 0 ? items.length - 1 : idx - 1]
-      : items[idx < 0 || idx >= items.length - 1 ? 0 : idx + 1]
-    event.preventDefault()
-    next.focus()
-  }
-
-  const candidates = lightboxThumbnailCandidates(world.id, world.thumbnailUrl, hosted, capture, undefined, version)
-  const src = candidates.find(url => !failed.includes(url))
-
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${world.name} preview`}
-      className="fixed inset-0 flex items-center justify-center bg-black/85 p-4 backdrop-blur-md"
-      style={{ zIndex: z }}
-      data-world-lightbox=""
-      onKeyDown={trapTab}
-      onClick={onClose}
-    >
-      <div
-        ref={boxRef}
-        data-kit-style={look}
-        className="kit-panel world-b-picture-box relative w-full max-w-[min(90vw,820px)] overflow-hidden p-4 shadow-2xl"
-        onClick={event => event.stopPropagation()}
-      >
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="kit-panel-title truncate">{world.name}</div>
-            {world.objectCount != null && (
-              <div className="kit-hint !mt-0.5 text-[13px]">
-                {world.objectCount} {world.objectCount === 1 ? 'object' : 'objects'}
-              </div>
-            )}
-          </div>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            data-kit-style={look}
-            onClick={onClose}
-            className="kit-close flex h-9 w-9 shrink-0 items-center justify-center"
-            aria-label="Close picture preview"
-          >
-            ✕
-          </button>
-        </div>
-        <div className="world-b-lightbox-frame">
-          {src ? (
-            <span className="world-picture" data-world-preview={src === capture ? 'visit' : 'saved'}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                key={src}
-                src={src}
-                alt={world.name}
-                decoding="async"
-                referrerPolicy="no-referrer"
-                onError={() => setFailed(prev => (prev.includes(src) ? prev : [...prev, src]))}
-                className="absolute inset-0 h-full w-full object-cover"
-              />
-            </span>
-          ) : (
-            <WorldPicture id={world.id} icon={world.icon} thumbnailUrl={world.thumbnailUrl} capture={capture} />
-          )}
-        </div>
-        {canRetake && (
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <KitButton
-              data-world-retake=""
-              disabled={retake === 'taking'}
-              onClick={() => setAsk({ id: askForWorldPicture(world.id), late: false })}
-            >
-              {retake === 'taking' ? 'Taking it…' : 'Take a new picture'}
-            </KitButton>
-            <span className="kit-hint" role="status">{retake === 'done' ? 'This is the new picture.' : retake === 'failed' ? 'No new picture came. Try it again.' : 'Shows the world as you see it now.'}</span>
-          </div>
-        )}
-      </div>
-    </div>
+    <>
+      <KitChip data-world-retake="" disabled={state === 'taking'} title="Shows the world as you see it now"
+        onClick={() => setAsk({ id: askForWorldPicture(worldId), late: false })}>
+        {state === 'taking' ? 'Taking it…' : 'Take a new picture'}
+      </KitChip>
+      <span className="kit-hint !mt-0" role="status">{state === 'done' ? 'This is the new picture.' : state === 'failed' ? 'No new picture came. Try it again.' : ''}</span>
+    </>
   )
 }
 
@@ -448,7 +314,7 @@ export const WORLD_MENU_B_CSS = `
 /* Option B two-column World Menu (sticky Oasis Worlds left + scrolling My Worlds right on desktop; swipe strip + cards on phone). */
 .world-menu[data-kit-style="terminal"] { --world-mark: #4ade80; --world-wash: rgba(34,197,94,0.14); }
 .world-menu.world-menu-b.kit-panel {
-  width: min(940px, calc(100vw - 182px));
+  width: calc(100vw - 182px); /* the whole screen beside the rail (the owner, 1 Jan 2027): more worlds at once */
 }
 /* Consistent single-row Local | Online + Go Online scope switch across all 4 skins (desktop + phone). */
 .world-menu-b .online-scope[data-online-scope="worlds"] {
@@ -470,12 +336,11 @@ export const WORLD_MENU_B_CSS = `
 .world-menu.world-menu-b[data-kit-style="parchment"] .online-scope[data-online-scope="worlds"] .kit-tab:not([aria-selected="true"]) {
   color: #2c1503; text-shadow: none; background: rgba(255,246,222,0.3);
 }
-.kit-panel:is(.world-menu-b, .world-b-picture-box)[data-kit-style="parchment"] :is(.kit-label, .kit-hint, .world-b-sec-meta, .world-b-meta, .world-b-current-kicker, .world-b-objects, .world-oasis-desc, .kit-toggle-text, .online-description, .online-notice) {
+.kit-panel.world-menu-b[data-kit-style="parchment"] :is(.kit-label, .kit-hint, .world-b-sec-meta, .world-b-meta, .world-b-current-kicker, .world-b-objects, .world-oasis-desc, .kit-toggle-text, .online-description, .online-notice) {
   color: #2c1503; opacity: 1; font-weight: 700; text-shadow: none;
 }
 /* The Online side writes its hints in a sturdier face: bold would shout there. */
 .kit-panel.world-menu-b[data-kit-style="parchment"] .online-area :is(.kit-hint, .online-description) { font-weight: 500; }
-.world-b-picture-box .kit-hint { font-size: 13px; }
 .world-menu.world-menu-b[data-kit-style="parchment"] .kit-field input::placeholder { color: #3d2208; opacity: 1; }
 .world-menu-b .online-scope[data-online-scope="worlds"] .online-scope-actions {
   flex: none; flex-wrap: nowrap; gap: 6px;
@@ -489,11 +354,7 @@ export const WORLD_MENU_B_CSS = `
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   padding: 8px 10px; margin-bottom: 10px;
 }
-.world-b-current-thumb {
-  width: 82px; flex: none; padding: 0; border: 0; background: transparent;
-  cursor: pointer; border-radius: 5px; overflow: hidden; transition: filter 120ms ease;
-}
-.world-b-current-thumb:hover { filter: brightness(1.12); }
+.world-b-current-thumb { position: relative; width: 104px; flex: none; border-radius: 5px; overflow: hidden; }
 .world-b-current-thumb .world-picture { width: 100%; aspect-ratio: 16 / 10; }
 .world-b-current-info { min-width: 0; flex: 1 1 180px; }
 .world-b-current-kicker { font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.78; }
@@ -572,7 +433,7 @@ export const WORLD_MENU_B_CSS = `
 
 .world-b-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(212px, 100%), 1fr));
   gap: 10px;
 }
 .world-menu .world-b-card.kit-card {
@@ -588,6 +449,7 @@ export const WORLD_MENU_B_CSS = `
 .world-b-media-btn {
   display: block; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: pointer;
 }
+.world-b-media-btn:disabled { cursor: default; }
 .world-b-media-btn .world-picture { width: 100%; height: 100%; border-radius: 0; aspect-ratio: auto; box-shadow: none; }
 .world-b-here-pill {
   position: absolute; top: 7px; left: 7px; padding: 2px 7px; border-radius: 4px;
@@ -601,6 +463,9 @@ export const WORLD_MENU_B_CSS = `
   border: 1px solid rgba(255,255,255,0.34); background: rgba(8, 12, 22, 0.8);
   color: #f8fafc; font-size: 13px; cursor: pointer; opacity: 0.88;
 }
+/* A drawn stand-in is no picture: nothing to view larger. */
+:has(> .world-b-expand-btn):has([data-world-preview="placeholder"]) > .world-b-expand-btn { display: none; }
+@media (pointer: coarse) { .world-b-expand-btn { width: 40px; height: 40px; } }
 .world-b-expand-btn:hover, .world-b-expand-btn:focus-visible { opacity: 1; border-color: var(--world-mark); outline: none; }
 .world-b-foot {
   display: flex; align-items: center; gap: 6px; padding: 8px 10px;
@@ -615,8 +480,6 @@ export const WORLD_MENU_B_CSS = `
   font-size: 15px; font-weight: 800; line-height: 1.22;
 }
 .world-b-meta { font-size: 13px; opacity: 0.84; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.world-b-lightbox-frame { width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: #080c14; }
-.world-b-lightbox-frame .world-picture { width: 100%; height: 100%; border-radius: 0; aspect-ratio: auto; }
 
 /* Laptop 1280x720: tighten Oasis vertical rhythm slightly so all 5 destinations stay visible above the fold. */
 @media (min-width: 861px) and (max-height: 780px) {

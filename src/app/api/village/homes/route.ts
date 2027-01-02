@@ -8,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
+import { VillageFileBusyError } from '@/lib/village/village-file'
 import { HomesError, applyHomesAction, readHomes } from '@/lib/village/village-homes-server'
 
 export const dynamic = 'force-dynamic'
@@ -16,7 +17,8 @@ export const runtime = 'nodejs'
 export async function GET(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
-  const file = await readHomes()
+  let file: Awaited<ReturnType<typeof readHomes>>
+  try { file = await readHomes() } catch (error) { return failed(error) }
   const asked = request.nextUrl.searchParams.get('since')
   const since = asked === null || asked === '' ? Number.NaN : Number(asked)
   if (Number.isFinite(since) && since === file.version) return NextResponse.json({ unchanged: true, version: file.version })
@@ -36,8 +38,12 @@ export async function POST(request: NextRequest) {
     const { file, request: made } = await applyHomesAction(body)
     return NextResponse.json({ ok: true, version: file.version, ...(made ? { request: made } : {}), file })
   } catch (error) {
-    if (error instanceof HomesError) return NextResponse.json({ error: error.message }, { status: error.status })
-    console.error('[Village:Homes] Error:', error)
-    return NextResponse.json({ error: 'Internal error' }, { status: 500 })
+    return failed(error)
   }
+}
+
+function failed(error: unknown) {
+  if (error instanceof HomesError || error instanceof VillageFileBusyError) return NextResponse.json({ error: error.message }, { status: error.status })
+  console.error('[Village:Homes] Error:', error)
+  return NextResponse.json({ error: 'the Oasis could not write its file' }, { status: 500 })
 }

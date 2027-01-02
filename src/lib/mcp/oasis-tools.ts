@@ -2292,11 +2292,15 @@ tools.studio_run = async (args) => {
   if (verb !== 'job' && verb !== 'thumbs') return { ok: false, message: 'verb: setup, job, thumbs or status' }
   // job and thumbs run in the background (Anorak 4 Dec 14:37: a 9-minute take outlived the tool call and never landed):
   // the answer comes within about 40 s; the Oasis places the results and tells the Studio's agent when it ends.
+  // A world the agent names for a job it wrote itself: refused like any other change when it may not write there.
+  const where = cleanWorldId(args.worldId) || null
+  if (where) await loadToolWorld(where, 'write')
   const r = await startStudioRun(ty, verb, args.job, {
     studioRoot: root,
     base: INTERNAL_OASIS_BASE_URL,
     engine: engineHttpBase(),
     agent: studioAgentName(),
+    worldId: where,
     build: studioBuildTarget(key, verb, args.job, startedAt),
   })
   return { ok: r.ok, message: r.output ? `${r.message}\n${r.output}` : r.message, data: { exit: r.exit ?? null, ...(r.data || {}) } }

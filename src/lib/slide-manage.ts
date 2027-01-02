@@ -3,12 +3,23 @@
 // A deck with no places stays a gallery: only the pictures move.
 // Next and Previous follow slideDeckSlides. A picture whose name merely ends in a number is not a slide.
 
+import type { SlideCompanion } from './conjure/types'
+import { remapAuthored, type AuthoredDeck } from './powerpoint-presets'
 import { slideDeckSlides } from './presentation-mode'
 import { placeMode, type SlidePlace } from './slide-place'
 
-const SLIDE_CAP = 24
+/** As many as /powerpoint builds (SLIDE_WEB_MAX): a PDF of that length can be added here too. */
+export const SLIDE_CAP = 40
 
 type Row = { id: string; slideKey?: string }
+
+function withSlideId<T extends Row & { name?: string }>(slide: T, id: string): T {
+  const slideKey = slide.slideKey || slide.id
+  if (typeof slide.name === 'string' && /^Slide \d+$/.test(slide.name)) {
+    return { ...slide, id, slideKey, name: `Slide ${Number(id.match(/\d+$/)?.[0])}` }
+  }
+  return { ...slide, id, slideKey }
+}
 
 function prefixOf(id: string): string {
   return id.replace(/\d+$/, '')
@@ -35,11 +46,8 @@ function renumber<T extends Row>(slides: T[], places: readonly SlidePlace[]): { 
   const nextSlides = slides.map((slide, index) => {
     const id = numberId(prefix, index)
     ids[slide.id] = id
-    const slideKey = slide.slideKey || slide.id
-    const name = (slide as { name?: unknown }).name
     // A default "Slide 9" follows the row. A title the owner wrote stays.
-    const renamed = typeof name === 'string' && /^Slide \d+$/.test(name) ? `Slide ${index + 1}` : null
-    return renamed ? { ...slide, id, slideKey, name: renamed } : { ...slide, id, slideKey }
+    return withSlideId(slide, id)
   })
   return {
     slides: nextSlides,
@@ -140,30 +148,131 @@ export function removeSlide<T extends Row>(all: readonly T[], places: readonly S
   return edited(all, renumber(slides.filter((_, i) => i !== index), places))
 }
 
-export function addSlide<T extends Row & { name?: string }>(all: readonly T[], places: readonly SlidePlace[]): { placements: T[]; places: SlidePlace[]; ids: Record<string, string> } | null {
-  const slides = slideDeckSlides(all)
-  if (slides.length === 0 || slides.length >= SLIDE_CAP) return null
+/** What a new slide shows. A video brings the picture of its first moment, so every strip and far board has one. */
+export interface FreshSlide {
+  imageUrl: string
+  videoUrl?: string
+  step?: SlidePlace['step']
+  /** Width over height of the picture. */
+  aspect?: number
+}
+
+/** The frame to draw around a slide. A gallery draws what its maker wrote; a stage with places draws only a frame somebody picked. */
+export function slideFrameOf(slide: { imageFrameStyle?: string; slideFramePicked?: boolean } | undefined, onStage: boolean): string | undefined {
+  return slide && (!onStage || slide.slideFramePicked) ? slide.imageFrameStyle : undefined
+}
+
+type SlideRow = Row & { slideCompanion?: SlideCompanion; name?: string; imageUrl?: string; videoUrl?: string; imageBoardAspect?: number; position?: [number, number, number]; rotation?: [number, number, number]; scale?: number }
+
+/**
+ * New slides after slide `after` (0-based). Each one takes the board of that slide (size, frame, light) and its own picture.
+ * Past the cap the rest is left out: `added` says how many came in.
+ */
+export function insertSlides<T extends SlideRow>(all: readonly T[], places: readonly SlidePlace[], fresh: readonly FreshSlide[], after: number): { placements: T[]; places: SlidePlace[]; ids: Record<string, string>; at: number; added: number } | null {
+  const slides = slideDeckSlides(all as ReadonlyArray<T & { imageUrl?: string }>) as T[]
+  const room = SLIDE_CAP - slides.length
+  if (slides.length === 0 || room <= 0 || fresh.length === 0) return null
   const stamped = slides.map(slide => ({ ...slide, slideKey: slide.slideKey || slide.id }))
-  const last = stamped[stamped.length - 1]
+  const from = Math.min(stamped.length - 1, Math.max(0, after))
+  const source = stamped[from]
+  const prefix = prefixOf(source.id)
   const usedKeys = new Set<string>()
   for (const s of stamped) {
     usedKeys.add(s.id)
-    if (s.slideKey) usedKeys.add(s.slideKey)
+    usedKeys.add(s.slideKey)
   }
-  const prefix = prefixOf(last.id)
-  const tempId = `${prefix}999`
-  const copy = { ...last, id: tempId, slideKey: nextCopyKey(prefix, usedKeys), name: `Slide ${slides.length + 1}` }
-  const extra = placeMode(slides.map(slide => slide.id), places) ? [clonePlace(places, last.id, tempId)] : []
-  return edited(all, renumber([...stamped, copy], [...places, ...extra]))
+  const placed = placeMode(slides.map(slide => slide.id), places)
+  // A gallery has no places: the new boards stand in a row past the last one.
+  const last = stamped[stamped.length - 1]
+  const added = fresh.slice(0, room).map((item, index) => {
+    const id = `${prefix}${900 + index}`
+    const slideKey = nextCopyKey(prefix, usedKeys)
+    usedKeys.add(slideKey)
+    const row: typeof source & SlideRow = { ...source, id, slideKey, name: 'Slide 0', imageUrl: item.imageUrl }
+    delete row.slideCompanion
+    if (item.videoUrl) row.videoUrl = item.videoUrl
+    else delete row.videoUrl
+    if (typeof source.imageBoardAspect === 'number' && item.aspect && item.aspect > 0) row.imageBoardAspect = item.aspect
+    if (!placed && last.position) {
+      const yaw = last.rotation?.[1] ?? 0
+      const step = (index + 1) * ((last.scale ?? 3) * 1.78 + 0.8)
+      row.position = [last.position[0] + Math.cos(yaw) * step, last.position[1], last.position[2] - Math.sin(yaw) * step]
+      if (last.rotation) row.rotation = last.rotation
+    }
+    return row
+  })
+  const extra = placed ? added.map((row, index) => {
+    const place = clonePlace(places, source.id, row.id, index)
+    return fresh[index].step ? { ...place, step: fresh[index].step } : place
+  }) : []
+  const next = [...stamped.slice(0, from + 1), ...added, ...stamped.slice(from + 1)]
+  return { ...edited(all, renumber(next, [...places, ...extra])), at: from + 1, added: added.length }
 }
 
-function clonePlace(places: readonly SlidePlace[], slideId: string, tempId: string): SlidePlace {
+function clonePlace(places: readonly SlidePlace[], slideId: string, tempId: string, serial: number): SlidePlace {
   const source = places.find(place => place.slideId === slideId) ?? places[places.length - 1]
+  const mark = `-n${serial.toString(36)}${Date.now().toString(36)}`
   return {
     ...source,
     slideId: tempId,
-    lights: source.lights.map(light => ({ ...light, id: `${light.id}-n` })),
-    craftedScenes: source.craftedScenes.map(scene => ({ ...scene, id: `${scene.id}-n` })),
-    catalogPlacements: source.catalogPlacements.map(item => ({ ...item, id: `${item.id}-n` })),
+    lights: source.lights.map(light => ({ ...light, id: `${light.id}${mark}` })),
+    craftedScenes: source.craftedScenes.map(scene => ({ ...scene, id: `${scene.id}${mark}` })),
+    catalogPlacements: source.catalogPlacements.map(item => ({ ...item, id: `${item.id}${mark}` })),
   }
+}
+
+/** The deck as it stood before a delete, for the one Undo the strip offers. */
+export interface DeckBefore<T> {
+  placedCatalogAssets: readonly T[]
+  slidePlaces: SlidePlace[]
+  transforms: Record<string, unknown>
+  slideAuthored: AuthoredDeck | null
+}
+
+/**
+ * Put the deleted slide back alongside the current survivor data. The surviving keys must still be in the order left by the delete.
+ */
+export function undoDelete<T extends Row & { imageUrl?: string; name?: string }>(
+  now: DeckBefore<T>,
+  before: DeckBefore<T>,
+  after: readonly string[],
+): (DeckBefore<T> & { placedCatalogAssets: T[] }) | null {
+  const rows = slideDeckSlides(now.placedCatalogAssets)
+  if (deckMark(rows) !== after.join('|')) return null
+  const survivors = new Map(rows.map(row => [row.slideKey || row.id, row]))
+  const places = new Map(now.slidePlaces.map(place => [place.slideId, place]))
+  const deletedPlaces = new Map(before.slidePlaces.map(place => [place.slideId, place]))
+  const ids: Record<string, string> = {}
+  const deletedIds: Record<string, string> = {}
+  const slidePlaces: SlidePlace[] = []
+  const restored = slideDeckSlides(before.placedCatalogAssets).map(old => {
+    const current = survivors.get(old.slideKey || old.id)
+    const place = current ? places.get(current.id) : deletedPlaces.get(old.id)
+    if (place) slidePlaces.push({ ...place, slideId: old.id })
+    if (!current) {
+      deletedIds[old.id] = old.id
+      return old
+    }
+    ids[current.id] = old.id
+    return withSlideId(current, old.id)
+  })
+  const transforms = remapSlideTransforms(now.transforms, rows, restored, ids)
+  for (const id of Object.keys(deletedIds)) if (before.transforms[id] !== undefined) transforms[id] = before.transforms[id]
+  const liveAuthored = now.slideAuthored ? remapAuthored(now.slideAuthored, ids) : null
+  const deletedAuthored = before.slideAuthored ? remapAuthored(before.slideAuthored, deletedIds) : null
+  const slideAuthored = liveAuthored && deletedAuthored ? {
+    places: [...liveAuthored.places, ...deletedAuthored.places],
+    rows: { ...liveAuthored.rows, ...deletedAuthored.rows },
+    overrides: { ...liveAuthored.overrides, ...deletedAuthored.overrides },
+  } : liveAuthored
+  return { placedCatalogAssets: stitch(now.placedCatalogAssets, restored), slidePlaces, transforms, slideAuthored }
+}
+
+/** The slides of a deck in order, by the key that outlives renumbering. */
+export function deckKeys(all: readonly (Row & { imageUrl?: string })[]): string[] {
+  return slideDeckSlides(all).map(row => row.slideKey || row.id)
+}
+
+function deckMark(rows: readonly Row[]): string {
+  return rows.map(row => row.slideKey || row.id).join('|')
 }

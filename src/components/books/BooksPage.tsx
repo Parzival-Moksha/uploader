@@ -4,7 +4,7 @@
 
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { KitButton, KitTabs } from '@/components/ui-kit'
-import { addMonths, axisMoney, axisSteps, byCategory, byDay, byMonth, dayName, money, monthName, monthPace, monthsInPlus, NO_FILTER, periodOf, totalsOf, type BookBar, type BookEntry, type BookFilter, type BookSpan, type EntryKind } from '@/lib/books/books'
+import { addMonths, axisMoney, axisSteps, byCategory, byDay, byMonth, dayName, money, monthName, monthPace, monthsInPlus, NO_FILTER, periodOf, totalsOf, type BookBar, type BookEntry, type BookFilter, type BookSpan, type EntryKind, type Totals } from '@/lib/books/books'
 import { useCount, useWidth } from './books-motion'
 import { bookSound } from './books-sounds'
 import { CategoryIcon } from './ReceiptSlip'
@@ -49,7 +49,7 @@ export function BooksPage({ entries, currency, today, moves, onSee }: { entries:
         </div>
         <Tile kind="in" label="Came in" cents={t.inCents} was={before.inCents} lastName={was.name} currency={currency} moves={moves} />
         <Tile kind="out" label="Went out" cents={t.outCents} was={before.outCents} lastName={was.name} currency={currency} moves={moves} extra={pace ? `At this pace ${money(pace, currency, 'round')} by the end of the month` : undefined} />
-        <Tile label="VAT you paid" cents={t.vatOutCents} currency={currency} moves={moves} extra={t.vatInCents ? `VAT you were paid: ${money(t.vatInCents, currency)}` : undefined} />
+        <Tile label="VAT you paid" cents={t.vatOutCents} unknown={t.outCount > 0 && t.vatOutUnknown === t.outCount} currency={currency} moves={moves} extra={vatNote(t, currency)} />
       </div>
 
       {table ? <BookTable bars={bars} currency={currency} span={span} /> : (
@@ -89,13 +89,20 @@ function Card({ title, side, children }: { title: string; side?: ReactNode; chil
   )
 }
 
-function Tile({ label, kind, cents, was, lastName, currency, moves, extra }: { label: string; kind?: EntryKind; cents: number; was?: number; lastName?: string; currency: string; moves: boolean; extra?: string }) {
+/** What the VAT tile adds in small: receipts without a VAT, and VAT that came in. */
+export function vatNote(t: Totals, currency: string): string | undefined {
+  const missing = t.vatOutUnknown && t.vatOutUnknown < t.outCount ? `Not given on ${t.vatOutUnknown} of ${t.outCount} ${t.outCount === 1 ? 'receipt' : 'receipts'}` : ''
+  const came = t.vatInCents ? `VAT you were paid: ${money(t.vatInCents, currency)}` : ''
+  return [missing, came].filter(Boolean).join(' · ') || undefined
+}
+
+function Tile({ label, kind, cents, unknown, was, lastName, currency, moves, extra }: { label: string; kind?: EntryKind; cents: number; /** No receipt says it: the words "Not given" instead of a zero. */ unknown?: boolean; was?: number; lastName?: string; currency: string; moves: boolean; extra?: string }) {
   const n = useCount(cents, moves)
   const by = was ? Math.round((cents - was) / was * 100) : null
   return (
     <div className="bk-tile">
       <span>{kind && <i className="bk-key" data-kind={kind} />}{label}</span>
-      <b>{money(n, currency)}</b>
+      <b>{unknown ? 'Not given' : money(n, currency)}</b>
       {by !== null && <small>{by === 0 ? `The same as ${lastName}` : `${Math.abs(by)}% ${by > 0 ? 'more' : 'less'} than ${lastName}`}</small>}
       {extra && <small>{extra}</small>}
     </div>

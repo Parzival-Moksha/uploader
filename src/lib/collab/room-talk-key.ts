@@ -1,3 +1,4 @@
+import { oldHandles } from '../forge/old-handles'
 import type { TalkHold } from './collab-voice'
 import { matchesControl } from '../controls/keybindings'
 
@@ -28,7 +29,7 @@ export function talkKey(actions: TalkActions) {
   return {
     cancel,
     down(code: string, repeat: boolean, selected: boolean, read?: () => void) {
-      if (!matchesControl(code, 'room-talk') || (selected && matchesControl(code, 'handle-move'))) return false
+      if (!matchesControl(code, 'room-talk') || (selected && oldHandles() && matchesControl(code, 'handle-move'))) return false
       if (repeat || down) return true
       down = code
       started = Date.now()

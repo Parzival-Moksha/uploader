@@ -319,6 +319,12 @@ export function usePutThisWorldOnline(): PutOnlineAction | null {
   return useContext(PutOnlineContext)
 }
 
+export const powerPointPreview = process.env.NEXT_PUBLIC_OASIS_POWERPOINT_PREVIEW === '1'
+
+export function PreviewOnlineNotice() {
+  return <p className="kit-hint !text-sm !opacity-80" data-preview-online-off="">Put online is switched off on this test link.</p>
+}
+
 interface ScopeProps {
   choices: readonly LocalChoice[]
   online: boolean
@@ -332,6 +338,7 @@ export function WorldMenuContents({ ui, ...props }: ScopeProps & { ui: OnlineUI 
   const role: string | null = useCollabSession(s => s.role)
   const onlineWorldIn = useCollabSession(s => s.onlineWorldIn)
   const restoring = useCollabSession(s => 'restoringLocal' in s && s.restoringLocal === true)
+  if (powerPointPreview) return <>{!props.putOnlineInHeader && <PreviewOnlineNotice />}{props.children}</>
   // The client may unmount its provider before the local viewport is restored.
   if (!ui) {
     if (restoring) return <KitCard role="status">Returning to your local world…</KitCard>

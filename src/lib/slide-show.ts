@@ -48,7 +48,7 @@ export const useSlideShow = create<SlideShow>(set => ({
     const onScreen = slides[state.deck.index]
     const leaving = onScreen ? placeFor(onScreen.id, store.slidePlaces) : null
     const kind = resolveMotion(store.slideTransition, leaving?.step === 'still' ? 'still' : 'fly', seconds, reducedMotion, vrPresenting)
-    return { deck: stepDeck(state.deck, count, direction, seconds, kind, now) }
+    return { deck: stepDeck(state.deck, count, direction, seconds, kind, now, store.slideTransition) }
   }),
   finish: gen => set(state => ({ deck: finishFlight(state.deck, gen), veil: 0 })),
   cancel: gen => set(state => ({ deck: cancelFlight(state.deck, gen), veil: 0 })),

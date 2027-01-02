@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 
 import { fitPictureInBoard } from '@/lib/slide-gallery'
-import { localMediaUrl } from '@/lib/local-media-url'
+import { isCrossOrigin, localMediaUrl } from '@/lib/local-media-url'
 import { requestSlidePicture } from '@/lib/slide-picture-queue'
 
 const FAR_EDGE = 256
@@ -34,12 +34,59 @@ function textureFrom(source: HTMLImageElement | HTMLCanvasElement, width: number
   return texture
 }
 
+/** The running film of a video slide, or null while there is none. Leaving the slide stops it and lets the file go. */
+function useFilm(videoUrl: string | undefined): THREE.VideoTexture | null {
+  const [film, setFilm] = useState<THREE.VideoTexture | null>(null)
+  useEffect(() => {
+    if (!videoUrl) return
+    const video = document.createElement('video')
+    const src = localMediaUrl(videoUrl)
+    if (isCrossOrigin(src, window.location.origin)) video.crossOrigin = 'anonymous'
+    video.loop = true
+    video.playsInline = true
+    video.preload = 'auto'
+    // Some browsers stop handing over frames of a video that is fully hidden.
+    video.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.001;pointer-events:none;z-index:-1'
+    let gone = false
+    let texture: THREE.VideoTexture | null = null
+    const firstFrame = () => {
+      if (gone || texture || !video.videoWidth) return
+      texture = new THREE.VideoTexture(video)
+      texture.colorSpace = THREE.SRGBColorSpace
+      texture.generateMipmaps = false
+      setFilm(texture)
+    }
+    video.addEventListener('timeupdate', firstFrame)
+    document.body.appendChild(video)
+    video.src = src
+    // With sound when the browser allows it, without when it does not.
+    video.play().catch(() => {
+      if (gone) return
+      video.muted = true
+      video.play().catch(() => { /* the still stays */ })
+    })
+    return () => {
+      gone = true
+      video.removeEventListener('timeupdate', firstFrame)
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+      video.remove()
+      texture?.dispose()
+      setFilm(null)
+    }
+  }, [videoUrl])
+  return film
+}
+
 export function SlidePicture({
   imageUrl,
   scale,
   opacity = 1,
   sharp,
   order,
+  videoUrl,
+  playing = false,
   onAspect,
 }: {
   imageUrl: string
@@ -47,6 +94,9 @@ export function SlidePicture({
   opacity?: number
   sharp: boolean
   order: number
+  /** A video slide: imageUrl is its first moment, and the film runs only while `playing`. */
+  videoUrl?: string
+  playing?: boolean
   onAspect?: (aspect: number) => void
 }) {
   const [map, setMap] = useState<THREE.Texture | null>(null)
@@ -97,14 +147,17 @@ export function SlidePicture({
     shownKey.current = null
     texture?.dispose()
   }, [])
+  const film = useFilm(playing ? videoUrl : undefined)
+  const drawn = film ?? map
   return (
     <group position={[0, fitted.h / 2, 0]}>
       <mesh>
         <planeGeometry args={[fitted.fitW, fitted.fitH]} />
-        {map ? (
-          <meshBasicMaterial map={map} side={THREE.DoubleSide} toneMapped={false} transparent={shown < 1} opacity={shown} depthWrite={shown >= 1} />
+        {drawn ? (
+          // A film and a still need different shaders, so the material is made again for the other kind.
+          <meshBasicMaterial key={film ? 'film' : 'still'} map={drawn} side={THREE.FrontSide} toneMapped={false} transparent={shown < 1} opacity={shown} depthWrite={shown >= 1} />
         ) : (
-          <meshStandardMaterial color="#d9d3c7" side={THREE.DoubleSide} transparent={shown < 1} opacity={shown} depthWrite={shown >= 1} roughness={0.9} />
+          <meshStandardMaterial color="#d9d3c7" side={THREE.FrontSide} transparent={shown < 1} opacity={shown} depthWrite={shown >= 1} roughness={0.9} />
         )}
       </mesh>
     </group>

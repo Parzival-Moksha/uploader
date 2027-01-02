@@ -48,6 +48,11 @@ export function jobOutcome(input: { job: string; placements: PlacementLike[]; ag
   const run = runLineFor(input.job, input.run)
   if (run && /^(video|thumbnails) failed/.test(run)) return { state: 'failed', line: run.slice(0, 160) }
   if (run && /^done, but /.test(run)) return { state: 'failed', line: run.slice(0, 200) }
+  // One clip in every style has no <job>.mp4: its films are <job>-<style>.mp4, and the run line says when they all stand.
+  if (run && /^done: /.test(run)) {
+    const films = input.placements.filter(p => p.videoUrl?.startsWith(`/api/studio/file/results/${input.job}-`) && !/-short(-\d+)?\.mp4$/.test(p.videoUrl)).length
+    if (films) return { state: 'done', line: `Done · ${films} style${films === 1 ? ' is' : 's are'} on the screen` }
+  }
   if (run && !/^done/.test(run)) return { state: 'editing', line: run.slice(0, 160) }
   // Gone after he worked (his agent closed or vanished; Merge Goat on ee8b35d4): a failure now, not 45 minutes of 'editing'.
   if (input.worked && !input.agent) return { state: 'failed', line: 'Tyler left before the video was ready: press Make Video again.' }

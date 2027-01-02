@@ -210,6 +210,16 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     if (now() < swallowMenuUntil || tracker.turning) { e.preventDefault(); e.stopImmediatePropagation() }
   }
   const onAway = () => { if (tracker.held) finish(); if (leftTracker.held) finishLeft() }
+  // A turn continues by drag when no lock is available. Escape must end
+  // that gesture too, even if the browser reports only a lost lock.
+  const onEscape = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return
+    // GameMenu checks defaultPrevented after dispatch. A drag-only or
+    // still-pending turn owns this Escape just as a locked turn does.
+    if (tracker.turning || leftTracker.turning) event.preventDefault()
+    if (!deps.locked()) onAway()
+  }
+  const onLockChange = () => { if (!deps.locked() && tracker.held) finish() }
   const unsubscribe = deps.onModeChange?.(() => {
     if (tracker.held && !deps.active()) finish()
     if (leftTracker.held && !deps.leftActive?.()) finishLeft()
@@ -221,6 +231,8 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
   window.addEventListener('pointercancel', onAway, true)
   window.addEventListener('click', onClick, true)
   window.addEventListener('contextmenu', onMenu, true)
+  window.addEventListener('keydown', onEscape, true)
+  document.addEventListener('pointerlockchange', onLockChange)
   window.addEventListener('blur', onAway)
   document.addEventListener('visibilitychange', onHidden)
   return () => {
@@ -231,6 +243,8 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     window.removeEventListener('pointercancel', onAway, true)
     window.removeEventListener('click', onClick, true)
     window.removeEventListener('contextmenu', onMenu, true)
+    window.removeEventListener('keydown', onEscape, true)
+    document.removeEventListener('pointerlockchange', onLockChange)
     window.removeEventListener('blur', onAway)
     document.removeEventListener('visibilitychange', onHidden)
     heldNow = false

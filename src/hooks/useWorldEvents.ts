@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import type { CatalogPlacement, ConjuredAsset, CraftedScene, ObjectBehavior, WorldLight } from '@/lib/conjure/types'
+import type { CatalogPlacement, ConjuredAsset, CraftedScene, ObjectBehavior, SlideCompanion, WorldLight } from '@/lib/conjure/types'
 import { cancelPendingSave, getActiveWorldId, getWorldRegistry, saveWasRefused } from '@/lib/forge/world-persistence'
 import type { WorldEvent } from '@/lib/mcp/world-events'
 import { useOasisStore } from '@/store/oasisStore'
@@ -92,6 +92,7 @@ export function readCatalogPlacement(value: unknown): CatalogPlacement | null {
   const rotation = Array.isArray(record.rotation) && record.rotation.length >= 3
     ? [Number(record.rotation[0]), Number(record.rotation[1]), Number(record.rotation[2])] as [number, number, number]
     : undefined
+  const companion = readSlideCompanion(record.slideCompanion)
   const scale = typeof record.scale === 'number' ? record.scale : Number(record.scale)
   return {
     id: record.id,
@@ -108,6 +109,8 @@ export function readCatalogPlacement(value: unknown): CatalogPlacement | null {
     ...(typeof record.imageFrameThickness === 'number' ? { imageFrameThickness: record.imageFrameThickness } : {}),
     ...(typeof record.imageBoardAspect === 'number' && record.imageBoardAspect > 0 ? { imageBoardAspect: record.imageBoardAspect } : {}),
     ...(typeof record.slideKey === 'string' && record.slideKey.length > 0 ? { slideKey: record.slideKey } : {}),
+    ...(companion ? { slideCompanion: companion } : {}),
+    ...(record.slideFramePicked === true ? { slideFramePicked: true } : {}),
     ...(record.imageSelfLit === true ? { imageSelfLit: true } : {}),
     ...(typeof record.mediaOpacity === 'number' ? { mediaOpacity: record.mediaOpacity } : {}),
     ...(record.imageDisplayMode === '2d' || record.imageDisplayMode === '3d' ? { imageDisplayMode: record.imageDisplayMode } : {}),
@@ -121,6 +124,17 @@ export function readCatalogPlacement(value: unknown): CatalogPlacement | null {
     ...(typeof record.audioMaxDistance === 'number' ? { audioMaxDistance: record.audioMaxDistance } : {}),
     ...(typeof record.audioMuted === 'boolean' ? { audioMuted: record.audioMuted } : {}),
   }
+}
+
+function readSlideCompanion(value: unknown): SlideCompanion | null {
+  const item = asRecord(value)
+  if (item?.kind === 'craft') {
+    const scene = readCraftedScene(item.scene)
+    return scene ? { kind: 'craft', scene } : null
+  }
+  if (item?.kind !== 'model' || typeof item.id !== 'string' || typeof item.name !== 'string' ||
+      typeof item.path !== 'string' || typeof item.scale !== 'number' || !Number.isFinite(item.scale)) return null
+  return { kind: 'model', id: item.id, name: item.name, path: item.path, scale: item.scale }
 }
 
 // Like readCatalogPlacement: what these two readers leave out is lost from the page, so every field is listed.

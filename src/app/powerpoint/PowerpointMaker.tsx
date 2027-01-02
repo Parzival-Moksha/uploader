@@ -192,7 +192,8 @@ export function PowerpointMaker({ keepMs = 0 }: { keepMs?: number }) {
     if (saved.preset && HALLIDAY_PRESETS.some(p => p.id === saved.preset)) setPreset(saved.preset)
     if (saved.alignment && STUDIO_ALIGNMENTS.some(a => a.id === saved.alignment)) setAlignment(saved.alignment)
     if (saved.sky && STUDIO_SKIES.some(s => s.id === saved.sky)) setSky(saved.sky)
-    if (saved.transition && STUDIO_TRANSITIONS.some(t => t.id === saved.transition)) setTransition(saved.transition)
+    if (String(saved.transition) === 'crossfade') setTransition('cut')
+    else if (saved.transition && STUDIO_TRANSITIONS.some(t => t.id === saved.transition)) setTransition(saved.transition)
     if (typeof saved.transitionSec === 'number') setTransitionSec(clampTransitionSec(saved.transitionSec))
     if (typeof saved.audienceEnabled === 'boolean') setAudienceEnabled(saved.audienceEnabled)
     if (Array.isArray(saved.audienceSlides) && saved.audienceSlides.length > 0) setAudienceSlides(saved.audienceSlides)
@@ -776,7 +777,7 @@ export function PowerpointMaker({ keepMs = 0 }: { keepMs?: number }) {
                 <div style={{ fontSize: 13, color: MUTED, marginTop: 2 }}>
                   Alignment: <strong style={{ color: INK }}>{STUDIO_ALIGNMENTS.find(a => a.id === alignment)?.title}</strong>
                   {' · '}Sky: <strong style={{ color: INK }}>{STUDIO_SKIES.find(s => s.id === sky)?.title}</strong>
-                  {' · '}Transition: <strong style={{ color: INK }}>{STUDIO_TRANSITIONS.find(t => t.id === transition)?.title} ({transitionSec.toFixed(2)}s)</strong>
+                  {' · '}Transition: <strong style={{ color: INK }}>{STUDIO_TRANSITIONS.find(t => t.id === transition)?.title}{transition !== 'cut' && ` (${transitionSec.toFixed(2)}s)`}</strong>
                   {' · '}2way.space: <strong style={{ color: validAudienceCount > 0 ? '#34d399' : MUTED }}>{validAudienceCount > 0 ? `${validAudienceCount} private card${validAudienceCount === 1 ? '' : 's'} for Live Poll` : 'Off'}</strong>
                 </div>
               </div>
@@ -819,7 +820,7 @@ export function PowerpointMaker({ keepMs = 0 }: { keepMs?: number }) {
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 8 }}>
                     <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: 1.4, color: MUTED }}>TRANSITION STYLE &amp; SPEED (SAVED ON DECK)</div>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: 13, color: INK }}>
+                    {transition !== 'cut' && <label style={{ display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: 13, color: INK }}>
                       <span>Speed: <strong>{transitionSec.toFixed(2)} s</strong></span>
                       <input
                         type="range"
@@ -830,7 +831,7 @@ export function PowerpointMaker({ keepMs = 0 }: { keepMs?: number }) {
                         onChange={e => setTransitionSec(clampTransitionSec(Number(e.target.value)))}
                         style={{ width: 140, accentColor: activePreset.palette.accentHex }}
                       />
-                    </label>
+                    </label>}
                   </div>
                   <div className="pp-chip-grid" role="radiogroup" aria-label="Transition Style">
                     {STUDIO_TRANSITIONS.map(t => (
@@ -983,7 +984,7 @@ export function PowerpointMaker({ keepMs = 0 }: { keepMs?: number }) {
                 {made.appliedStudio ? getPresetById(made.appliedStudio.preset).title : `${made.galleryStyle === 'stars' ? 'Stars' : 'Boards'} gallery`}
               </strong>
               {made.appliedStudio
-                ? ` · ${STUDIO_ALIGNMENTS.find(a => a.id === made.appliedStudio!.alignment)?.title ?? made.galleryLayout} · ${STUDIO_TRANSITIONS.find(t => t.id === made.appliedStudio!.transition)?.title ?? made.appliedStudio.transition} (${made.appliedStudio.transitionSec.toFixed(2)}s)`
+                ? ` · ${STUDIO_ALIGNMENTS.find(a => a.id === made.appliedStudio!.alignment)?.title ?? made.galleryLayout} · ${STUDIO_TRANSITIONS.find(t => t.id === made.appliedStudio!.transition)?.title ?? made.appliedStudio.transition}${made.appliedStudio.transition === 'cut' ? '' : ` (${made.appliedStudio.transitionSec.toFixed(2)}s)`}`
                 : ` (${made.galleryLayout} layout)`}
               {made.appliedStudio && made.appliedStudio.audienceCardCount > 0
                 ? ` · ${made.appliedStudio.audienceCardCount} private 2way.space card${made.appliedStudio.audienceCardCount === 1 ? '' : 's'} saved for Live Poll`

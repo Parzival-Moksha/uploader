@@ -37,19 +37,19 @@ export interface SlidePlace {
   board: SlideBoardPose
   stand: SlidePose
   doorway: SlideDoorway
-  /** fly goes through the picture. still keeps the visitor on the stand and fades the place. */
+  /** fly goes through the picture. still keeps the visitor on the stand and cuts to the next place. */
   step: PlaceStep
 }
 
 export const SLIDE_TRANSITION_DEFAULT = 1.2
 export const SLIDE_TRANSITION_MAX = 4
 
-/** How Next moves, for the whole deck. Fly opens the picture. Fade stands still. Cut is instant. */
-export type SlideEffect = 'fly' | 'fade' | 'cut'
+/** How Next moves, for the whole deck. Fly opens the picture. Cut is instant. */
+export type SlideEffect = 'fly' | 'cut'
 export const SLIDE_EFFECT_DEFAULT: SlideEffect = 'fly'
 
 export function readSlideEffect(value: unknown): SlideEffect {
-  return value === 'fade' || value === 'cut' ? value : SLIDE_EFFECT_DEFAULT
+  return value === 'fade' || value === 'crossfade' || value === 'cut' ? 'cut' : SLIDE_EFFECT_DEFAULT
 }
 const DOOR_WIDTH = 1.6
 const DOOR_HEIGHT = 2.4
@@ -127,7 +127,7 @@ function readDoor(raw: unknown, stand: SlidePose, board: SlideBoardPose): SlideD
 }
 
 /** How far every stand sits from its board, for the whole deck. 1 is the distance the line-up was built at. */
-export const STAND_SCALE_MIN = 0.7
+export const STAND_SCALE_MIN = 0.2
 export const STAND_SCALE_MAX = 2
 export const STAND_SCALE_DEFAULT = 1
 

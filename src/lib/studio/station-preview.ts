@@ -28,8 +28,8 @@ export function effectPreview(id: string): PreviewPlan | null {
 }
 
 export function autoBed(styleValue: unknown): string {
-  if (styleValue === 'on:machine-gun') return 'drive-2'
-  if (styleValue === 'on:vanilla' || styleValue === 'on') return 'drive'
+  if (styleValue === 'on:machine-gun' || styleValue === 'on:schizo') return 'drive-2'
+  if (styleValue === 'on:vanilla' || styleValue === 'on:fast' || styleValue === 'on') return 'drive'
   // With Style also automatic, the job decides from the actual clip. Preview the screen bed.
   return 'explore'
 }

@@ -25,17 +25,19 @@ function ReviewButton({ x, y, width, height, word, onPress }: { x: number; y: nu
     onPress()
   }
   return (
-    <group position={[x, y, 0]}>
+    // On the group, not on the face: the word lies in front of the face, and a click on it went past the button to the video and picked it.
+    <group
+      position={[x, y, 0]}
+      onClick={press}
+      onPointerOver={event => { event.stopPropagation(); setHot(true) }}
+      onPointerOut={() => setHot(false)}
+    >
       {/* the brass rim */}
       <mesh position={[0, 0, -0.004]}>
         <boxGeometry args={[width + height * 0.12, height * 1.12, height * 0.12]} />
         <meshStandardMaterial color={BRASS} metalness={0.55} roughness={0.35} />
       </mesh>
-      <mesh
-        onClick={press}
-        onPointerOver={event => { event.stopPropagation(); setHot(true) }}
-        onPointerOut={() => setHot(false)}
-      >
+      <mesh>
         <boxGeometry args={[width, height, height * 0.16]} />
         <meshStandardMaterial color={FACE} emissive={BRASS} emissiveIntensity={hot ? 0.35 : 0.08} />
       </mesh>

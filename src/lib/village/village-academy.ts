@@ -722,8 +722,12 @@ export interface AcademyNeeds {
   met: boolean
   missing: string | null
   setup: string | null
-  /** 'studio': Tyler's one-time setup (POST /api/studio/tyler, about a minute) fixes it; the sheet offers the button. */
+  /** Met, but a part is missing (telling voices apart): one plain line, with the same setup to try again. */
+  notice?: string
+  /** 'studio': Tyler's one-time setup (POST /api/studio/tyler, 15 to 20 minutes) fixes it; the sheet offers the button. */
   setupAction?: 'studio'
+  /** The tool that comes first, in a word or two: "needs ffmpeg first" in place of "ready to learn". */
+  first?: string
   /** What is missing is a key: the sheet checks it against the keychain as it is now. */
   keys?: boolean
   /** Voice input is ready on this device. This is a display default, never a paid mark. */
@@ -742,24 +746,42 @@ export function academySkillNeeds(skill: Pick<AcademySkill, 'keys' | 'tools' | '
     return { met: true, missing: null, setup: null }
   }
   if (tools.includes('ffmpeg') && !have.tools.has('ffmpeg')) {
-    return { met: false, missing: 'This computer has no ffmpeg yet (the video tool).', setup: 'Ask your agent: "Install ffmpeg on this computer and check it runs."' }
+    return { met: false, first: 'ffmpeg', missing: 'This computer has no ffmpeg yet (the video tool).', setup: 'Ask your agent: "Install ffmpeg on this computer and check it runs."' }
   }
   if (tools.includes('transcriber') && !have.tools.has('transcriber')) {
-    return { met: false, missing: 'This computer cannot turn speech into text yet.', setup: "One-time setup, about a minute (it installs a transcriber), or add an ElevenLabs or OpenAI key in Keys.", setupAction: 'studio' }
+    return { met: false, first: 'its setup', missing: 'This computer cannot turn speech into text yet.', setup: "One-time setup, about 15 to 20 minutes: it installs a transcriber and fetches about 700 MB. Or add an ElevenLabs or OpenAI key in Keys.", setupAction: 'studio' }
   }
   if (tools.includes('libass') && !have.tools.has('libass')) {
-    return { met: false, missing: "This computer's ffmpeg cannot draw captions yet (it has no libass).", setup: 'One-time setup, about a minute (it finds an ffmpeg that draws captions).', setupAction: 'studio' }
+    return { met: false, first: 'its setup', missing: "This computer's ffmpeg cannot draw captions yet (it has no libass).", setup: 'One-time setup, about 15 to 20 minutes: it finds an ffmpeg that draws captions and fetches about 700 MB of tools.', setupAction: 'studio' }
   }
   if (tools.includes('opencv') && !have.tools.has('opencv')) {
-    return { met: false, missing: 'This computer has no OpenCV yet (it finds the best frame).', setup: 'One-time setup, about a minute (it adds OpenCV).', setupAction: 'studio' }
+    return { met: false, first: 'its setup', missing: 'This computer has no OpenCV yet (it finds the best frame).', setup: 'One-time setup, about 15 to 20 minutes: it adds OpenCV and fetches about 700 MB of tools.', setupAction: 'studio' }
   }
   if (tools.includes('chrome-ext') && !have.tools.has('chrome-ext')) {
-    return { met: false, missing: 'Needs the Claude in Chrome extension, signed in to YouTube in that browser.', setup: 'Add Claude in Chrome to Chrome or Brave, and sign in to YouTube there.' }
+    return { met: false, first: 'Claude in Chrome', missing: 'Needs the Claude in Chrome extension, signed in to YouTube in that browser.', setup: 'Add Claude in Chrome to Chrome or Brave, and sign in to YouTube there.' }
   }
   if (!skillKeysHeld(skill, key => have.keys.has(key))) {
     return { met: false, missing: missingKeysLine(skill, key => keyNames.get(key) || key), setup: 'Add it in Keys (K, then Keys).', keys: true }
   }
   return { met: true, missing: null, setup: null }
+}
+
+/** A skill's state in words, never "ready to learn" while a tool it needs is missing on this computer. */
+export function toolFirstWords(look: AcademyNodeLook, needs: AcademyNeeds | null | undefined): string | null {
+  return look === 'available' && needs && !needs.met && needs.first ? `needs ${needs.first} first` : null
+}
+
+/** The free way to labelled speakers, said beside the missing key before the Studio is set up (Sol, order 2034). */
+export const STUDIO_WITHOUT_KEY = 'Or without a key: the one-time Studio setup does it on this computer. About 15 to 20 minutes, and it fetches about 700 MB.'
+
+/**
+ * The Studio's own answer about telling voices apart (Diarization, Transcription): a set-up Studio does it here, so a missing
+ * ElevenLabs key is no reason to hold it back (Academy, order 2034); without the speaker models it is ready, but not whole.
+ */
+export function studioVoicesNeeds(needs: AcademyNeeds, setUp: boolean, voicesMissing: string | null): AcademyNeeds {
+  if (!needs.met && needs.keys && !setUp) return { ...needs, setup: [needs.setup, STUDIO_WITHOUT_KEY].filter(Boolean).join(' '), setupAction: 'studio' }
+  const here: AcademyNeeds = !needs.met && needs.keys && setUp ? { met: true, missing: null, setup: null } : needs
+  return here.met && voicesMissing ? { ...here, notice: voicesMissing, setupAction: 'studio' } : here
 }
 
 export interface AcademyCheckerCandidate {

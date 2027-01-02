@@ -9,7 +9,11 @@
 import * as THREE from 'three'
 import { ACADEMY_KEY_COLOR, type AcademyIconPart, type AcademyKeyKind, type AcademyNodeLook } from '../../lib/village/village-academy'
 import type { KeyState } from '../../lib/village/keychain'
+import { loadSkillArt, skillArtCell } from '../../lib/village/skill-art'
 import {
+  LANE_NAME_SIZE,
+  laneNameHalfWidth,
+  ACADEMY_MAP,
   ACADEMY_MAP_LABEL_FONT_UNITS,
   ACADEMY_MAP_MIN_NAME_PX,
   clampMapView,
@@ -70,14 +74,16 @@ const TILE = { width: LABEL.width, height: FACE + LABEL.gap + LABEL.height }
 /** From the node's centre (the face's centre) to the tile's centre. */
 const TILE_OFFSET_Y = FACE / 2 - TILE.height / 2
 const FONT = 'Bahnschrift, "Barlow Condensed", "Segoe UI", system-ui, "Apple Color Emoji", "Oasis Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif'
-const LOCKED_SCALE = 0.84
+const LOCKED_SCALE = 0.9
+/** A line between two skills, with its soft sides, is never thinner than this many of the screen's own pixels. */
+const MIN_LINE_PX = 2.6
 const HOVER_SCALE = 1.16
 const FOV = 30
 const FLASH_MS = 1700
-const LANE_NAME_SCALE = 2.1
+/** A lane name's tile is this much bigger than a node's: the longest name fits at the one size they all have. */
+const LANE_NAME_SCALE = 3
 /** Zoomed out, a node never gets smaller on screen than this many pixels per board unit would make it. */
 const MIN_NODE_PX = 25
-const MAX_ZOOM_GROW = 1.4
 /** Where a node's name stands, for finding names that cover each other. */
 const LABEL_BOX = { width: LABEL.width, height: LABEL.height, drop: FACE / 2 + LABEL.gap + LABEL.height / 2, face: FACE * 0.43, slack: 0.16 }
 /** The label's share of a tile, from its lower edge up (with half the gap: the key gems stand on the label's edge). */
@@ -193,8 +199,39 @@ function fit(ctx: CanvasRenderingContext2D, text: string, weight: number, size: 
   return size
 }
 
+/** How far a picture reaches past its frame: the narrow frames (diamond, pentagon) show all of it, smaller. */
+function artSize(corners: number, radius: number): number {
+  return radius * (corners === 4 ? 1.72 : corners === 5 ? 1.94 : 2.1)
+}
+
+/** The skill's own picture on the face (already clipped to its frame): grey while locked, in full colour once it is open. */
+function drawArt(ctx: CanvasRenderingContext2D, art: HTMLImageElement, cell: { x: number; y: number; size: number }, cx: number, cy: number, radius: number, node: MapNodeSpec): void {
+  const size = artSize(node.corners, radius)
+  const reach = radius * 1.2
+  ctx.fillStyle = '#0e1422' // the pictures' own background, so the sheet's edge never shows inside a wider frame
+  ctx.fillRect(cx - reach, cy - reach, reach * 2, reach * 2)
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(art, cell.x + 1, cell.y + 1, cell.size - 2, cell.size - 2, cx - size / 2, cy - size / 2, size, size)
+  if (node.look === 'locked') {
+    // Grey, but light: the picture over itself lifts its shapes off the dark, so a wallet and a note still differ at
+    // the size of the whole map. Blending works in every browser; canvas filters do not (Safari).
+    ctx.globalCompositeOperation = 'screen'
+    ctx.drawImage(art, cell.x + 1, cell.y + 1, cell.size - 2, cell.size - 2, cx - size / 2, cy - size / 2, size, size)
+    ctx.globalCompositeOperation = 'saturation'
+    ctx.fillStyle = '#808080'
+    ctx.fillRect(cx - reach, cy - reach, reach * 2, reach * 2)
+    ctx.globalCompositeOperation = 'source-over'
+  } else if (node.look === 'claimed') {
+    // Said, not checked yet: its lower half carries the lane's colour.
+    ctx.globalAlpha = 0.38
+    ctx.fillStyle = node.color
+    ctx.fillRect(cx - reach, cy + radius * 0.25, reach * 2, reach)
+    ctx.globalAlpha = 1
+  }
+}
+
 /** One node's tile at (x, y): the face in its lane's shape and pattern, then the label with its key gems. `u`: pixels per board unit. Returns the printed name font height in board units. */
-function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: number, y: number, u: number): number {
+function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: number, y: number, u: number, art: HTMLImageElement | null): number {
   const w = TILE.width * u
   const face = FACE * u
   const cx = x + w / 2
@@ -202,6 +239,7 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
   const radius = face * 0.43
   const { look, color } = node
   const locked = look === 'locked'
+  const picture = art && skillArtCell(node.id)
   ctx.clearRect(x, y, w, TILE.height * u)
 
   ctx.save()
@@ -209,7 +247,8 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
   ctx.clip()
   ctx.fillStyle = locked ? '#161d2e' : '#0b1020'
   ctx.fillRect(cx - face / 2, cy - face / 2, face, face)
-  if (look === 'verified' || look === 'claimed') {
+  if (art && picture) drawArt(ctx, art, picture, cx, cy, radius, node)
+  else if (look === 'verified' || look === 'claimed') {
     const top = look === 'verified' ? cy - face / 2 : cy + radius * 0.08
     const fill = ctx.createRadialGradient(cx, cy - radius * 0.35, radius * 0.1, cx, cy, radius * 1.25)
     fill.addColorStop(0, '#ffffff')
@@ -219,11 +258,23 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
     ctx.fillRect(cx - face / 2, top, face, cy + face / 2 - top)
   }
   // The lane's own texture: faint on a dark face, a shade darker on a lit one.
-  ctx.globalAlpha = locked ? 0.12 : look === 'verified' ? 0.16 : 0.2
-  ctx.strokeStyle = look === 'verified' ? '#04101c' : locked ? '#94a3b8' : color
-  drawPattern(ctx, node.pattern, cx, cy, radius)
-  ctx.globalAlpha = 1
+  if (!picture) {
+    ctx.globalAlpha = locked ? 0.12 : look === 'verified' ? 0.16 : 0.2
+    ctx.strokeStyle = look === 'verified' ? '#04101c' : locked ? '#94a3b8' : color
+    drawPattern(ctx, node.pattern, cx, cy, radius)
+    ctx.globalAlpha = 1
+  }
   ctx.restore()
+
+  if (picture && look === 'verified') {
+    // Done is louder, never smaller: a disc of the lane's colour stands out behind the frame, the picture keeps its size.
+    ctx.globalCompositeOperation = 'destination-over'
+    ctx.beginPath()
+    ctx.arc(cx, cy, face * 0.5, 0, Math.PI * 2)
+    ctx.fillStyle = color
+    ctx.fill()
+    ctx.globalCompositeOperation = 'source-over'
+  }
 
   // The frame: dashed for an optional side skill, doubled for a flagship.
   shapePath(ctx, cx, cy, radius, node.corners)
@@ -239,7 +290,8 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
   }
 
   const ink = locked ? '#a3b0c6' : look === 'available' ? color : look === 'claimed' ? '#ffffff' : '#06121f'
-  if (node.icon?.length) drawIcon(ctx, node.icon, cx, cy, face * 0.46, ink, look === 'claimed' ? '#0b1020' : null)
+  if (picture) { /* the picture says it */ }
+  else if (node.icon?.length) drawIcon(ctx, node.icon, cx, cy, face * 0.46, ink, look === 'claimed' ? '#0b1020' : null)
   else {
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
@@ -315,8 +367,8 @@ function drawLaneTile(ctx: CanvasRenderingContext2D, name: string, color: string
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const text = name.toUpperCase()
-  try { (ctx as unknown as { letterSpacing: string }).letterSpacing = `${Math.round(u * 0.06)}px` } catch { /* older browsers */ }
-  fit(ctx, text, 700, Math.round(h * 0.3), w - u * 0.2)
+  try { (ctx as unknown as { letterSpacing: string }).letterSpacing = `${Math.round(u * 0.04)}px` } catch { /* older browsers */ }
+  fit(ctx, text, 700, Math.round((u * LANE_NAME_SIZE) / LANE_NAME_SCALE), w - u * 0.06)
   ctx.fillStyle = color
   ctx.globalAlpha = 0.9
   ctx.fillText(text, x + w / 2, y + h / 2)
@@ -405,6 +457,7 @@ const LINE_VERTEX = /* glsl */ `
   attribute vec4 aEnds;  // from.xy, to.xy
   attribute vec4 aColor; // rgb, strength
   attribute float aWidth;
+  uniform float uLineMin;
   varying vec2 vAt;
   varying vec4 vColor;
   varying float vLength;
@@ -416,7 +469,7 @@ const LINE_VERTEX = /* glsl */ `
     vec2 normal = vLength > 0.0001 ? vec2(-along.y, along.x) / vLength : vec2(0.0, 1.0);
     vAt = vec2(position.x + 0.5, position.y * 2.0);
     vColor = aColor;
-    vec2 p = a + along * (position.x + 0.5) + normal * position.y * aWidth;
+    vec2 p = a + along * (position.x + 0.5) + normal * position.y * max(aWidth, uLineMin);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, -0.12, 1.0);
   }
 `
@@ -484,6 +537,8 @@ export class AcademyMapEngine {
   private focusLine: SVGLineElement | null = null
   private focusDot: SVGCircleElement | null = null
   private kitStyle = 'glass'
+  /** The sheet with every skill's picture, once it is here; until then the line icons stand in. */
+  private art: HTMLImageElement | null = null
 
   private atlas: { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture; cols: number; u: number; tileW: number; tileH: number } | null = null
   private tiles: THREE.Mesh | null = null
@@ -491,7 +546,7 @@ export class AcademyMapEngine {
   private lines: THREE.Mesh | null = null
   private guides: THREE.LineSegments | null = null
   private stars: THREE.Points | null = null
-  private uniforms = { uTime: { value: 0 }, uFade: { value: 0 }, uZoom: { value: 1 } }
+  private uniforms = { uTime: { value: 0 }, uFade: { value: 0 }, uZoom: { value: 1 }, uLineMin: { value: 0 } }
 
   private view: AcademyMapView = { x: 0, y: 0, span: 40 }
   private goal: AcademyMapView = { x: 0, y: 0, span: 40 }
@@ -886,7 +941,8 @@ export class AcademyMapEngine {
       for (let k = 0; k < steps; k += 1) {
         const a = (k * 2 * Math.PI) / steps
         const b = ((k + 1) * 2 * Math.PI) / steps
-        ringPoints.push(Math.cos(a) * radius, Math.sin(a) * radius, -0.3, Math.cos(b) * radius, Math.sin(b) * radius, -0.3)
+        const { x: wide, y: high } = layout.stretch
+        ringPoints.push(Math.cos(a) * radius * wide, Math.sin(a) * radius * high, -0.3, Math.cos(b) * radius * wide, Math.sin(b) * radius * high, -0.3)
       }
     }
     const guideGeometry = new THREE.BufferGeometry()
@@ -916,6 +972,11 @@ export class AcademyMapEngine {
     quad.dispose()
     this.print()
     this.applyLooks()
+    if (!this.art) void loadSkillArt().then(art => {
+      if (!art || this.disposed || this.art) return
+      this.art = art
+      if (this.layout) { this.print(true); this.wake() }
+    })
     // The page's display font may arrive after the first print.
     const wanted = `700 32px ${FONT}`
     try {
@@ -936,7 +997,7 @@ export class AcademyMapEngine {
       const spec = this.specOf(node.id)
       if (!spec || (!all && this.printed[index] === tileSignature(spec))) return
       const { x, y } = place(index)
-      this.nameFontUnits[index] = drawNodeTile(ctx, spec, x, y, atlas.u)
+      this.nameFontUnits[index] = drawNodeTile(ctx, spec, x, y, atlas.u, this.art)
       this.printed[index] = tileSignature(spec)
     })
     this.crowdedAt = 0
@@ -992,7 +1053,7 @@ export class AcademyMapEngine {
       if (from?.dim || to?.dim) {
         // Off the picked agent's path: dimmer than the active path, yet still clearly visible.
         color.set('#64748b')
-        colors.setXYZW(index, color.r, color.g, color.b, 0.18)
+        colors.setXYZW(index, color.r, color.g, color.b, edge.kind === 'need' ? 0.4 : 0.26)
         widths.setX(index, 0.07)
         return
       }
@@ -1003,7 +1064,7 @@ export class AcademyMapEngine {
         widths.setX(index, edge.kind === 'need' ? 0.16 : 0.11)
       } else {
         color.set(touched ? (to?.color || '#cbd5e1') : edge.kind === 'need' ? '#7486a8' : '#56627a')
-        colors.setXYZW(index, color.r, color.g, color.b, touched ? 0.5 : edge.kind === 'need' ? 0.3 : 0.16)
+        colors.setXYZW(index, color.r, color.g, color.b, touched || edge.kind === 'need' ? 0.5 : 0.3)
         widths.setX(index, edge.kind === 'need' ? 0.1 : 0.07)
       }
     })
@@ -1139,9 +1200,9 @@ export class AcademyMapEngine {
       if (sy - padNode < minY) minY = sy - padNode
       if (sy + padNode > maxY) maxY = sy + padNode
     }
-    const padLaneX = 2.6 * pxPerUnit
     const padLaneY = 1.0 * pxPerUnit
     for (const lane of layout.lanes) {
+      const padLaneX = Math.max(2.6, laneNameHalfWidth(lane.name)) * pxPerUnit
       v.set(lane.x, lane.y, 0).project(this.camera)
       const sx = ((v.x + 1) / 2) * this.size.width
       const sy = ((1 - v.y) / 2) * this.size.height
@@ -1309,6 +1370,11 @@ export class AcademyMapEngine {
     this.busyUntil = Math.max(this.busyUntil, performance.now() + ms)
   }
 
+  /** The skill under a point: far out a skill is drawn bigger, and its whole face answers (the nearest wins). */
+  private nodeAt(at: { x: number; y: number }): string | null {
+    return this.layout ? pickMapNode(this.layout.nodes, at.x, at.y, Math.max(ACADEMY_MAP.hitRadius, 0.8 * this.uniforms.uZoom.value)) : null
+  }
+
   /** The board point under a canvas point. */
   private boardAt(clientX: number, clientY: number): { x: number; y: number; nx: number; ny: number } {
     const bounds = this.canvas.getBoundingClientRect()
@@ -1404,7 +1470,7 @@ export class AcademyMapEngine {
       this.wake()
       return
     }
-    this.setHover(this.layout ? pickMapNode(this.layout.nodes, at.x, at.y) : null)
+    this.setHover(this.nodeAt(at))
     this.wake(400)
   }
 
@@ -1427,7 +1493,7 @@ export class AcademyMapEngine {
     try { this.canvas.releasePointerCapture(event.pointerId) } catch { /* not captured */ }
     if (!drag.moved && event.type === 'pointerup') {
       const at = this.boardAt(event.clientX, event.clientY)
-      const id = this.layout ? pickMapNode(this.layout.nodes, at.x, at.y) : null
+      const id = this.nodeAt(at)
       this.tapped = id
       if (id) this.handlers.onPick(id)
     } else if (performance.now() - drag.at > 80) {
@@ -1458,7 +1524,7 @@ export class AcademyMapEngine {
 
   private onDoubleClick = (event: MouseEvent): void => {
     const at = this.boardAt(event.clientX, event.clientY)
-    if (this.layout && !pickMapNode(this.layout.nodes, at.x, at.y)) this.fit()
+    if (this.layout && !this.nodeAt(at)) this.fit()
   }
 
   // ── the frame ──
@@ -1527,7 +1593,9 @@ export class AcademyMapEngine {
     }
     // Far out, nodes hold their size on screen; inline name plates only appear once letters reach >= 11 px.
     const pxPerUnit = this.size.height / Math.max(0.001, this.view.span)
-    this.uniforms.uZoom.value = Math.min(MAX_ZOOM_GROW, Math.max(1, MIN_NODE_PX / pxPerUnit))
+    this.uniforms.uZoom.value = Math.min(this.layout?.grow ?? 1, Math.max(1, Math.max(MIN_NODE_PX, Math.min(30, this.size.height * 0.038)) / pxPerUnit))
+    // A line keeps its width on screen too: thinner than a pixel it falls apart into dots, and the tree loses its branches.
+    this.uniforms.uLineMin.value = MIN_LINE_PX / this.renderer.getPixelRatio() / pxPerUnit
     this.applyNames(this.uniforms.uZoom.value, pxPerUnit)
     this.syncCallouts(pxPerUnit, this.uniforms.uZoom.value)
     this.uniforms.uTime.value = (now - this.startedAt) / 1000

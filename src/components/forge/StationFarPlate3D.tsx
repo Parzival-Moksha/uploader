@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useFrame, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import {
-  PANEL_PX_PER_M, PANEL_WIDTH_PX, chipWord, chipsWord, levelSteps, modesFor, panelLine, soonWord, type PanelKind, type PanelMode, type PanelState,
+  PANEL_PX_PER_M, PANEL_WIDTH_PX, chipWord, chipsPerRow, chipsWord, levelSteps, modesFor, panelLine, soonWord, type PanelKind, type PanelMode, type PanelState,
 } from '@/lib/studio/station-panel'
 import { TITLE_PAIR_COUNTS, UPLOAD_PARTS, uploadPartMask, uploadSections } from '@/lib/studio/output-options'
 import { previewPlan, VOICE_SAMPLES } from '@/lib/studio/station-preview'
@@ -32,6 +32,8 @@ export interface FarPlateModel {
   statusLine: string
   locked: boolean
   why: string
+  /** Usable, but a part is missing (telling voices apart): the line that says so. */
+  notice?: string
   /** The key this person lacks, by name ('ElevenLabs key'): the plate says NEEDS A KEY instead of its controls. */
   needsKey?: string
   /** The plaque's words (hidden from afar, as the live panel's is: only its room is kept). */
@@ -280,7 +282,7 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
     text(ctx, 'SOON', W / 2, y + 44, 72, m.accent, 0.1); y += 96
     line(m.statusLine)
   } else if (m.stationKey === 'transcription') {
-    line('Labels speakers automatically.')
+    line(m.cloudSpeakers ? 'Labels speakers automatically.' : m.notice || 'Labels speakers automatically. It can still count one person as two.')
     const bw = (inner - 8) / 2
     button(ctx, left, y, bw, 48, 'Local', !m.cloudSpeakers, '#93c5fd', 20, false, at('speakers:local'))
     button(ctx, left + bw + 8, y, bw, 48, 'ElevenLabs', Boolean(m.cloudSpeakers), '#93c5fd', 20, false, at('speakers:cloud'))
@@ -336,7 +338,7 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
       text(ctx, 'shorts per video, Tyler picks within', W / 2, y + 10, 20, C.muted); y += 30
     } else if (m.kind === 'choice' && s.mode === 'on' && m.details.length) {
       text(ctx, chipsWord(m.stationKey), W / 2, y - 2, 15, C.brassHi, 0.08); y += 16
-      const per = 3, cw = (inner - 8 * (per - 1)) / per
+      const per = chipsPerRow(m.details.length), cw = (inner - 8 * (per - 1)) / per
       m.details.forEach((d, i) => button(ctx, left + (i % per) * (cw + 8), y + Math.floor(i / per) * 68, cw, 60, chipWord(d), s.choice === d, m.accent, 21, false, at(`chip:${d}`)))
       y += Math.ceil(m.details.length / per) * 68
     } else if (m.kind === 'level') {

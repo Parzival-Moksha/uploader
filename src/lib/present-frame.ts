@@ -2,7 +2,7 @@
 // The scene's own vertical fov stays when that picture already fits.
 // A closer stand, or a tall phone, widens it until every corner is inside the view.
 
-import { yawForward } from './slide-place'
+import { readStandScale, STAND_SCALE_MAX, STAND_SCALE_MIN, yawForward } from './slide-place'
 
 export type PresentBoard = {
   /** Bottom centre of the picture. */
@@ -20,6 +20,37 @@ export type PresentFrame = {
 
 /** As wide as this fit goes. 110° still crops a 390×844 corridor at 0.7×. */
 export const PRESENT_FOV_MAX = 170
+
+// Reading distances, in slide heights. The reference is Ring at 1x (2.8 m from a 2.4 m slide).
+// The closest one leaves a 2% margin around the slide, whatever the shape of the window.
+const READING_REFERENCE = 2.8 / 2.4
+const READING_CLOSE = 1.02 * ((16 / 9) / (16 / 10)) / (2 * Math.tan(75 * Math.PI / 360))
+
+function readingDistance(standScale: number): number {
+  return standScale < 1
+    ? READING_CLOSE + (READING_REFERENCE - READING_CLOSE) * ((standScale - STAND_SCALE_MIN) / (1 - STAND_SCALE_MIN))
+    : READING_REFERENCE * standScale
+}
+
+/**
+ * The zoom a person reads: how large the slide is next to 1x. A deck saves the distance of its stands instead,
+ * so a saved deck keeps its look and only the number beside the slider is turned round.
+ */
+export function zoomOfStandScale(standScale: unknown): number {
+  return READING_REFERENCE / readingDistance(readStandScale(standScale))
+}
+
+export function standScaleOfZoom(zoom: number): number {
+  const distance = READING_REFERENCE / zoom
+  return readStandScale(distance < READING_REFERENCE
+    ? STAND_SCALE_MIN + (1 - STAND_SCALE_MIN) * ((distance - READING_CLOSE) / (READING_REFERENCE - READING_CLOSE))
+    : distance / READING_REFERENCE)
+}
+
+export const SLIDE_ZOOM_STEP = 0.02
+export const SLIDE_ZOOM_MIN = zoomOfStandScale(STAND_SCALE_MAX)
+/** Rounded up to a whole step: a slider stops at its last step below the end, and would never reach the closest view. */
+export const SLIDE_ZOOM_MAX = Math.ceil(zoomOfStandScale(STAND_SCALE_MIN) / SLIDE_ZOOM_STEP) * SLIDE_ZOOM_STEP
 
 /**
  * Frame `board` from `eye` for a perspective camera of `viewAspect` (width / height).
@@ -92,7 +123,6 @@ export type PictureFlight = {
   destination: Stop
   feet: Point
   progress: number
-  fade: boolean
   /** A second press leaves from the last rendered view, including its half-finished turn. */
   interrupted: PictureView | null
 }
@@ -104,22 +134,23 @@ function angles({ eye, look }: PictureView) {
 }
 
 /**
- * The same framing supplies rest, both ends of a flight and both halves of a fade.
+ * The same framing supplies rest, both ends of a flight and the landing.
  * Travel supplies only the eye position. Turn between the two pictures around world
  * up, independently of the body's heading, and ease pitch and lens with the turn.
  */
 export function presentationView(home: Stop, flight: PictureFlight | null, aspect: number, sceneFov: number, presenting = true): PictureView {
   function frame({ feet, board, readingZoom }: Stop): PictureView {
-    // Places opens far behind the doorway and Carousel leaves room for the
-    // whole circle. In Present keep the walkable stand, but read from the
-    // normal of the chosen picture. At 1x it spans 72% of the viewport.
-    if (presenting && readingZoom != null && aspect > 0) {
+    // A zoom unit is the same reading distance for every layout.
+    // Vary distance continuously, even on a tall phone.
+    if (presenting && readingZoom != null && board.height > 0 && board.aspect > 0 && aspect > 0) {
       const [x, y, z] = board.position
       const [fx, , fz] = yawForward(board.yaw)
-      const distance = board.height * Math.sqrt(readingZoom)
+      const span = Math.max(1, board.aspect / aspect)
+      const lensSlope = Math.tan(75 * Math.PI / 360) * span / ((16 / 9) / (16 / 10))
+      const distance = board.height * readingDistance(readingZoom)
       const eye: Point = [x + fx * distance, y + board.height / 2, z + fz * distance]
-      const lens = 2 * Math.atan(board.aspect / (2 * aspect * 0.72)) * 180 / Math.PI
-      return { eye, feet, board, ...framePresentPicture(eye, board, aspect, lens) }
+      const lens = Math.min(PRESENT_FOV_MAX, 2 * Math.atan(lensSlope) * 180 / Math.PI)
+      return { eye, feet, board, look: [x, eye[1], z], fov: lens }
     }
     // Change the lens height, never the stand or the height of the avatar.
     const eye: Point = [feet[0], presenting ? board.position[1] + board.height / 2 : feet[1] + 1.6, feet[2]]
@@ -128,9 +159,9 @@ export function presentationView(home: Stop, flight: PictureFlight | null, aspec
   if (!flight) return frame(home)
   const from = flight.interrupted ?? frame(home)
   const t = Math.max(0, Math.min(1, flight.progress))
-  if (t === 0 || (flight.fade && t < 0.5)) return from
+  if (t === 0) return from
   const to = frame(flight.destination)
-  if (flight.fade || t === 1) return to
+  if (t === 1) return to
 
   const a = angles(from)
   const b = angles(to)

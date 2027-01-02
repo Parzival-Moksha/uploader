@@ -110,15 +110,17 @@ export function describeAcademyNextStep({ trainee, skills }: {
 }
 
 /** One line: where the path goes from here. `fromMap`: the sheet opens inside the Character menu. */
-export function AcademyNextStep({ trainee, skills, fromMap }: {
+export function AcademyNextStep({ trainee, skills, fromMap, narrow = false }: {
   trainee: AcademyTraineeView | null
   skills: readonly AcademySkill[]
   fromMap: boolean
+  /** In a narrow column: the button stands under the words. */
+  narrow?: boolean
 }) {
   const { kind, text, action } = describeAcademyNextStep({ trainee, skills })
   const open = (skillId: string) => openAcademyReader(skillId, fromMap)
   return (
-    <div data-academy-next={kind} className="pointer-events-auto flex w-full max-w-[640px] items-center gap-2 rounded-xl border border-amber-300/30 bg-slate-950/85 px-2.5 py-1.5 text-[11.5px] text-white/90 shadow-[0_10px_30px_rgba(0,0,0,0.4)] sm:w-auto sm:px-3 sm:text-[12px]">
+    <div data-academy-next={kind} className={`pointer-events-auto flex w-full max-w-[640px] ${narrow ? 'flex-col items-start' : 'items-center'} gap-2 rounded-xl border border-amber-300/30 bg-slate-950/85 px-2.5 py-1.5 text-[11.5px] text-white/90 shadow-[0_10px_30px_rgba(0,0,0,0.4)] sm:w-auto sm:px-3 sm:text-[12px]`}>
       <span className="min-w-0 flex-1">{text}</span>
       {action && (
         <button

@@ -29,7 +29,23 @@ export const ACADEMY_MAP = {
   hitRadius: 1.05,
   /** How far the lane names stand beyond the last ring. */
   laneLabelGap: 3.0,
+  /** A wide window: the wheel drawn as an oval, this much wider and flatter. */
+  stretchX: 1,
+  stretchY: 1,
+  /** No two skills closer than this: crowded ones move apart into the empty board around them (0: as the rings put them). */
+  apart: 0,
 }
+
+/** Every lane name is printed at one size; half of one's width on the board, at the most. */
+export const LANE_NAME_SIZE = 1.15
+export function laneNameHalfWidth(name: string): number {
+  return Math.min(3.7, name.length * 0.365)
+}
+
+/** The full tree: a little flatter than round (windows are wide), and the skills spread over the whole board, so each is as big as it can be. */
+export const FULL_MAP_ROOM = { stagger: 2, firstGap: 4.6, ringGap: 3.2, stretchX: 0.9, stretchY: 0.8, apart: 3.4, perLaneLabel: true } as const
+/** The same tree on an upright phone: tall instead of wide, which makes every skill half as big again there. */
+export const FULL_MAP_PHONE_ROOM = { ...FULL_MAP_ROOM, stretchX: 0.6, stretchY: 0.9, apart: 3.8 } as const
 
 export interface AcademyMapNode {
   id: string
@@ -60,11 +76,37 @@ export interface AcademyMapLayout {
   nodes: AcademyMapNode[]
   lanes: AcademyMapLane[]
   edges: AcademyMapEdge[]
-  /** Ring radii, the core ring first. */
+  /** Ring radii, the core ring first (before the stretch). */
   rings: number[]
+  stretch: { x: number; y: number }
+  /** Zoomed out, a skill may be drawn this much bigger before it touches its nearest neighbour. */
+  grow: number
   /** Everything fits in a circle of this radius. */
   radius: number
 }
+
+/** Push crowded skills apart, a little at a time, inside the box they already fill. The same skills always end the same. */
+function spread(nodes: AcademyMapNode[], apart: number): void {
+  const wide = Math.max(...nodes.map(node => Math.abs(node.x)))
+  const high = Math.max(...nodes.map(node => Math.abs(node.y)))
+  for (let step = 0; step < 400; step += 1) {
+    let moved = false
+    for (let i = 0; i < nodes.length; i += 1) for (let j = i + 1; j < nodes.length; j += 1) {
+      const a = nodes[i], b = nodes[j]
+      const dx = b.x - a.x, dy = b.y - a.y
+      const distance = Math.hypot(dx, dy)
+      if (distance >= apart) continue
+      const push = (apart - distance) / 2 + 0.001
+      const ux = distance > 0.001 ? dx / distance : 1, uy = distance > 0.001 ? dy / distance : 0
+      a.x = clampTo(a.x - ux * push, wide); a.y = clampTo(a.y - uy * push, high)
+      b.x = clampTo(b.x + ux * push, wide); b.y = clampTo(b.y + uy * push, high)
+      moved = true
+    }
+    if (!moved) break
+  }
+  for (const node of nodes) { node.x = round(node.x); node.y = round(node.y) }
+}
+const clampTo = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value))
 
 /**
  * Lay the skills out on the wheel. Stable: the same skills always land in the same places, and a
@@ -114,11 +156,12 @@ export function layoutAcademyMap(
   const nodes: AcademyMapNode[] = []
   core.forEach((skill, index) => {
     const angle = Math.PI / 2 - (index * 2 * Math.PI) / Math.max(1, core.length)
-    nodes.push({ id: skill.id, x: round(Math.cos(angle) * coreRadius), y: round(Math.sin(angle) * coreRadius), tier: skill.tier, lane: skill.lane })
+    nodes.push({ id: skill.id, x: round(Math.cos(angle) * coreRadius * M.stretchX), y: round(Math.sin(angle) * coreRadius * M.stretchY), tier: skill.tier, lane: skill.lane })
   })
 
   // Slices run clockwise from the top, the first lane straddling "up".
   const mapLanes: AcademyMapLane[] = []
+  const ends: number[] = []
   let cursor = Math.PI / 2 + (slices[0] || 0) / 2
   const lastRing = outerTiers.length ? ring(outerTiers.length - 1) + M.stagger / 2 : coreRadius
   laneIds.forEach((lane, laneIndex) => {
@@ -142,17 +185,35 @@ export function layoutAcademyMap(
         const step = Math.min((slice - M.slicePad) / Math.max(1, perRow), (M.footprint * 2.1) / radius)
         const offset = (slot - (inRow - 1) / 2) * step + (staggered && row === 1 && inRow === perRow ? step / 2 : 0)
         const angle = middle - offset
-        nodes.push({ id: skill.id, x: round(Math.cos(angle) * radius), y: round(Math.sin(angle) * radius), tier: skill.tier, lane: skill.lane })
+        nodes.push({ id: skill.id, x: round(Math.cos(angle) * radius * M.stretchX), y: round(Math.sin(angle) * radius * M.stretchY), tier: skill.tier, lane: skill.lane })
       })
     })
-    const labelRadius = (room.perLaneLabel ? laneMaxRadius : lastRing) + M.laneLabelGap
-    mapLanes.push({
-      id: lane,
-      name: lanes.find(item => item.id === lane)?.name || lane,
-      angle: middle,
-      x: round(Math.cos(middle) * labelRadius),
-      y: round(Math.sin(middle) * labelRadius),
-    })
+    const name = lanes.find(item => item.id === lane)?.name || lane
+    // A name beside the wheel lies along its own ray: a long one starts beyond the last skill, not on it.
+    mapLanes.push({ id: lane, name, angle: middle, x: 0, y: 0 })
+    ends.push(room.perLaneLabel ? laneMaxRadius : lastRing)
+  })
+  if (M.apart > 0) spread(nodes, M.apart)
+  mapLanes.forEach((lane, index) => {
+    const along = { x: Math.cos(lane.angle) * M.stretchX, y: Math.sin(lane.angle) * M.stretchY }
+    const size = Math.max(0.001, Math.hypot(along.x, along.y))
+    const ux = along.x / size, uy = along.y / size
+    const half = laneNameHalfWidth(lane.name)
+    const reach = Math.abs(ux) * half + Math.abs(uy) * 0.6 + 1.2
+    let out = ends[index] * size
+    if (M.apart > 0) {
+      // Where its skills really end now, and then on until the name lies on nobody.
+      out = Math.max(...nodes.filter(node => node.lane === lane.id && node.tier !== coreTier).map(node => node.x * ux + node.y * uy))
+      const room = M.apart / 2 + 0.1
+      const covered = (at: number) => nodes.some(node => Math.abs(node.x - ux * at) < half + room && Math.abs(node.y - uy * at) < 0.6 + room)
+        || mapLanes.some((other, place) => place < index && Math.abs(other.x - ux * at) < half + laneNameHalfWidth(other.name) + 0.3 && Math.abs(other.y - uy * at) < 1.4)
+      for (let step = 0; step < 60 && covered(out); step += 1) out += 0.2
+      lane.x = round(ux * out)
+      lane.y = round(uy * out)
+      return
+    }
+    lane.x = round(ux * (out + Math.max(M.laneLabelGap, reach)))
+    lane.y = round(uy * (out + Math.max(M.laneLabelGap, reach)))
   })
 
   // Lines: every need; and a skill that needs nothing grows from the nearest skill one step in
@@ -181,7 +242,7 @@ export function layoutAcademyMap(
   }
 
   const radius = Math.max(coreRadius, ...nodes.map(node => Math.hypot(node.x, node.y)), ...mapLanes.map(lane => Math.hypot(lane.x, lane.y))) + M.footprint
-  return { nodes, lanes: mapLanes, edges, rings: [coreRadius, ...outerTiers.map((_, index) => round(ring(index)))], radius: round(radius) }
+  return { nodes, lanes: mapLanes, edges, rings: [coreRadius, ...outerTiers.map((_, index) => round(ring(index)))], stretch: { x: M.stretchX, y: M.stretchY }, grow: M.apart > 0 ? round(Math.max(1, M.apart / 1.6)) : 1.4, radius: round(radius) }
 }
 
 function round(value: number): number {
@@ -291,7 +352,7 @@ export function frameMapNodes(
 
 /** Frame the whole wheel — skills and outer lane names — cleanly inside the unobstructed part of the canvas. */
 export function fitMapViewInRect(
-  layout: Pick<AcademyMapLayout, 'nodes' | 'radius'> & { lanes?: ReadonlyArray<Pick<AcademyMapLane, 'x' | 'y'>> },
+  layout: Pick<AcademyMapLayout, 'nodes' | 'radius'> & { lanes?: ReadonlyArray<Pick<AcademyMapLane, 'x' | 'y'> & { name?: string }> },
   canvas: { width: number; height: number },
   insets: Partial<AcademyMapInsets> = {},
 ): AcademyMapView {
@@ -306,8 +367,6 @@ export function fitMapViewInRect(
   if (!layout.nodes.length) return fitMapView(layout.radius)
 
   const nodePad = 1.45
-  // Lane name tiles are drawn up to 2.5 * 2.1 = 5.25 board units wide around (lane.x, lane.y).
-  const laneHalfW = 2.7
   const laneHalfH = 1.15
   let minX = Infinity
   let maxX = -Infinity
@@ -321,6 +380,7 @@ export function fitMapViewInRect(
   }
   if (layout.lanes) {
     for (const lane of layout.lanes) {
+      const laneHalfW = Math.max(2.7, laneNameHalfWidth(lane.name || '') + 0.1)
       if (lane.x - laneHalfW < minX) minX = lane.x - laneHalfW
       if (lane.x + laneHalfW > maxX) maxX = lane.x + laneHalfW
       if (lane.y - laneHalfH < minY) minY = lane.y - laneHalfH

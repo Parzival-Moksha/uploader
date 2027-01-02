@@ -31,7 +31,6 @@ export const ACADEMY_REFRESH_MS = 2500
 export const VILLAGE_ACADEMY_LAYER = 'village-academy'
 export const VILLAGE_ACADEMY_MAP_LAYER = 'village-academy-map'
 const SELECTED_KEY = 'oasis-academy-trainee'
-const MAP_SET_KEY = 'oasis-academy-map-set'
 const AGENT_KEY = 'oasis-academy-agent'
 
 export interface AcademyStoreState {
@@ -50,7 +49,7 @@ export interface AcademyStoreState {
   sets: AcademySetInfo[]
   /** The skill map (the overlay) is open. */
   mapOpen: boolean
-  /** The set the map shows, as last picked (null: the main one). */
+  /** The set picked on the map since the page opened (null: the biggest one, every skill there is). */
   mapSet: string | null
   /** That set's content and progress, when it is not the main set. */
   mapContent: AcademyContent | null
@@ -71,7 +70,7 @@ function stored(key: string): string | null {
 
 let state: AcademyStoreState = {
   content: null, trainees: [], selected: stored(SELECTED_KEY), nearby: null, reader: null, devOff: false,
-  sets: [], mapOpen: false, mapSet: stored(MAP_SET_KEY), mapContent: null, mapTrainees: [], readerMap: false,
+  sets: [], mapOpen: false, mapSet: null, mapContent: null, mapTrainees: [], readerMap: false,
   agent: stored(AGENT_KEY) || 'tyler',
 }
 const listeners = new Set<() => void>()
@@ -118,9 +117,14 @@ function oasisSkills(content: AcademyContent | null, trainees: AcademyTraineeVie
   return view
 }
 
+/** The biggest set: every skill there is. The map opens on it; a smaller one is a lens you switch to. */
+export function fullSetId(sets: readonly AcademySetInfo[]): string | null {
+  return sets.reduce<AcademySetInfo | null>((best, item) => (best && best.count >= item.count ? best : item), null)?.id ?? null
+}
+
 /** Is the map on a set of its own (not the main one the world shows)? */
 function mapHasOwnSet(current: AcademyStoreState = state): boolean {
-  return Boolean(current.mapSet && current.sets.length && current.mapSet !== current.sets[0].id && current.sets.some(item => item.id === current.mapSet))
+  return mapSetId(current) !== (current.sets[0]?.id ?? null)
 }
 
 /** What the skill map shows: its set's skills and that set's view of every trainee. */
@@ -134,7 +138,7 @@ export function mapTrainee(current: AcademyStoreState = state): AcademyTraineeVi
 
 /** The id of the set the map is on. */
 export function mapSetId(current: AcademyStoreState = state): string | null {
-  return mapHasOwnSet(current) ? current.mapSet : current.sets[0]?.id || null
+  return current.sets.some(item => item.id === current.mapSet) ? current.mapSet : fullSetId(current.sets)
 }
 
 /** What the open sheet reads: the map's set when it was opened there, else the world's. */
@@ -210,6 +214,16 @@ function deviceSkills(): ReadonlySet<string> {
 const NO_SKILLS: ReadonlySet<string> = new Set()
 export function useDeviceSkills(active: boolean): ReadonlySet<string> {
   return useSyncExternalStore(active ? subscribeSkillNeeds : noSubscription, () => (active ? deviceSkills() : NO_SKILLS), () => NO_SKILLS)
+}
+
+/** What this computer lacks for one skill, kept up to date while `id` is set. */
+export function useSkillNeeds(id: string | null): AcademyNeeds | null {
+  return useSyncExternalStore(id ? subscribeSkillNeeds : noSubscription, () => (id ? skillNeeds(id) : null), () => null)
+}
+
+/** The needs answer of these skills as one string, so a page draws again only when the tools found here change. */
+export function useToolsFirst(active: boolean, skills: ReadonlyArray<{ id: string }>): string {
+  return useSyncExternalStore(active ? subscribeSkillNeeds : noSubscription, () => (active ? skills.map(skill => skillNeeds(skill.id)?.first || '').join() : ''), () => '')
 }
 
 export function skillNeedsMet(id: string): boolean | null {
@@ -319,7 +333,7 @@ function take(setKey: string, body: string): void {
   if (setKey === '') {
     const keep = (current: AcademyContent | null) => Boolean(state.reader && current?.skills.some(skill => skill.id === state.reader))
     set({ content, trainees: data.trainees, sets, reader: state.readerMap || keep(content) ? state.reader : null })
-  } else if (setKey === state.mapSet) {
+  } else if (setKey === mapSetId()) {
     // A sheet open on a skill this set no longer has closes.
     const gone = Boolean(state.readerMap && state.reader && !content.skills.some(skill => skill.id === state.reader))
     set({ mapContent: content, mapTrainees: data.trainees, sets, ...(gone ? { reader: null, readerMap: false } : {}) })
@@ -342,7 +356,8 @@ export function refreshAcademy(): Promise<void> {
     try {
       await fetchSet('')
       // The map's own set: only while the map is open.
-      if (state.mapOpen && state.mapSet && mapHasOwnSet()) await fetchSet(state.mapSet)
+      const own = mapHasOwnSet() ? mapSetId() : null
+      if (state.mapOpen && own) await fetchSet(own)
       rekeyTrainees()
     } catch {
       // Offline or mid-reload: keep what we have, the next tick tries again.
@@ -483,14 +498,13 @@ export function setAcademyMapShown(on: boolean): void {
       const slot = held.get(id)
       return !slot?.content || Date.now() - slot.fetchedAt >= ACADEMY_REFRESH_MS
     }
-    if (old('') || (state.mapSet && mapHasOwnSet() && old(state.mapSet))) void refreshAcademy()
+    if (old('') || (mapHasOwnSet() && old(mapSetId() || ''))) void refreshAcademy()
   }
 }
 
-/** Switch the map to another set of skills (remembered in this browser). */
+/** Switch the map to another set of skills, until the page is loaded again: it always opens on every skill. */
 export function setAcademyMapSet(id: string): void {
   if (id === mapSetId()) return
-  try { window.localStorage.setItem(MAP_SET_KEY, id) } catch { /* storage off */ }
   const own = held.get(id)
   // The trainees keep the progress they show until this set's own view of them arrives (same keys, same skills by id).
   const trainees = state.mapTrainees.length ? state.mapTrainees : state.trainees

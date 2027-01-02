@@ -16,7 +16,7 @@ import { useInputManager } from '@/lib/input-manager'
 import { useFeedStudioKeys, useStudioStationKeyName, useStudioStationLocked, useStudioStationWhy } from '@/lib/studio/use-studio'
 import { useStationFocused } from '@/lib/studio/use-station-focus'
 import {
-  PANEL_LOCAL, PANEL_TILT_RAD, PANEL_WIDTH_PX, chipWord, chipsWord, keyStep, soonWord, levelSteps, modesFor, msLine, msOf, msStep, panelLine, panelShows,
+  PANEL_LOCAL, PANEL_TILT_RAD, PANEL_WIDTH_PX, chipWord, chipsPerRow, chipsWord, keyStep, soonWord, levelSteps, modesFor, msLine, msOf, msStep, panelLine, panelShows,
   readPanel, stepCount, stepRange, withMode, writePanel, type PanelKind, type PanelMode, type PanelState,
 } from '@/lib/studio/station-panel'
 import { StationFarPlate3D, type FarPlateModel } from './StationFarPlate3D'
@@ -71,6 +71,7 @@ const CSS = `
 .osp .range .to { font-size: 22px; color: var(--muted); }
 .osp .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .osp .chips button { flex: 1 1 30%; font-size: 21px; }
+.osp .chips.two button { flex-basis: 45%; }
 .osp .levels { display: flex; gap: 6px; align-items: flex-end; height: 120px; margin: 4px 0 6px; }
 .osp .levels button { flex: 1; font-size: 19px; color: var(--muted); background: #0b1a1d; border: 2px solid #2b4a4f; border-radius: 12px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px; }
 .osp .levels button.on { background: var(--accent); color: #1b1410; border-color: var(--cream); }
@@ -363,7 +364,7 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
               {worksHere && kind === 'choice' && s.mode === 'on' && details.length > 0 && (
                 <>
                   <div className="state">{chipsWord(key)}</div>
-                  <div className="chips">
+                  <div className={`chips${chipsPerRow(details.length) === 2 ? ' two' : ''}`}>
                     {details.map(d => <button key={d} className={`${s.mode === 'on' && s.choice === d ? 'on' : ''}${playingHere && playingLabel === d ? ' playing' : ''}`} onClick={() => setAndHear({ ...s, mode: 'on', choice: d }, previews)}>{chipWord(d)}</button>)}
                   </div>
                 </>

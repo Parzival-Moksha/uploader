@@ -317,7 +317,7 @@ export const OASIS_MCP_TOOL_SPECS = [
   },
   {
     name: 'set_studio_station',
-    description: 'Set one of the Studio world\'s stations (the dials Make Video reads) as if the owner had turned it: the drum rolls, its floor ring changes and the turn sound plays. station: its key (captions, style, hook, sfx, vfx, music, thumbnail, upload-text, shorts, fx-corner, ...) or its object id (studio-captions). value: auto, off, on, or on:<detail> from that station\'s set (captions: on:plain, on:calm-box, on:karaoke, on:punch, on:full-schizo; style: on:vanilla, on:machine-gun; music: on:calm, on:drive, on:funk). A wrong value is refused with the station\'s values; a station that does nothing yet is refused with what it will do.',
+    description: 'Set one of the Studio world\'s stations (the dials Make Video reads) as if the owner had turned it: the drum rolls, its floor ring changes and the turn sound plays. station: its key (captions, style, hook, sfx, vfx, music, thumbnail, upload-text, shorts, fx-corner, ...) or its object id (studio-captions). value: auto, off, on, or on:<detail> from that station\'s set (captions: on:plain, on:calm-box, on:karaoke, on:punch, on:full-schizo; style: on:vanilla, on:fast, on:machine-gun, on:schizo; music: on:calm, on:drive, on:funk). A wrong value is refused with the station\'s values; a station that does nothing yet is refused with what it will do.',
     inputSchema: z.object({
       worldId: z.string().optional(),
       station: z.string(),
@@ -332,6 +332,7 @@ export const OASIS_MCP_TOOL_SPECS = [
     inputSchema: z.object({
       verb: z.enum(['setup', 'job', 'thumbs', 'status']),
       job: z.string().optional(),
+      worldId: z.string().optional().describe('For a job you wrote yourself (no Make Video press): the Studio world its results go to.'),
     }).passthrough(),
   },
   {

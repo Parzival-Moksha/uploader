@@ -41,7 +41,7 @@ function musicBeds(): string[] {
 export const STUDIO_STATIONS: readonly StudioStation[] = [
   // One set of names with the five previews behind it (the owner, 1 Dec: "it doesn't rhyme").
   { key: 'captions', id: 'studio-captions', label: 'Captions', details: ['plain', 'calm-box', 'karaoke', 'punch', 'full-schizo'], skill: 'captions' },
-  { key: 'style', id: 'studio-style', label: 'Style', details: ['vanilla', 'machine-gun'], skill: 'cleancut' },
+  { key: 'style', id: 'studio-style', label: 'Style', details: ['vanilla', 'fast', 'machine-gun', 'schizo'], skill: 'cleancut' },
   // Tyler's two (4 Dec, the owner's walk via Anorak 10:13; his studio_job.py reads them, his stations.json lists them as
   // working): the ums and uhs cut, enforced since 268ea3e9 (off | auto = thorough: a bigger hearing and a second hearing
   // of the cut | on = fast: the small model | on:fast | on:thorough), and how long a pause may last between two cuts: off
@@ -178,6 +178,12 @@ export function resultShortId(n: number): string {
   return n <= 1 ? STUDIO_IDS.resultShort : `${STUDIO_IDS.resultShort}-${n}`
 }
 
+/** One clip in all four styles (style on:all): film n's fixed id, the first in the one video's place, then studio-result-video-2 ... -4. */
+export const STUDIO_STYLE_FILMS = 4
+export function resultVideoId(n: number): string {
+  return n <= 1 ? STUDIO_IDS.resultVideo : `${STUDIO_IDS.resultVideo}-${n}`
+}
+
 export const STUDIO_DEFAULT_AGENT = 'Tyler'
 
 /** The shrine sends a clip in pieces of this many bytes, one request each, appended to one .part (Hustler 8 Dec: a body
@@ -246,6 +252,10 @@ export const STATION_CUE_SECONDS = 0.45
 /** ONE sound for every turn (the owner, 1 Dec 15:13: "way deeper, way cooler, more impactful... three different effects
  *  is also weird"): Tyler's deep mechanical clunk, studio-pack/sfx/turn.mp3 (58fbcaae). The spells stay per state. */
 export const STATION_TURN_SOUND = '/studio-pack/sfx/turn.mp3'
+/** The sound of pressing Make Video (the owner, 1 Jan 2027, 14:48, about the old beep: "it needs to be like something epic,
+ *  something that what a game would use"). Gina's pick from the shipped sounds: two deep taiko drums under a brass stab,
+ *  loudest 20 ms after the press. Her second choice: war_drum_hit.mp3 at 0.85. Another pick of his changes this line. */
+export const MAKE_VIDEO_SOUND = { url: '/studio-pack/sfx/library/ident_deep_taiko.mp3', volume: 0.6 }
 // The spells are kept placement effects (Phoenix Ascension, Rune Flash and Sigil Pulse were deleted on 4 Dec).
 export const STATION_CUES: Record<StationMode, { sound: string; vfx: 'hexstorm' | 'singularitydrop' | 'groundslam' }> = {
   on: { sound: STATION_TURN_SOUND, vfx: 'hexstorm' },

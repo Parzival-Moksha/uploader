@@ -90,8 +90,7 @@ import { LiveVideoSurfaces } from './realtime/LiveVideoSurfaces'
 import { requestRealtimeCall } from '../lib/realtime/realtime-call-request'
 import { useWorldLoader } from './forge/WorldObjects'
 import { completeQuest, isQuestTrackingSuppressed, questsFromWorldChange } from '@/lib/quests'
-import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
-import { canFocusAgentWindowForViewer, isRetiredAgentWindow } from '@/lib/agent-window-types'
+import { isRetiredAgentWindow } from '@/lib/agent-window-types'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
 import { openSpelltabSoon } from '@/lib/open-spelltab-soon'
 import { isCollabGuest, isCollabSite, roomChatOn, roomPlayOn, useCollabSession } from '@/lib/collab/collab-session'
@@ -145,7 +144,6 @@ import { openSummonMenu } from './village/summon-request'
 import { openKeychain } from './village/keychain-store'
 import { FEATURE_KEY_RULES, REALTIME_KEYCHAIN_ID } from '@/lib/feature-keys'
 import { getFeatureKeyStates, hasFreshFeatureKeyStates, peekFeatureKeyState } from '@/lib/feature-keys-client'
-import { useAcademyEnabled } from './village/academy-store'
 import { installTestHarness } from '@/lib/test-harness'
 import { HOSTED_LOCKED_SPELL_LINE, HOSTED_USER_LOCKED_SPELL_IDS, ONLINE_COMBAT_OFF_LINE, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, hostedNotInBuild, isHostedUserLockedSpell, isOnlinePvpCombatSpell, isSpellId, onlineCombatRefusals, type SpellId } from '@/lib/spellbook'
 import { isHostedServerLockedSpell } from '@/lib/spell-pick'
@@ -170,6 +168,7 @@ import { WorldPreviewCapture } from './forge/WorldPreviewCapture'
 import { PlaceMenuHost } from './forge/PlaceMenuHost'
 import { GameMenuButton } from './forge/GameMenuButton'
 import { GAME_HUD_TEXT, GameKeycap } from './forge/GameKeycap'
+import { useOldHandles } from '@/lib/forge/old-handles'
 import { VoiceTypeMic } from './forge/VoiceTypeMic'
 import { PerfHeartbeat } from './forge/PerfHeartbeat'
 import { SunShadows, canvasShadows } from './forge/SunShadows'
@@ -228,6 +227,7 @@ import { FilmModeHint } from './forge/FilmModeHint'
 import { QuestWorldLayer } from './forge/first-quests/QuestWorldLayer'
 import { FirstMinuteOverlay } from './forge/FirstMinuteOverlay'
 import { PlayerVitalsHud } from './forge/PlayerVitalsHud'
+import { SlideStepEffects } from './forge/SlideStepEffects'
 import { PresentationLayer, useIsSlideDeckWorld, usePresenting } from './forge/PresentationLayer'
 import { isPowerpointSite } from '@/lib/powerpoint-host'
 import { PvPOverlay } from './forge/PvPOverlay'
@@ -754,40 +754,29 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
   const agentScreenOpen = useSyncExternalStore(subscribeVillageScreen, () => getVillageScreen() !== null, () => false)
   const pointerLocked = useInputManager(s => s.pointerLocked)
   const freeMouse = useInputManager(s => s.freeMouse)
-  // Sit works on a walking body with no panel open (PlayerAvatar's own gate).
-  const canSit = useInputManager(s => s.inputState === 'third-person' && s._uiLayerStack.length === 0)
-  // N goes to a window this viewer can focus (the store's navigateAgentWindow filter) and only where entering focus is allowed (WorldObjects' N gate).
-  const enterFocus = useInputManager(s => s.can().enterFocuses || s.inputState === 'agent-focus')
   const walking = useInputManager(s => s.inputState === 'third-person')
   const selectedObjectId = useOasisStore(s => s.selectedObjectId)
-  const hasAgentWindows = useOasisStore(s => {
-    const viewer = getViewerUserIdClient()
-    return s.placedAgentWindows.some(window => s.behaviors[window.id]?.visible !== false && canFocusAgentWindowForViewer(window, viewer))
-  })
+  const old = useOldHandles()
   const villageNearby = useOasisStore(s => Boolean(s.agentEngine.nearbyAgentId))
   // Which agent T / E / F go to (the one they float over): its name next to Talk (the owner, 27 Nov: "when there are
   // many agents, I want to see which one is ... the closest to me").
   const nearbyName = useOasisStore(s => (s.agentEngine.nearbyAgentId && s.agentEngine.agents[s.agentEngine.nearbyAgentId]?.name) || '')
-  const villageAgents = useOasisStore(s => s.agentEngine.order.length > 0)
-  const hasSlides = useOasisStore(s => s.placedCatalogAssets.some(asset => Boolean(asset.imageUrl || asset.videoUrl)))
   const flopLevel = useFlopCaps().level
   const hudKit = useKitStyle()
-  // The Academy's way in: K opens the Character menu (level, skills, keys).
-  const academy = useAcademyEnabled()
   if (mobileOasis) return null
   if (agentScreenOpen && fpsFontSize === null) return null
   // Settings > Controls > Show keyboard shortcuts (off by default): off hides only the key list; the FPS row and the flop saver notice stay as chosen.
   const keys = !agentScreenOpen && showKeys
   if (!keys && fpsFontSize === null && flopLevel === 0) return null
 
-  // Game-style key prompts: a chunky keycap and an outlined label, no boxes. Dim = not usable here.
-  const hint = (key: string, label: string, options: { dim?: boolean; accent?: string } = {}) => !key.trim() ? null : (
+  // Game-style key prompts: a chunky keycap and an outlined label, no boxes.
+  const hint = (key: string, label: string) => !key.trim() ? null : (
     <Fragment key={`${key}-${label}`}>
-      <span className="text-right text-[9.5px] leading-[19px]" style={{ ...GAME_HUD_TEXT, opacity: options.dim ? 0.45 : 0.92 }}>
+      <span className="text-right text-[9.5px] leading-[19px]" style={{ ...GAME_HUD_TEXT, opacity: 0.92 }}>
         {label}
       </span>
-      <span className="justify-self-start" style={{ opacity: options.dim ? 0.55 : 1 }}>
-        <GameKeycap dim={options.dim} accent={options.accent}>{key}</GameKeycap>
+      <span className="justify-self-start">
+        <GameKeycap>{key}</GameKeycap>
       </span>
     </Fragment>
   )
@@ -834,10 +823,12 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
           Selected
         </span>
       )}
-      {selectedObjectId && hint(kb('handle-move'), 'Move')}
-      {selectedObjectId && hint(kb('handle-turn'), 'Rotate')}
-      {selectedObjectId && hint(kb('handle-scale'), 'Size')}
-      {/* Top of the key list: E (talk / use), Space (jump), Shift (run), then camera and menus; Sit sits lower. */}
+      {selectedObjectId && hint(kb('carry'), 'Grab')}
+      {selectedObjectId && old && hint(kb('handle-move'), 'Move')}
+      {selectedObjectId && old && hint(kb('handle-turn'), 'Rotate')}
+      {selectedObjectId && old && hint(kb('handle-scale'), 'Size')}
+      {/* Only what he needs while he walks (the owner, 1 Jan 2027: "I don't need character K. I don't need next pic. I don't
+          need map"). Every other key is in Settings > Controls, and most have a button on the screen. */}
       {walking && hint(kb('use'), village && villageNearby && nearbyName ? `Talk · ${nearbyName}` : 'Talk / Use')}
       {walking && hint(kb('jump'), 'Jump')}
       {walking && hint(kb('run'), 'Run')}
@@ -846,16 +837,7 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
       {kb('camera-mode') && hint(`Shift ${kb('camera-mode')}`, 'Camera')}
       {(village || (!freeMouse && pointerLocked)) && hint('Esc', village ? 'Back' : 'Mouse')}
       {village && villageNearby && hint(kb('talk'), nearbyName ? `Voice · ${nearbyName}` : 'Voice')}
-      {!village && hint(kb('dance'), 'Dance')}
-      {village
-        ? villageAgents && hint(kb('next-agent'), 'Next Agent')
-        : hasAgentWindows && enterFocus && hint('N', 'Focus Agent')}
-      {boundKeys.map && hint(kb('map'), 'Map')}
-      {hasSlides && hint(kb('picture-next'), 'Next Pic')}
-      {village && academy && hint(kb('character'), 'Character', { accent: '#fbbf24' })}
-      {canSit && hint(kb('sit'), 'Sit')}
-      {boundKeys['key-hints'] && hint(kb('key-hints'), 'Hide keys')}
-      {boundKeys['film-mode'] && hint(kb('film-mode'), 'Film mode')}
+      {boundKeys['key-hints'] && hint(kb('key-hints'), 'Info')}
       </>}
     </div>
   )
@@ -1308,6 +1290,7 @@ const SceneCanvas = memo(function SceneCanvas({
 
         {/* ─═̷─═̷─🎮 CAMERA CONTROLLER — ONE owner, ONE useFrame, ZERO fights ─═̷─═̷─🎮 */}
         <CameraControllerComponent />
+        <SlideStepEffects />
         {/* After a reload: back where he was, the agent view he had open again (lib/reload-resume.ts). */}
         <ReloadResume />
         {/* The docked Wizard console: the view centre moves into what the panel leaves (forge/wizard-dock.ts). */}
@@ -1499,6 +1482,7 @@ export default function Scene() {
   // InputManager is THE authority for what controls are active
   const inputState = useInputManager(s => s.inputState)
   const isAgentFocused = inputState === 'agent-focus'
+  useEffect(() => { useOasisStore.setState({ oldHandles: settings.arrowsOnSelect === true }) }, [settings.arrowsOnSelect])
   const filming = useFilmMode()
 
   // ─═̷─═̷─🌍─═̷─═̷─{ WORLD LOADER — ensures conjured assets + world state loaded }─═̷─═̷─🌍─═̷─═̷─

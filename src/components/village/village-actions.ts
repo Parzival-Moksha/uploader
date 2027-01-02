@@ -716,6 +716,8 @@ export function releaseVillageFocusInput(): void {
   input.popUILayer(VILLAGE_SESSION_LAYER)
   const store = useOasisStore.getState()
   if (store.focusedAgentWindowId || store.focusedImageId) return // a world window owns agent-focus now
+  // A menu can still cover the composer. Its eventual blur must not revive this session.
+  useInputManager.getState().endInteraction('agent-focus')
   const after = useInputManager.getState()
   if (isFocusInputState(after.inputState) && after._uiLayerStack.length === 0) after.returnToPrevious()
   // If another panel keeps the UI focused we still hand the camera back.
@@ -728,6 +730,19 @@ export function leaveVillageFocus(): void {
   const store = useOasisStore.getState()
   if (store.agentEngine.focusedAgentId) store.agentEngineDispatch({ type: 'focus', agentId: null })
   releaseVillageFocusInput()
+}
+
+/** A session left open behind a travel command must not take the keys or
+ * restore the departure camera in the destination. Ignore same-world reloads. */
+export function watchVillageTravelFocus(): () => void {
+  return useOasisStore.subscribe((now, before) => {
+    const agent = before.agentEngine.focusedAgentId
+    if (!agent || now.agentEngine.focusedAgentId !== agent) return
+    const from = before.viewingWorldId || before.activeWorldId
+    if (!from || from === (now.viewingWorldId || now.activeWorldId)) return
+    discardVillageCameraPose()
+    leaveVillageFocus()
+  })
 }
 
 export function openVillagePicker(open = true): void {

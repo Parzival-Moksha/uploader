@@ -12,6 +12,7 @@ import { completionMessage, completionSource, finishMissionText, missionFinished
 import { closingOwnerWords, dropOwnerWords, noteRunWords, splitRunWords } from './village/owner-words'
 
 import { missionsDir } from './oasis-settings'
+import { otherSkillId } from './village/academy-sample'
 import { writeFileCrashSafe } from './atomic-write'
 import {
   backupBeforeWrite,
@@ -485,7 +486,9 @@ function addAcademyXp(book: WorkFile, skills: AcademyAward[], now: number): Work
   if (!skills.length) return book
   const paid = new Set(Object.values(book.days).flatMap(day => (day.questXp || []).map(quest => quest.id)))
   for (const skill of skills) {
-    if (paid.has('academy:' + skill.id)) continue
+    // A skill booked under its other id is booked, unless both have a receipt from before they counted as one.
+    const other = otherSkillId(skill.id)
+    if (paid.has('academy:' + skill.id) || (other && paid.has('academy:' + other) && !skills.some(item => item.id === other))) continue
     book = addQuestXp(book, {
       id: 'academy:' + skill.id, title: skill.name, date: localDay(now), xp: skill.xp,
     }, now).file

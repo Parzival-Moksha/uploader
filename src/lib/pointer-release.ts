@@ -54,6 +54,9 @@ export function lockRequestPending(at = now()): boolean {
 }
 
 export function noteLockRequested(at = now(), abort: AbortController | null = null): () => boolean {
+  // Escape cancels the outstanding request only. Once the input manager
+  // accepts a fresh request, an earlier refusal must not release its grant.
+  cancelLockUntil = -Infinity
   lockRequestAbort?.abort()
   lockRequestAbort = abort
   lockRequestedAt = at

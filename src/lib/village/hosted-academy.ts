@@ -80,16 +80,14 @@ export function hostedKeyStates(
 
 /** Remembered "What agent do you want to build?" lane in this browser; defaults to the first agent (Tyler). */
 export function readHostedAcademyAgent(validLanes: readonly string[]): string | null {
-  const fallback = validLanes[0] ?? null
-  if (typeof window === 'undefined') return fallback
+  if (typeof window === 'undefined') return null
   try {
     const stored = window.localStorage.getItem(HOSTED_ACADEMY_AGENT_KEY)
-    if (stored === HOSTED_ACADEMY_ALL_LANES) return null
     if (stored && validLanes.includes(stored)) return stored
   } catch {
     /* storage blocked: keep default */
   }
-  return fallback
+  return null // a first visit sees the whole tree; a path the visitor picked is kept
 }
 
 export function writeHostedAcademyAgent(lane: string | null): void {

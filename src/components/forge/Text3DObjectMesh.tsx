@@ -13,6 +13,7 @@ import * as THREE from 'three'
 import { SettingsContext } from '@/components/scene-lib'
 
 import { clampText3DInput, fontUrlFor, TEXT3D_FONT_OPTIONS, type Text3DObject } from '@/lib/forge/text-3d-object'
+import { oldHandles } from '../../lib/forge/old-handles'
 import { useOasisStore } from '@/store/oasisStore'
 import { LettersNet, PlainLetters } from './LettersNet'
 
@@ -122,7 +123,7 @@ export function Text3DObjectMesh({ object }: { object: Text3DObject }) {
     if (worldReadOnly) return
     e.stopPropagation()
     selectObject(object.id)
-    setInspectedObject(object.id)
+    if (oldHandles()) setInspectedObject(object.id)
   }
 
   return (

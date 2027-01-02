@@ -4,6 +4,7 @@
 // Alignment IDs match that list, plus carousel.
 // Interactive slide schema matches Euler's PresentationRoom.ts (28dc25f1a) byte-for-byte.
 
+import { STEPS } from '../../lib/slide-steps'
 import {
   STUDIO_ALIGNMENT_LAYOUT_MAP,
   STUDIO_PRESET_WORLD_MAP,
@@ -226,13 +227,7 @@ export interface StudioTransitionDef {
   hint: string
 }
 
-export const STUDIO_TRANSITIONS: readonly StudioTransitionDef[] = [
-  { id: 'fly-through', title: 'Fly-Through', hint: 'Smooth glide along the path' },
-  { id: 'crossfade', title: 'Crossfade', hint: 'Soft dissolve into the next board' },
-  { id: 'cut', title: 'Cut', hint: 'Instant snap for fast decks' },
-  { id: 'orbit-swoop', title: 'Orbit Swoop', hint: 'Cinematic arc around the ring' },
-  { id: 'rise-reveal', title: 'Rise Reveal', hint: 'Slide lifts into view from below' },
-] as const
+export const STUDIO_TRANSITIONS: readonly StudioTransitionDef[] = STEPS.map(({ id, name, hint }) => ({ id, title: name, hint }))
 
 export interface AudienceKindDef {
   id: AudienceSlideKind
@@ -387,9 +382,9 @@ export const DEMO_DECK_SLIDES: ReadonlyArray<{ eyebrow: string; title: string; b
     bgB: '#1a2a4a',
   },
   {
-    eyebrow: '5 TUNABLE TRANSITIONS · 0 TO 4 S',
-    title: 'Fly, Swoop, Rise, Fade, or Cut',
-    body: 'Press PageDown or PageUp to fly through slides, orbit-swoop, rise-reveal, crossfade, or snap-cut at your chosen speed.',
+    eyebrow: '19 TRANSITIONS · 0 TO 4 S',
+    title: 'Camera moves, lenses and film effects',
+    body: 'Press PageDown or PageUp to move between slides. Try a crane shot, a dolly zoom or an instant cut.',
     accent: '#fb923c',
     bgA: '#231420',
     bgB: '#4a251c',

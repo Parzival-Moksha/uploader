@@ -163,7 +163,14 @@ export function ControlsTab() {
           checked={settings.showKeyHints === true}
           onChange={next => updateSetting('showKeyHints', next)}
           label="Show keyboard shortcuts"
-          hint="The key list at the top right (Camera, Back, Talk, Map...). Off keeps the screen clean, for recording."
+          hint="The key list at the top right (Talk, Jump, Run, Camera...). Off keeps the screen clean, for recording."
+        />
+        <KitToggle
+          data-setting-arrows-on-select=""
+          checked={settings.arrowsOnSelect === true}
+          onChange={next => updateSetting('arrowsOnSelect', next)}
+          label="The old arrows"
+          hint="Off: a click shows a thin outline, and G grabs the thing. On: a click brings the ring and the arrows (R, T, Y), and a double click opens its fields."
         />
       </KitCard>
       <KitTabs tabs={[{ id: 'keyboard', label: 'Keyboard and mouse' }, { id: 'touch', label: 'Touch' }]} active={device} onChange={setDevice} />

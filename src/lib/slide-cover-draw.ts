@@ -111,7 +111,70 @@ function restoreOne(id: string, group: THREE.Object3D): void {
   hiddenWas.delete(id)
 }
 
+// Gates are scenery, not people. Test their rendered bounds against the
+// finite pyramid from the current eye to the four corners of the picture.
+// This includes the rim and sign, even when the centre ray misses the door.
+const portals = new Set<(eye?: THREE.Vector3, picture?: CoverBoard) => void>()
+const corners = Array.from({ length: 4 }, () => new THREE.Vector3())
+const triangle = new THREE.Triangle()
+const middle = new THREE.Vector3()
+
+function coversPicture(box: THREE.Box3, eye: THREE.Vector3, picture: CoverBoard): boolean {
+  if (box.isEmpty()) return false
+  const [x, y, z] = picture.position
+  const half = picture.height * picture.aspect / 2
+  const dx = half * Math.cos(picture.yaw), dz = -half * Math.sin(picture.yaw)
+  const [a, b, c, d] = corners
+  a.set(x - dx, y, z - dz)
+  b.set(x + dx, y, z + dz)
+  c.set(b.x, y + picture.height, b.z)
+  d.set(a.x, c.y, a.z)
+  for (let i = 0; i < 4; i++) {
+    if (box.intersectsTriangle(triangle.set(eye, corners[i], corners[(i + 1) % 4]))) return true
+  }
+  if (box.intersectsTriangle(triangle.set(a, b, c)) || box.intersectsTriangle(triangle.set(a, c, d))) return true
+  // A small gate entirely inside the pyramid touches none of its faces.
+  box.getCenter(middle)
+  return sampleCoversSlide([eye.x, eye.y, eye.z], [middle.x, middle.y, middle.z], picture)
+}
+
+/** The dedicated visual group and its optional HTML action. No change to a
+ * gate's transport, transforms or saved placement, including in a room. */
+export function registerSlidePortal(group: THREE.Group, action?: { readonly current: HTMLElement | null }): () => void {
+  const box = new THREE.Box3()
+  const measured = new THREE.Matrix4()
+  let before: boolean | undefined
+  const update = (eye?: THREE.Vector3, picture?: CoverBoard) => {
+    let hide = false
+    if (eye && picture && group.parent) {
+      group.updateWorldMatrix(true, false)
+      // Do not traverse a stone arch's meshes every frame. Remeasure after
+      // Walk or XR, or whenever the parent wrapper moves or scales the gate.
+      if (box.isEmpty() || !measured.equals(group.matrixWorld)) {
+        box.setFromObject(group)
+        measured.copy(group.matrixWorld)
+      }
+      hide = coversPicture(box, eye, picture)
+    } else box.makeEmpty()
+    if (hide) {
+      before ??= group.visible
+      group.visible = false
+    } else if (before != null) {
+      group.visible = before
+      before = undefined
+    }
+    const label = action?.current
+    if (label && label.hidden !== hide) label.hidden = hide
+  }
+  portals.add(update)
+  return () => {
+    update()
+    portals.delete(update)
+  }
+}
+
 function restoreAll(): void {
+  for (const update of portals) update()
   for (const [id, group] of subjects) restoreOne(id, group)
 }
 
@@ -129,6 +192,7 @@ export function applySlideCover(camera: THREE.Camera): void {
   const cam: CoverVec = [_cam.x, _cam.y, _cam.z]
   const right: CoverVec = [_right.x, _right.y, _right.z]
   const shown = board
+  for (const update of portals) update(_cam, shown)
   for (const [id, group] of subjects) {
     if (!group.parent) continue
     const cover = samplesOf(group, right).some(sample => sampleCoversSlide(cam, sample, shown))
@@ -155,6 +219,7 @@ export function restoreSlideCover(): void {
 export function resetSlideCoverForTests(): void {
   restoreAll()
   subjects.clear()
+  portals.clear()
   hiddenWas.clear()
   board = null
 }

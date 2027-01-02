@@ -1,21 +1,22 @@
 // Live PowerPoint worlds (Architect, 31 Dec 2026). One deck, five places you can walk,
-// six ways to line the slides up, and five steps between them.
+// six ways to line the slides up, and nineteen steps between them.
 // Hustler's /powerpoint studio imports this module. It does not own the studio page.
 //
 // Frame, the same one a slide place uses: y up, yaw 0 faces +z, forward = (sin yaw, 0, cos yaw).
 // A board's yaw is rotation.y. Local +z is the picture's face, and that is yawForward(yaw).
 
-import { residentIndices, type DeckStep, type MotionKind } from './slide-doorway'
+import { STEPS } from './slide-steps'
+import type { DeckStep, MotionKind } from './slide-doorway'
 import { slideDeckSlides } from './presentation-mode'
 import type { ReturnSight } from './portal-zero-return-gate'
 import { doorwayThrough, readSlidePlaces, readStandScale, standAtScale, STAND_SCALE_MAX, SLIDE_PICTURE_ASPECT, type SlidePlace } from './slide-place'
 
 export const WORLD_PRESETS = [
-  { id: 'halliday-vault', name: 'Halliday Starlight Vault', skyId: 'night007', groundId: 'none', ambient: '#1c1408', rim: '#f0c27a', frame: '#e4b15a', accent: '#f4e2b0', dressing: 'rings' },
-  { id: 'oasis-courtyard', name: 'Oasis Courtyard', skyId: 'clear_day', groundId: 'sand', ambient: '#f2d7a2', rim: '#e8a04a', frame: '#d7c4a3', accent: '#2f6fbf', dressing: 'water' },
-  { id: 'gallery-hall', name: 'Architectural Gallery', skyId: 'oasis_dusk', groundId: 'marble', ambient: '#f4efe6', rim: '#f7f1e4', frame: '#c4a574', accent: '#efe6d6', dressing: 'gallery-strips' },
-  { id: 'cyber-stage', name: 'Neon Keynote Stage', skyId: 'cyber_dusk', groundId: 'metal', ambient: '#140e18', rim: '#e4b15a', frame: '#7ee7ff', accent: '#e4b15a', dressing: 'neon-strips' },
-  { id: 'vanilla-procedural', name: 'Vanilla Procedural', skyId: 'clear_day', groundId: 'grass', ambient: '#e7eef8', rim: '#f4f7fb', frame: '#d5dde8', accent: '#8eb4e8', dressing: 'horizon' },
+  { id: 'halliday-vault', name: 'Halliday Starlight Vault', skyId: 'night007', groundId: 'sbs1_tile_tile_02_128x128', ambient: '#8c82b4', rim: '#f0c27a', frame: '#e4b15a', accent: '#f4e2b0', dressing: 'rings' },
+  { id: 'oasis-courtyard', name: 'Oasis Courtyard', skyId: 'oasis_dusk', groundId: 'marble', ambient: '#e6c3b0', rim: '#ffb784', frame: '#d7c4a3', accent: '#2f6fbf', dressing: 'water' },
+  { id: 'gallery-hall', name: 'Architectural Gallery', skyId: 'oasis_dusk', groundId: 'cobble', ambient: '#e8dfd2', rim: '#f7e8cc', frame: '#c4a574', accent: '#efe6d6', dressing: 'gallery-strips' },
+  { id: 'cyber-stage', name: 'Neon Keynote Stage', skyId: 'cyber_dusk', groundId: 'sbs2_tile_tile_02_128x128', ambient: '#4c3d7a', rim: '#38e8ff', frame: '#7ee7ff', accent: '#ff4fd8', dressing: 'neon-strips' },
+  { id: 'vanilla-procedural', name: 'Vanilla Procedural', skyId: 'clear_day', groundId: 'rocks', ambient: '#e7eef8', rim: '#f4f7fb', frame: '#d5dde8', accent: '#8eb4e8', dressing: 'horizon' },
 ] as const
 
 export const ALIGNMENTS = [
@@ -27,13 +28,7 @@ export const ALIGNMENTS = [
   { id: 'carousel', name: 'Carousel' },
 ] as const
 
-export const TRANSITIONS = [
-  { id: 'fly-through', name: 'Fly through' },
-  { id: 'crossfade', name: 'Crossfade' },
-  { id: 'cut', name: 'Cut' },
-  { id: 'orbit-swoop', name: 'Swoop' },
-  { id: 'rise-reveal', name: 'Rise' },
-] as const
+export const TRANSITIONS = STEPS
 
 export const SKY_MOODS = [
   { id: 'auto', name: 'Auto', skyId: '' },
@@ -93,7 +88,7 @@ function oneOf<T extends string>(ids: readonly T[], value: unknown, fallback: T)
 }
 
 function fromLegacyEffect(effect: unknown): TransitionId {
-  if (effect === 'fade') return 'crossfade'
+  if (effect === 'fade') return 'cut'
   if (effect === 'cut') return 'cut'
   return 'fly-through'
 }
@@ -105,27 +100,23 @@ export function readDeckLook(source: unknown): DeckLook {
   return {
     preset: oneOf(PRESET_IDS, row.slidePreset, DECK_LOOK_DEFAULT.preset),
     alignment: oneOf(ALIGNMENT_IDS, row.slideAlignment, DECK_LOOK_DEFAULT.alignment),
-    transition: oneOf(TRANSITION_IDS, row.slideTransition, fallback),
+    transition: row.slideTransition === 'crossfade' ? 'cut' : oneOf(TRANSITION_IDS, row.slideTransition, fallback),
     sky: oneOf(SKY_IDS, row.slideSky, DECK_LOOK_DEFAULT.sky),
   }
 }
 
-/** The three-way effect older saves understand. Swoop and rise stay a flight there. */
-export function legacyEffect(transition: unknown): 'fly' | 'fade' | 'cut' {
+/** Older saves understand only travel or an instant change. */
+export function legacyEffect(transition: unknown): 'fly' | 'cut' {
   const id = readDeckLook({ slideTransition: transition }).transition
-  if (id === 'crossfade') return 'fade'
   if (id === 'cut') return 'cut'
   return 'fly'
 }
 
-/**
- * What this press does. Cut is instant. Less motion, VR, and a still place fade,
- * unless the choice itself is a cut. Swoop and rise are flights, so they fade there too.
- */
+/** No camera travel for reduced motion, a headset or a still stop. */
 export function resolveMotion(transition: unknown, step: 'fly' | 'still', seconds: number, reduced: boolean, vr: boolean): MotionKind {
   const id = readDeckLook({ slideTransition: transition }).transition
   if (!(seconds > 0) || id === 'cut') return 'cut'
-  if (reduced || vr || step === 'still' || id === 'crossfade') return 'fade'
+  if (reduced || vr || step === 'still') return 'cut'
   if (id === 'orbit-swoop') return 'swoop'
   if (id === 'rise-reveal') return 'rise'
   return 'fly'
@@ -422,12 +413,8 @@ function carouselRadius(count: number): number {
   return radius
 }
 
-/**
- * Which boards the stage draws. Places keeps the current slide and the next one.
- * Every other line-up draws the whole deck, where the line-up put it.
- */
-export function lineupBoardIndices(alignment: AlignmentId, deck: DeckStep, count: number): number[] {
-  if (alignment === 'places') return residentIndices(deck, count)
+// Keep every board mounted throughout the step, including Places.
+export function lineupBoardIndices(_alignment: AlignmentId, _deck: DeckStep, count: number): number[] {
   if (count <= 0) return []
   return Array.from({ length: count }, (_, index) => index)
 }
@@ -438,14 +425,19 @@ export function lineupPathCenter(alignment: AlignmentId): [number, number] | nul
   return null
 }
 
-/**
- * The place the visitor sees. Places returns the saved place, the same object.
- * Any other line-up stands on the layout for this count, and the saved place is not written.
- * A deck saved at the old radius opens on the grown circle without a save.
- */
+// Older decks gave each picture its own room at exactly the same origin.
+// Spread only those stock boards in reading order, leaving authored positions
+// and rotations intact. This is a display transform, never a rewrite on save.
 export function placeOnLineup(saved: SlidePlace, alignment: AlignmentId, index: number, count: number): SlidePlace {
-  const pose = layoutSlide(alignment, index, count)
-  if (!pose) return saved
+  let pose = layoutSlide(alignment, index, count)
+  if (!pose) {
+    const [x, y, z] = saved.board.position
+    if (x !== 0 || y !== 1.15 || z !== -4.2 || saved.board.rotation.some(angle => angle !== 0)) return saved
+    // At 1x the edge of the next slide should already be visible.
+    const offset = index * 5
+    const [sx, sy, sz] = saved.stand.position
+    pose = { board: [offset, y, z], boardYaw: 0, stand: [sx + offset, sy, sz], standYaw: saved.stand.yaw }
+  }
   const board = { ...saved.board, position: pose.board, rotation: [0, pose.boardYaw, 0] as [number, number, number] }
   const stand = { position: pose.stand, yaw: pose.standYaw }
   const opened = doorwayThrough(stand, board)
@@ -633,6 +625,27 @@ export function deckReturnSights(
     for (const sized of scales) sights.push(oneSight(board, stand, height, sized))
   }
   return sights
+}
+
+/** The same lines for a whole world, as it is saved or as it stands in the store. No slides: no lines. */
+export function sightsForWorld(state: {
+  slideAlignment?: unknown
+  slideStandScale?: unknown
+  slidePlaces?: SlidePlace[] | null
+  catalogPlacements?: { id: string; imageUrl?: string }[] | null
+  placedCatalogAssets?: { id: string; imageUrl?: string }[] | null
+}): ReturnSight[] {
+  const alignment = readDeckLook(state).alignment
+  const slides = slideDeckSlides(state.catalogPlacements || state.placedCatalogAssets)
+  if (alignment === 'places') {
+    // Saved places all name the same spot; the stage stands them in a row, and the eye goes along it.
+    const places = slides.flatMap((slide, index) => {
+      const place = state.slidePlaces?.find(row => row.slideId === slide.id)
+      return place ? [placeOnLineup(place, alignment, index, slides.length)] : []
+    })
+    return deckReturnSights(alignment, places.length, places, readStandScale(state.slideStandScale))
+  }
+  return deckReturnSights(alignment, slides.length, undefined, readStandScale(state.slideStandScale))
 }
 
 type Movable = { id: string; position: [number, number, number]; rotation?: [number, number, number] }

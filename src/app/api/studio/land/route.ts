@@ -2,6 +2,7 @@
 // Body { runFile, token, phase }: the run file's name in <studio>/runs and the token the run was started with.
 //   progress  the status line on the panel at the Make Video station (studio-run-status), only when it changed
 //   end       a finished run's results placed where the world gives (lib/studio/result-places.ts): after a job the video
+//             (or the four films of one clip in every style)
 //             and the shorts (shorts this job did not make are removed), after thumbs the thumbnail -> { placed }
 //   message   the words the Studio's agent gets (STUDIO JOB DONE / FAILED) -> { message }
 // This machine only, and only with the run's own token.
@@ -11,10 +12,10 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { realFileInside, studioDirs } from '@/lib/studio/studio-server'
-import { endMessage, readRun, statusLine, studioRunsDir, type StudioRunState } from '@/lib/studio/studio-job'
+import { endMessage, readRun, statusLine, studioRunsDir, styleFilms, type StudioRunState } from '@/lib/studio/studio-job'
 import { resultPlaces, RESULT_SHORTS_MAX, type ResultPose, type WorldLike } from '@/lib/studio/result-places'
 import { UPLOAD_PARTS, uploadSections } from '@/lib/studio/output-options'
-import { resultShortId, STUDIO_IDS, STUDIO_SHORTS_IN_WORLD } from '@/lib/studio/studio-ids'
+import { resultShortId, resultVideoId, STUDIO_IDS, STUDIO_SHORTS_IN_WORLD, STUDIO_STYLE_FILMS } from '@/lib/studio/studio-ids'
 import { loadWorld } from '@/lib/forge/world-server'
 import { getLocalUserId } from '@/lib/local-auth'
 import { callTool } from '@/lib/mcp/oasis-tools'
@@ -43,7 +44,9 @@ async function place(worldId: string, id: string, url: string, kind: 'video' | '
     position: pose.position, rotation: [0, pose.rotationY, 0], scale: pose.scale,
   })
   if (!r.ok) return false
-  await callTool('modify_object', { worldId, objectId: id, scale: pose.scale }) // the size, as the guide did (an older place_media took none)
+  // The size is the placement's own. modify_object's scale multiplies it (given the size again, 4 m stood 16 m tall), so it is 1: that also
+  // clears what an open page still holds from the last result under this id, its size and its place (Sol Reviewer on ea7bdd82).
+  await callTool('modify_object', { worldId, objectId: id, scale: 1 })
   return true
 }
 
@@ -62,6 +65,18 @@ async function landResults(run: StudioRunState, worldId: string, world: WorldLik
   const placed: string[] = []
   if (run.verb === 'job') {
     if (places.video && has(`${run.job}.mp4`) && await place(worldId, STUDIO_IDS.resultVideo, url(`${run.job}.mp4`), 'video', title, places.video)) placed.push(STUDIO_IDS.resultVideo)
+    // One clip in every style (style on:all): the films two by two, each named, to play one after another.
+    const films = styleFilms(run)
+    for (const [i, film] of films.slice(0, places.films.length).entries()) {
+      const words = film.style.replace(/-/g, ' ')
+      if (has(film.file) && await place(worldId, resultVideoId(i + 1), url(film.file), 'video', words[0].toUpperCase() + words.slice(1), places.films[i])) placed.push(resultVideoId(i + 1))
+    }
+    // What an earlier job left in a place this one did not fill goes: its films, and beside new films its one video too.
+    const first = world.catalogPlacements?.find(item => item.id === STUDIO_IDS.resultVideo)?.videoUrl
+    const firstIsOurs = films.some(film => url(film.file) === first)
+    for (let i = films.length && !firstIsOurs ? 1 : 2; i <= STUDIO_STYLE_FILMS; i++) {
+      if (!placed.includes(resultVideoId(i))) await callTool('remove_object', { worldId, objectId: resultVideoId(i) }).catch(() => null)
+    }
     const transcript = run.result?.transcript ? readResultText(run.job + '.transcript.txt') : null
     const station = world.spatialWebObjects?.find(object => object.id === 'studio-transcription')
     const transcriptPosition = station?.position
@@ -148,8 +163,8 @@ export async function POST(request: NextRequest) {
   if (pose) {
     // Done but nothing went on the screen: say where the file is (Anorak 6 Dec: never 'being made' for ever).
     const missed = phase === 'end' && run.state === 'landing' && run.verb === 'job' && placed.length === 0
-    const line = missed ? `done, but I could not put it on the screen: the file is ${run.result?.out || 'in the Studio folder, results/'}`
-      : run.state === 'landing' && phase === 'end' ? statusLine({ ...run, state: 'done' }) : statusLine(run)
+    const line = missed ? `done, but I could not put it on the screen: the file is ${[run.result?.out ?? []].flat().join(', ') || 'in the Studio folder, results/'}`
+      : run.state === 'landing' && phase === 'end' ? statusLine({ ...run, state: 'done', placed }) : statusLine(run)
     const value = `${run.job.replace(/^studio-\d{8}-(\d{2})(\d{2})\d{2}$/, 'job $1:$2')}: ${line}`
     const now = (world.spatialWebObjects || []).find((o) => o.id === RUN_STATUS_ID) as Entry | undefined
     if (now?.value !== value) {

@@ -5,6 +5,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
+import { readVillageFile, saveVillageFile } from '@/lib/village/village-file'
 import { EMPTY_IDENTITY, applyIdentityPatch, parseIdentityFile, type IdentityFile, type IdentityPatch } from '@/lib/village/village-identity'
 
 export function identityFilePath(env: NodeJS.ProcessEnv = process.env): string {
@@ -12,12 +13,8 @@ export function identityFilePath(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 export async function readIdentity(file = identityFilePath()): Promise<IdentityFile> {
-  let text: string
-  try {
-    text = await fs.readFile(file, 'utf8')
-  } catch {
-    return { ...EMPTY_IDENTITY, agents: {}, settings: {} }
-  }
+  const text = await readVillageFile(file)
+  if (text === null) return { ...EMPTY_IDENTITY, agents: {}, settings: {} }
   // A file that is there but unreadable is not "empty": an empty store would let a page fill it with its own
   // inventions. Keep a copy aside and refuse until someone looks.
   try {
@@ -37,10 +34,7 @@ export async function patchIdentity(patch: IdentityPatch, file = identityFilePat
     const current = await readIdentity(file)
     const next = applyIdentityPatch(current, patch, now)
     if (next === current) return current
-    await fs.mkdir(path.dirname(file), { recursive: true })
-    const temp = `${file}.${process.pid}.${Date.now()}.tmp`
-    await fs.writeFile(temp, `${JSON.stringify(next, null, 1)}\n`, 'utf8')
-    await fs.rename(temp, file)
+    await saveVillageFile(file, next)
     return next
   })
   chain = job.catch(() => {})

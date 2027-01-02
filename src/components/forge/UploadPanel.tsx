@@ -10,6 +10,7 @@ import {
   buildOwnPicturePlacementPending,
   buildVideoPlacementPending,
 } from '@/lib/forge/placement-builders'
+import { uploadMaxBytes } from '@/lib/media/upload-limits'
 import { fileMatchesUploadKind, uploadAccept, uploadMediaFile } from '@/lib/media/visitor-upload'
 
 export type UploadKind = 'audio' | 'video' | 'image'
@@ -18,15 +19,8 @@ type UploadPanelDetail = {
   kind?: UploadKind
 }
 
-// ─═̷─ Per-kind size caps. Enforced client-side so we fail fast before
-// burning a multi-MB POST that nginx (25M body cap) would only reject
-// at the very end with a confusing 413 HTML page. Numbers chosen to
-// match the openclaw.04515.xyz vhost — bump both if you bump one. ─═̷─
-const MAX_BYTES: Record<UploadKind, number> = {
-  image: 2 * 1024 * 1024,   // 2 MB
-  audio: 10 * 1024 * 1024,  // 10 MB
-  video: 20 * 1024 * 1024,  // 20 MB
-}
+// Checked here first, so a file that is too big is refused before it travels (lib/media/upload-limits.ts).
+const MAX_BYTES: Record<UploadKind, number> = { image: uploadMaxBytes('image'), audio: uploadMaxBytes('audio'), video: uploadMaxBytes('video') }
 
 function maxSizeLabel(kind: UploadKind): string {
   const mb = MAX_BYTES[kind] / (1024 * 1024)

@@ -361,20 +361,20 @@ const STARTER_SKILLS: StarterSkill[] = [
     id: 'cleancut',
     name: 'Style',
     short: 'Style',
-    what: 'How fast your video moves: calm with every breath in it, or machine gun with a cut every second.',
+    what: 'How fast your video moves, in four cuts: vanilla, fast, machine gun, and schizo, where you talk over yourself.',
     menu: [
       {
         label: 'Style',
-        options: 'vanilla, medium, or machine gun',
+        options: 'all four: vanilla, fast, machine gun and schizo',
       },
       {
         label: 'Ums',
         options: 'keep them, cut the long ones, or cut them all',
       },
     ],
-    prompt: 'Cut my recording in a style: vanilla, medium or machine gun. Ask me which one, and what to do with the ums. Cut it, play it here and tell me where the file is.',
-    proof: 'The cut plays here, and the speed fits the way you wanted it.',
-    tryIt: 'Cut the same minute once in vanilla and once in machine gun and see which one you watch to the end.',
+    prompt: 'Turn my video into four, one in each style. Vanilla: calm, my breaths stay in. Fast: short pauses. Machine gun: hardly any pause, cut after cut. Schizo: each sentence starts 200 milliseconds before the last one ends, so I talk over myself. Cut the ums in all four. If you have no video from me yet, ask me for one. Play all four here and tell me where the files are.',
+    proof: 'All four cuts play here, each one faster than the one before.',
+    tryIt: 'Watch the four in a row and see which one you watch to the end.',
     xp: 30,
     mins: 30,
     keys: [],
@@ -589,12 +589,15 @@ const STARTER_SKILLS: StarterSkill[] = [
  * The starter path and the full tree share one set of words: a starter skill reads what the tree's skill says.
  * starter id -> tree id. The rest of a starter skill (its place, XP, menu, tools) is its own.
  */
-const TREE_SKILL: Record<string, string> = {
+export const TREE_SKILL: Readonly<Record<string, string>> = {
   spirit: 'spirit', body: 'body', voicein: 'voicein', website: 'website', ships: 'ships', domain: 'domain', users: 'users',
   sitemail: 'sitemail', safetynet: 'safetynet', payments: 'payments', legalpages: 'legalpages', clouddev: 'clouddev',
   imagegen: 'draw', soundfx: 'sfx', vfx: 'vfx', broll: 'broll', captions: 'captions', uploadtext: 'uploadtext', diarization: 'whospeaks',
   thumbnails: 'thumbs', shorts: 'shorts', videogen: 'films', youtube: 'youtube', prompt: 'vidprompt',
 }
+const OTHER_ID = new Map(Object.entries(TREE_SKILL).filter(([own, tree]) => own !== tree).flatMap(([own, tree]) => [[own, tree], [tree, own]] as const))
+/** The id the same skill has in the other set, when it is not the same one (imagegen is draw in the full tree). */
+export const otherSkillId = (id: string): string | undefined => OTHER_ID.get(id)
 /** These open with the same keys in both. */
 const TREE_KEYS = new Set(['videogen', 'youtube'])
 

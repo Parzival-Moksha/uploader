@@ -22,11 +22,17 @@ export function panelKindFor(stationKey: string | null | undefined): PanelKind |
   return STUDIO_STATIONS.some(station => station.key === stationKey) ? 'choice' : null
 }
 
-/** A station whose values go beyond its stored options (a count with no ceiling): the three that were panels first.
+/** A station whose values go beyond its stored options (a count with no ceiling): the three that were panels first,
+ *  and Style, whose four levels (1 Jan 2027) a world saved before then does not list.
  *  The agent tool and the shows check every other station's value against its stored options, as before. */
-const ANY_VALUE_KEYS = new Set(['shorts', 'captions', 'sfx'])
+const ANY_VALUE_KEYS = new Set(['shorts', 'captions', 'sfx', 'style'])
 export function panelTakesAnyValue(stationKey: string | null | undefined): boolean {
   return Boolean(stationKey && ANY_VALUE_KEYS.has(stationKey))
+}
+
+/** How many choices stand in one row: three, and four of them two by two, so none is left alone on a second row. */
+export function chipsPerRow(count: number): number {
+  return count === 4 ? 2 : 3
 }
 
 /** The panel is centered on its selector at 1.30 m, tilted back 8 degrees. */

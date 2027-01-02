@@ -11,8 +11,8 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
-import { academyAgentsIn, academyLaneColor, academyNextStep, inAgentPath, nodeLook, withDeviceSkills, type AcademyKeyKind } from '../../lib/village/village-academy'
-import { academyLaneLook, layoutAcademyMap } from '../../lib/village/academy-map'
+import { academyAgentsIn, academyLaneColor, academyNextStep, inAgentPath, nodeLook, toolFirstWords, withDeviceSkills, type AcademyKeyKind } from '../../lib/village/village-academy'
+import { FULL_MAP_PHONE_ROOM, FULL_MAP_ROOM, academyLaneLook, layoutAcademyMap } from '../../lib/village/academy-map'
 import { AcademyMapEngine, type MapNodeSpec } from './academy-map-engine'
 import { HostedAcademyPanel } from './HostedAcademyPanel'
 import { AcademyProfileProgress } from './AcademyProfileProgress'
@@ -20,6 +20,7 @@ import { getKeychainState, keyStates, subscribeKeychain, watchKeychainFromMap } 
 import {
   getAcademyState,
   mapContent,
+  fullSetId,
   mapSetId,
   mapTrainee,
   openAcademyReader,
@@ -27,7 +28,9 @@ import {
   setAcademyMapSet,
   subscribeAcademy,
   useAcademyEnabled,
+  skillNeeds,
   useDeviceSkills,
+  useToolsFirst,
 } from './academy-store'
 import { closeCharacter, getCharacterState, openCharacter, setCharacterTab, subscribeCharacter } from './character-store'
 import { useKitStyle } from '../ui-kit'
@@ -35,6 +38,7 @@ import { showNotice } from '../forge/GlobalNotice'
 import { AcademyNextStep, describeAcademyNextStep } from './AcademyGuide'
 import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS } from './village-status'
 
+const NO_SKILLS: never[] = []
 const BUTTON = 'rounded-md border border-white/15 bg-white/5 px-2 py-1 text-[11px] font-bold text-white/85 transition hover:bg-white/15'
 
 /** The HUD's way in. */
@@ -69,28 +73,32 @@ export const LOCAL_STARTER_ROOM = {
   ringGap: 3.6,
   compactFirstGap: 3.5,
   compactRingGap: 3.6,
-  laneLabelGap: 3.6,
+  stretchX: 0.9,
+  stretchY: 0.8,
+  apart: 3.4,
   perLaneLabel: true,
 } as const
 
-/** Per-lane heading placement for the 79-skill full tree so shorter lanes keep headings close and the wheel uses the free space. */
-export const LOCAL_FULL_ROOM = {
-  laneLabelGap: 3.4,
-  perLaneLabel: true,
-} as const
+/** The full tree, the same here and in the public demo. */
+export const LOCAL_FULL_ROOM = FULL_MAP_ROOM
+/** From this board width on, the hint stands between the two bars on top, where it covers no skill. */
+const HINT_ON_TOP_WIDTH = 980
 
-/** Short plain label explaining the 30 vs 79 skill sets for newcomers. */
-export function skillSetHint(sets: ReadonlyArray<{ id: string; count: number }>): string | null {
-  if (sets.length < 2) return null
-  const counts = sets.map(item => item.count).sort((a, b) => a - b)
-  return `${counts[0]}: starter path · ${counts[counts.length - 1]}: full tree (every agent)`
+/** The switch over the map, every skill first: "All 82 skills", then the smaller sets by name ("Starter path · 33"). */
+export function skillSetChoices(sets: ReadonlyArray<{ id: string; title?: string; count: number }>): Array<{ id: string; label: string }> {
+  const full = fullSetId(sets.map(item => ({ title: '', ...item })))
+  return [...sets]
+    .sort((a, b) => Number(b.id === full) - Number(a.id === full))
+    .map(item => ({
+      id: item.id,
+      label: item.id === full ? `All ${item.count} skills` : `${item.id === sets[0].id ? 'Starter path' : item.title || item.id} · ${item.count}`,
+    }))
 }
 
 /** Free-space insets for the local skill wheel so fit() centres it clear of the bars and role box. */
 export function localMapInsets(opts: {
   width: number
   height: number
-  agentsOpen: boolean
   hasAgents: boolean
   overlayHeight: number
   topBarsHeight: number
@@ -105,10 +113,11 @@ export function localMapInsets(opts: {
     }
   }
   return {
-    left: opts.agentsOpen && opts.hasAgents ? 316 : 16,
-    top: Math.min(180, Math.max(116, (opts.topBarsHeight || 100) + 12)),
+    // Folded too: the next step and the folded list still stand there, and the height is what limits the map.
+    left: opts.hasAgents ? 316 : 16,
+    top: Math.min(180, Math.max(60, (opts.topBarsHeight || 50) + 20)),
     right: 14,
-    bottom: 36,
+    bottom: opts.width < HINT_ON_TOP_WIDTH ? 42 : 14,
   }
 }
 
@@ -173,12 +182,11 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
     () => localMapInsets({
       width: boardSize.width,
       height: boardSize.height,
-      agentsOpen: !phoneBarsFolded && agentsOpen,
       hasAgents: agents.length > 0,
       overlayHeight,
       topBarsHeight,
     }),
-    [boardSize.width, boardSize.height, phoneBarsFolded, agentsOpen, agents.length, overlayHeight, topBarsHeight],
+    [boardSize.width, boardSize.height, agents.length, overlayHeight, topBarsHeight],
   )
   const mapInsetsRef = useRef(mapInsets)
   mapInsetsRef.current = mapInsets
@@ -254,8 +262,8 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
 
   // The board's shape depends on the skills alone; looks on the trainee's progress + browser practice.
   const layout = useMemo(
-    () => (content ? layoutAcademyMap(content.skills, content.lanes, content.skills.length <= 40 ? LOCAL_STARTER_ROOM : LOCAL_FULL_ROOM) : null),
-    [content],
+    () => (content ? layoutAcademyMap(content.skills, content.lanes, content.skills.length <= 40 ? LOCAL_STARTER_ROOM : compact ? FULL_MAP_PHONE_ROOM : LOCAL_FULL_ROOM) : null),
+    [content, compact],
   )
   const nextSkillId = useMemo(() => {
     if (!content) return null
@@ -264,7 +272,8 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
     return null
   }, [content, trainee])
   const byDefault = (id: string) => onDevice.has(id) && (selected?.skills[id]?.state ?? 'none') === 'none'
-  const looksKey = content ? `${[...onDevice].filter(byDefault).join('+')}:${lane}:${content.skills.map(skill => nodeLook(trainee, skill, onDevice.has(skill.id))).join(',')}` : ''
+  const toolsFirst = useToolsFirst(active, content?.skills || NO_SKILLS)
+  const looksKey = content ? `${toolsFirst}:${[...onDevice].filter(byDefault).join('+')}:${lane}:${content.skills.map(skill => nodeLook(trainee, skill, onDevice.has(skill.id))).join(',')}` : ''
   useEffect(() => {
     if (!active || !engine.current || !content || !layout) return
     const kinds = new Map(content.keys.map(key => [key.id, key.kind]))
@@ -272,12 +281,13 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
     const laneIndex = new Map(content.lanes.map((lane, index) => [lane.id, index]))
     const specs: MapNodeSpec[] = content.skills.map(skill => {
       const look = academyLaneLook(laneIndex.get(skill.lane) ?? 0)
+      const state = nodeLook(trainee, skill, onDevice.has(skill.id))
       return {
         id: skill.id,
         name: skill.short || skill.name,
         order: skill.order,
         xp: byDefault(skill.id) ? 0 : skill.xp,
-        stateWord: !byDefault(skill.id) ? undefined : DEVICE_WORD[skill.id] || 'ON DEVICE',
+        stateWord: byDefault(skill.id) ? DEVICE_WORD[skill.id] || 'ON DEVICE' : toolFirstWords(state, skillNeeds(skill.id))?.toUpperCase(),
         color: academyLaneColor(skill.lane),
         corners: look.corners,
         pattern: look.pattern,
@@ -285,7 +295,7 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
         keys: skill.keys.map(id => ({ kind: kinds.get(id) || 'account' as AcademyKeyKind, state: held.get(id) || 'unknown' as const })),
         perk: Boolean(skill.perk),
         flag: Boolean(skill.flag),
-        look: nodeLook(trainee, skill, onDevice.has(skill.id)),
+        look: state,
         dim: !inAgentPath(skill, lane),
       }
     })
@@ -323,10 +333,11 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
     setAgentsOpen(open => !open)
   }
 
-  const setHint = skillSetHint(sets)
   const nextStepInfo = content
     ? describeAcademyNextStep({ trainee, skills: content.skills })
     : null
+  const hintOnTop = boardSize.width >= HINT_ON_TOP_WIDTH
+  const hint = content ? (touch || compact ? 'drag to move · pinch to zoom · tap a skill' : 'drag to move · wheel to zoom · click a skill') : 'loading the skills…'
   return (
     <div
       data-ui-panel="village-academy-map"
@@ -338,7 +349,7 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
       <style>{ACADEMY_MAP_THEME_CSS}</style>
       <div ref={frame} className="absolute inset-0" onPointerDown={() => setHintGone(true)} onWheel={() => setHintGone(true)} />
 
-      <div ref={overlay} className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-start gap-1.5 p-2.5 sm:gap-2 sm:p-4">
+      <div ref={overlay} className="pointer-events-none absolute inset-x-0 top-0 flex flex-col sm:max-h-full items-start gap-1.5 p-2.5 sm:gap-2 sm:p-4">
         {phoneBarsFolded ? (
           <div
             ref={topBars}
@@ -379,22 +390,20 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
               {sets.length > 1 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <div className="flex overflow-hidden rounded-md border border-white/15" role="radiogroup" aria-label="Skill set">
-                    {sets.map(item => (
+                    {skillSetChoices(sets).map(item => (
                       <button
                         key={item.id}
                         type="button"
                         role="radio"
                         aria-checked={item.id === setId}
                         data-academy-set={item.id}
-                        title={item.title}
                         onClick={() => setAcademyMapSet(item.id)}
                         className={`max-w-[190px] truncate px-2 py-1 text-[11px] font-bold transition-colors sm:px-2.5 ${item.id === setId ? 'bg-amber-500 text-black' : 'bg-transparent text-white/60 hover:bg-white/10 hover:text-white'}`}
                       >
-                        {item.count} skills
+                        {item.label}
                       </button>
                     ))}
                   </div>
-                  {setHint && <span data-academy-set-hint className="text-[10.5px] text-white/60">{setHint}</span>}
                 </div>
               )}
               {content && (
@@ -406,6 +415,9 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
                 </span>
               )}
             </div>
+            {hintOnTop && !hintGone && (
+              <div data-academy-map-hint className="min-w-0 flex-1 truncate text-center text-[10.5px] uppercase tracking-[0.12em] text-white/65">{hint}</div>
+            )}
             <div className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-xl border border-white/10 bg-slate-950/85 px-1.5 py-1.5 sm:px-2 sm:py-2">
               <button type="button" data-academy-map-keychain className={BUTTON} onClick={() => setCharacterTab('keys')} title="Which keys you hold: a key you hold lights its gem here">Keys</button>
               <button type="button" aria-label="Closer" className={BUTTON} onClick={() => engine.current?.zoomBy(-260)} title="Closer">+</button>
@@ -413,16 +425,16 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
               <button type="button" data-academy-map-fit className={BUTTON} onClick={fitInFreeSpace} title="Fit the whole map into the free space">fit</button>
             </div>
           </div>
-          <div className="flex w-full flex-wrap items-center gap-1.5 sm:gap-2">
-            {content && <AcademyNextStep trainee={trainee} skills={content.skills} fromMap />}
-          </div>
+          {compact && content && <AcademyNextStep trainee={trainee} skills={content.skills} fromMap />}
         </div>
+        {/* A wide window: the next step stands over the agents, so the bars on top stay one row and the map gets the height. */}
+        {!compact && content && <div className="w-[290px] shrink-0"><AcademyNextStep trainee={trainee} skills={content.skills} fromMap narrow /></div>}
 
         {content && agents.length > 0 && (
           <div
             data-academy-agents
             data-agents-open={agentsOpen ? '1' : '0'}
-            className={`pointer-events-auto w-full rounded-xl border-2 bg-slate-950/90 shadow-[0_14px_40px_rgba(0,0,0,0.5)] sm:mt-1 sm:w-[290px] ${
+            className={`pointer-events-auto w-full rounded-xl border-2 bg-slate-950/90 shadow-[0_14px_40px_rgba(0,0,0,0.5)] sm:flex sm:min-h-0 sm:w-[290px] sm:flex-col ${
               agentsOpen ? 'p-2.5 sm:p-3' : 'px-2.5 py-1.5 sm:px-3 sm:py-2'
             }`}
             style={{ borderColor: `${academyLaneColor(lane || 'core')}aa` }}
@@ -446,7 +458,7 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
               </button>
             </div>
             {agentsOpen && (
-              <div className="flex max-h-[38vh] flex-col gap-1.5 overflow-y-auto pr-0.5 sm:max-h-none">
+              <div className="flex max-h-[38vh] flex-col gap-1.5 overflow-y-auto pr-0.5 sm:max-h-none sm:min-h-0 sm:flex-1 [&>*]:shrink-0">
                 {agents.map(item => {
                   const color = academyLaneColor(item.lane)
                   const on = item.lane === lane
@@ -480,12 +492,12 @@ function LocalSkillMapBoard({ active }: { active: boolean }) {
         </>
         )}
       </div>
-      {!hintGone && !(compact && agentsOpen) && (
+      {!hintGone && !hintOnTop && !(compact && agentsOpen) && (
         <div
           data-academy-map-hint
-          className="pointer-events-none absolute bottom-2 left-1/2 max-w-[calc(100%-16px)] -translate-x-1/2 truncate rounded-full bg-slate-950/90 px-2.5 py-1 text-[9.5px] uppercase tracking-[0.06em] text-white/65 sm:bottom-4 sm:px-3 sm:text-[10.5px] sm:tracking-[0.18em]"
+          className="pointer-events-none absolute bottom-2 left-1/2 max-w-[calc(100%-16px)] -translate-x-1/2 truncate sm:left-auto sm:right-4 sm:translate-x-0 rounded-full bg-slate-950/90 px-2.5 py-1 text-[9.5px] uppercase tracking-[0.06em] text-white/65 sm:bottom-4 sm:px-3 sm:text-[10.5px] sm:tracking-[0.18em]"
         >
-          {content ? (touch || compact ? 'drag to move · pinch to zoom · tap a skill' : 'drag to move · wheel to zoom · click a skill') : 'loading the skills…'}
+          {hint}
         </div>
       )}
     </div>

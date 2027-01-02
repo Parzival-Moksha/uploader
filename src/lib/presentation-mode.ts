@@ -4,6 +4,8 @@
 
 import { create } from 'zustand'
 
+import { matchesControl } from './controls/keybindings'
+import type { InputState } from './input-manager'
 import type { CatalogPlacement } from './conjure/types'
 import { questWorldLoaded, type QuestWorldStore } from './first-quests/quiet-worlds'
 
@@ -91,6 +93,12 @@ export function slideToPresentNow<T extends PlacedSlide>(
   if (!live.settled || live.phase === 'presenting' || live.slides.length === 0) return null
   if (live.poseSeq !== undefined && live.deckPoseCount !== undefined && !(live.poseSeq > live.deckPoseCount)) return null
   return slideInReach(live.slides, live.walker)
+}
+
+// Use and Fly Down share E by default. Keep the movement key in free flight,
+// but allow a separately bound Use key to present or let go.
+export function presentationToggleKey(code: string, input: InputState): boolean {
+  return matchesControl(code, 'use') && !(input === 'noclip' && matchesControl(code, 'fly-down'))
 }
 
 export type PresentationKeyAction = 'next' | 'prev' | null

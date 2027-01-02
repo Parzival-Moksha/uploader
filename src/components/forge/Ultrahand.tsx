@@ -13,7 +13,7 @@ import { claimKeys, controlCode, controlCodes, keyShort } from '../../lib/contro
 import { ndcFromEvent } from '../../lib/cursor-aim'
 import { objectRecord } from '../../lib/forge/object-record'
 import { precompileObject } from '../../lib/forge/scene-warmup'
-import { countGrab, createUltrahand, HINT_GRABS } from '../../lib/forge/ultrahand'
+import { canHoldSelected, countGrab, createUltrahand, grabHints, HINT_GRABS, selectedHints } from '../../lib/forge/ultrahand'
 import {
   clearPeerGrabs,
   getLocalGrabHolder,
@@ -40,6 +40,8 @@ import { staticMatrixKeeper } from '../../lib/static-matrix'
 import { useMenuLook, type MenuStyleId } from '../../lib/ui-kit/menu-look'
 import { mediaWorldNow } from '../../lib/vr/vr-media-controls'
 import { worldMutationBus } from '../../lib/world-mutation-bus'
+import { drawnBounds } from '../../lib/forge/world-ground'
+import { useOldHandles } from '../../lib/forge/old-handles'
 import { isTypingTarget } from '../village/village-actions'
 import { castOrigin } from './bolts/aim'
 import { busyNow } from './CarryObject'
@@ -59,10 +61,11 @@ const browserStorage = (): Storage | null => { try { return window.localStorage 
 const noRays = () => {}
 const unseen = { noPlacementSurface: true }
 
-/** The four plates, two above the thing and two below. */
-const hintTexts = () => {
-  const g = keyShort(controlCode('carry'))
-  return ['[Wheel] farther or nearer', '[Ctrl] + [Wheel] bigger or smaller', '[Shift] onto the ground', `[${g}] let go   [Esc] put it back`]
+const hintTexts = (all: boolean) => grabHints(keyShort(controlCode('carry')), all)
+
+const selectedTexts = (old: boolean) => {
+  const key = (id: 'carry' | 'handle-move' | 'handle-turn' | 'handle-scale') => controlCode(id) ? keyShort(controlCode(id)) : ''
+  return selectedHints({ grab: key('carry'), move: key('handle-move'), turn: key('handle-turn'), scale: key('handle-scale') }, old)
 }
 
 export function Ultrahand() {
@@ -77,6 +80,10 @@ export function Ultrahand() {
   const endRef = useRef<(keep: boolean, leaving?: boolean, skipBroadcast?: boolean) => void>(() => {})
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const viewingWorldId = useOasisStore(s => s.viewingWorldId)
+  const selectedId = useOasisStore(s => s.selectedObjectId)
+  const old = useOldHandles()
+  const oldRef = useRef(old)
+  oldRef.current = old
 
   /** Where he aims: screen centre on a phone or in mouse-look; the cursor on desktop. */
   const aimRay = useMemo(() => () => {
@@ -119,8 +126,8 @@ export function Ultrahand() {
       hand.keys.left = hand.keys.right = hand.keys.pull = hand.keys.push = hand.keys.floor = false
       claimKeys([])
       setHeld(null)
-      // Its handles come back if they were on it.
-      if (selected && !s.selectedObjectId && editableWorld(s) === selected.world && objectRecord(s, selected.id)) s.selectObject(selected.id)
+      // Its arrows come back if they were on it. Without them it is put down and done: the next G takes what he points at.
+      if (selected && oldRef.current && !s.selectedObjectId && editableWorld(s) === selected.world && objectRecord(s, selected.id)) s.selectObject(selected.id)
       selected = null
       // Leaving a world drops a save still waiting (see CarryObject): this one goes now.
       if (saved && leaving) void useOasisStore.getState().saveWorldNow()?.catch?.(() => {})
@@ -239,6 +246,7 @@ export function Ultrahand() {
   return (
     <>
       <UltrahandWatcher scene={scene} hand={hand} aimRay={aimRay} />
+      {!held && selectedId && !isProbablyMobileDevice() ? <SelectedSigns key={selectedId} id={selectedId} scene={scene} style={style} old={old} /> : null}
       {held ? <Held hand={hand} style={style} hints={held.hints} mobile={held.mobile} aimRay={aimRay} endRef={endRef} /> : null}
     </>
   )
@@ -398,7 +406,8 @@ function prepareLooks(style: MenuStyleId): () => void {
   const jobs = [
     () => add(beamShapeOnce(), beamMaterial(style)),
     () => { const { Q, E } = medals(style); for (const m of [Q, E]) { add(m.medal, m.metal); add(m.arrow, m.arrowMetal); add(sheet(), m.letter) } },
-    ...(Number(browserStorage()?.getItem('oasis-ultrahand-grabs') ?? 0) < HINT_GRABS ? hintTexts().map(text => () => add(sheet(), hint(style, text).material)) : []),
+    ...hintTexts(Number(browserStorage()?.getItem('oasis-ultrahand-grabs') ?? 0) < HINT_GRABS).flatMap(text => text ? [() => add(sheet(), hint(style, text).material)] : []),
+    ...selectedTexts(false).map(text => () => add(sheet(), hint(style, text).material)),
     () => { void precompileObject(all) },
   ]
   const next = () => { jobs.shift()?.(); if (jobs.length) cancel = scheduleIdleWork(next) }
@@ -421,6 +430,65 @@ function railEdge(canvas: HTMLCanvasElement): number {
   return edge < 0 ? Math.max(-1, edge) : -1
 }
 
+/** What to press, at the thing he selected: under it, always inside the picture, in front of everything. */
+function SelectedSigns({ id, scene, style, old }: { id: string; scene: THREE.Scene; style: MenuStyleId; old: boolean }) {
+  const board = useRef<THREE.Group>(null)
+  const plateRefs = useRef<Array<THREE.Mesh | null>>([])
+  const [holds, setHolds] = useState(() => canHoldSelected(scene))
+  const plates = useMemo(() => holds ? selectedTexts(old).map(text => hint(style, text)) : [], [holds, old, style])
+  const seen = useRef({ node: null as THREE.Object3D | null, at: -Infinity, matrix: new THREE.Matrix4(), centre: new THREE.Vector3(), wide: 0, high: 0 })
+  const view = useMemo(() => new THREE.Vector3(), [])
+
+  useFrame(({ camera, gl }) => {
+    const group = board.current
+    if (!group) return
+    const s = useOasisStore.getState()
+    const lens = camera as THREE.PerspectiveCamera
+    group.visible = lens.isPerspectiveCamera && !gl.xr.isPresenting && !busyNow() && editableWorld(s) !== null
+    if (!group.visible) return
+    // Where it is and how big: looked up again only when it moved, four times a second at most.
+    const now = performance.now()
+    const own = seen.current
+    if (now - own.at > 250 && (!own.node?.parent || !own.matrix.equals(own.node.matrixWorld))) {
+      own.at = now
+      if (!own.node?.parent) {
+        own.node = null
+        scene.traverseVisible(node => { if (!own.node && node.userData.oasisObjectId === id) own.node = node })
+      }
+      if (own.node) {
+        own.matrix.copy(own.node.matrixWorld)
+        const box = drawnBounds(own.node)
+        if (box.isEmpty()) { own.centre.setFromMatrixPosition(own.matrix); own.wide = own.high = 0.15 }
+        else { box.getCenter(own.centre); own.wide = Math.max(box.max.x - box.min.x, box.max.z - box.min.z) / 2; own.high = (box.max.y - box.min.y) / 2 }
+        setHolds(canHoldSelected(scene))
+      }
+    }
+    if (!own.node) { group.visible = false; return }
+    group.position.setFromMatrixPosition(camera.matrixWorld)
+    group.quaternion.setFromRotationMatrix(camera.matrixWorld)
+    const tall = Math.tan(THREE.MathUtils.degToRad(lens.getEffectiveFOV()) / 2)
+    const broad = tall * lens.aspect
+    view.copy(own.centre).applyMatrix4(camera.matrixWorldInverse)
+    const far = Math.max(0.3, -view.z)
+    const ahead = view.z < -0.3
+    const x = ahead ? clamp(view.x / far / broad, -0.55, 0.55) : 0
+    const under = ahead ? clamp((view.y - own.high) / far / tall - 0.12, -0.52, 0.5) : -0.52
+    plates.forEach((plate, i) => {
+      const half = (plate.aspect * PLATE_HIGH) / 2 / broad / HANG
+      const room = Math.max(0, 0.96 - half)
+      plateRefs.current[i]?.position.set(clamp(x, -room, room) * broad * HANG, (under - i * 0.115) * tall * HANG, -HANG)
+    })
+  })
+
+  return (
+    <group ref={board} userData={unseen} visible={false}>
+      {plates.map((plate, i) => (
+        <mesh key={i} ref={mesh => { plateRefs.current[i] = mesh }} geometry={sheet()} material={plate.material} scale={[PLATE_HIGH * plate.aspect * 1.5, PLATE_HIGH * 1.5, 1]} position={[0, 0, -HANG]} frustumCulled={false} raycast={noRays} renderOrder={1e6 + 3} dispose={null} />
+      ))}
+    </group>
+  )
+}
+
 function Held({ hand, style, hints, mobile, aimRay, endRef }: { hand: Hand; style: MenuStyleId; hints: boolean; mobile: boolean; aimRay: () => THREE.Ray; endRef: { current: (keep: boolean, leaving?: boolean, skipBroadcast?: boolean) => void } }) {
   const board = useRef<THREE.Group>(null)
   const left = useRef<THREE.Group>(null)
@@ -434,7 +502,9 @@ function Held({ hand, style, hints, mobile, aimRay, endRef }: { hand: Hand; styl
   const lastSync = useRef({ at: 0, sig: '' })
   const { Q, E } = medals(style)
   const beam = beamMaterial(style)
-  const plates = useMemo(() => hints ? hintTexts().map(text => hint(style, text)) : [], [hints, style])
+  // A light has no size.
+  const sizes = hand.turns
+  const plates = useMemo(() => mobile ? [] : hintTexts(hints).map((text, i) => text && (sizes || i !== 1) ? hint(style, text) : null), [hints, mobile, sizes, style])
   const thing = useMemo(() => new THREE.Vector3(), [])
   const view = useMemo(() => new THREE.Vector3(), [])
 
@@ -517,8 +587,9 @@ function Held({ hand, style, hints, mobile, aimRay, endRef }: { hand: Hand; styl
       else arrow.rotation.y = THREE.MathUtils.damp(Math.atan2(Math.sin(arrow.rotation.y), Math.cos(arrow.rotation.y)), Math.sin(age.current * 2) * 0.1, 10, dt)
     })
     ;[above + 0.115, above, under, under - 0.115].forEach((py, i) => {
-      if (!plates[i]) return
-      const half = (plates[i].aspect * PLATE_HIGH) / 2 / broad / HANG
+      const plate = plates[i]
+      if (!plate) return
+      const half = (plate.aspect * PLATE_HIGH) / 2 / broad / HANG
       place(plateRefs.current[i], clamp(x, Math.min(0.55, Math.max(-0.55, edge + half)), 0.55), py)
     })
   })
@@ -538,7 +609,7 @@ function Held({ hand, style, hints, mobile, aimRay, endRef }: { hand: Hand; styl
             </group>
           </group>
         ))}
-        {plates.map((plate, i) => (
+        {plates.map((plate, i) => plate && (
           <mesh key={i} ref={mesh => { plateRefs.current[i] = mesh }} geometry={sheet()} material={plate.material} scale={[PLATE_HIGH * plate.aspect * 1.5, PLATE_HIGH * 1.5, 1]} position={[0, 0, -HANG]} frustumCulled={false} raycast={noRays} renderOrder={1e6 + 3} dispose={null} />
         ))}
       </group>

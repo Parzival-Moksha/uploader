@@ -378,7 +378,21 @@ export async function getRegistry(userId?: string): Promise<WorldMeta[]> {
     const byKey = new Map(revisions.map(row => [row.key, row.value]))
     for (const world of editable) world.visibilityRevision = byKey.get(visibilityRevisionKey(world.id)) ?? ''
   }
+  if (ctx.mode === 'local') {
+    const visits = await lastVisits(ctx.userId)
+    for (const world of registry) world.lastVisitedAt = visits.get(world.id)?.toISOString()
+  }
   return registry
+}
+
+/** When this player last arrived in each world: the page notes every arrival (`world_visit`). Unreadable: nobody knows, and the worlds are listed all the same. */
+async function lastVisits(userId: string): Promise<Map<string, Date>> {
+  const rows = await prisma.oasisAnalyticsEvent.groupBy({
+    by: ['worldId'],
+    where: { eventType: 'world_visit', userId, worldId: { not: null } },
+    _max: { createdAt: true },
+  }).catch(() => [])
+  return new Map(rows.flatMap(row => (row.worldId && row._max.createdAt ? [[row.worldId, row._max.createdAt] as const] : [])))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

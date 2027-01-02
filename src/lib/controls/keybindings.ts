@@ -88,15 +88,15 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
   // Voice on V (the owner, 30 Nov: "I heard you propose V for voice. I agree"); T keeps working as the second key.
   talk: { id: 'talk', group: 'talk', label: 'Talk to the agent next to you (microphone on / off)', code: 'KeyV', alt: ['KeyT'] },
   delete: { id: 'delete', group: 'build', label: 'Delete the selected object, or dismiss the selected agent (asks first)', code: 'Delete', alt: ['Backspace'] },
-  'handle-move': { id: 'handle-move', group: 'build', label: 'Handles: move', code: 'KeyR' },
-  'handle-turn': { id: 'handle-turn', group: 'build', label: 'Handles: turn', code: 'KeyT' },
-  'handle-scale': { id: 'handle-scale', group: 'build', label: 'Handles: scale', code: 'KeyY' },
+  'handle-move': { id: 'handle-move', group: 'build', label: 'The old arrows, when they are on: move', code: 'KeyR' },
+  'handle-turn': { id: 'handle-turn', group: 'build', label: 'The old arrows, when they are on: turn', code: 'KeyT' },
+  'handle-scale': { id: 'handle-scale', group: 'build', label: 'The old arrows, when they are on: scale', code: 'KeyY' },
   menu: { id: 'menu', group: 'menus', label: 'Main menu shortcut', code: '' },
   map: { id: 'map', group: 'menus', label: 'World map (tap)', code: 'KeyM' },
   spellbook: { id: 'spellbook', group: 'menus', label: 'Spell book', code: 'KeyB' },
   character: { id: 'character', group: 'menus', label: 'Character', code: 'KeyK' },
   'quest-log': { id: 'quest-log', group: 'menus', label: 'Quest log', code: 'KeyJ' },
-  'key-hints': { id: 'key-hints', group: 'menus', label: 'Show / hide keyboard shortcuts', code: 'KeyI' },
+  'key-hints': { id: 'key-hints', group: 'menus', label: 'Info: show / hide the keys at the top right', code: 'KeyI' },
   // lib/film-mode.ts (the owner, 1 Jan 2027: the filmed walkthroughs).
   'film-mode': { id: 'film-mode', group: 'menus', label: 'Film mode: only the world on screen; again brings everything back', code: 'KeyH' },
   rest: { id: 'rest', group: 'menus', label: 'Rest (away); any key wakes', code: 'F8' },
@@ -107,7 +107,7 @@ export const FIXED_CONTROLS: ControlDef[] = [
   // The free-mouse view is everyone's default since 3 Dec (lib/camera-modes.ts); mouse-look is one Shift+C away.
   { id: 'mouse-look', group: 'look', label: 'Look around', fixed: 'Drag on empty ground, or hold the right button and move the mouse. In mouse-look (Shift+C): left click on the world, Esc gives the mouse back' },
   { id: 'zoom', group: 'look', label: 'Camera nearer / farther', fixed: 'Mouse wheel (third person, free mouse: all the way in is first person)' },
-  { id: 'select-object', group: 'select', label: 'Select an object and open its fields', fixed: 'Double click' },
+  { id: 'select-object', group: 'select', label: 'Select a thing; open its fields', fixed: 'Click; then Enter (Shift + Enter on a window or a picture)' },
   { id: 'agent-walk-to', group: 'select', label: 'The selected agent walks there', fixed: 'Right click on the ground' },
   { id: 'grabbed', group: 'build', label: 'While you hold a thing', fixed: 'Q / E turn it, wheel nearer or farther, Ctrl + wheel its size, Shift onto the ground, Esc puts it back' },
   { id: 'undo', group: 'build', label: 'Undo / redo', fixed: 'Ctrl+Z / Ctrl+Y' },

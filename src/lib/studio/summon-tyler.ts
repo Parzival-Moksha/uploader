@@ -22,8 +22,10 @@ export const TYLER_CODEX_LINE = `${STUDIO_DEFAULT_AGENT} runs on Codex here: he 
 /** The page's own notice when his tools start downloading, and when they are ready (Anorak 03:40: never silent). */
 /** The one-time setup's size, as the button says it (tyler-pack.ts TYLER_SETUP_BYTES: measured 4 Dec, 906 MB on disk, + 84 MB for Diarization 6 Dec). */
 export const TYLER_SETUP_MB = 990
+/** What it fetches and how long it takes: Innkeeper's real first setup on an old laptop, 1 Jan 2027: 16 min 53 s. */
+export const TYLER_SETUP_TIME = 'about 15 to 20 minutes, it fetches about 700 MB'
 const THEN = `Then ${STUDIO_DEFAULT_AGENT} starts by himself.`
-export const TYLER_SETUP_NOTICE = `${STUDIO_DEFAULT_AGENT} is here. Getting his tools ready, once (about ${TYLER_SETUP_MB} MB, about 5 minutes on an ordinary connection): the Make Video button shows how far. ${THEN}`
+export const TYLER_SETUP_NOTICE = `${STUDIO_DEFAULT_AGENT} is here. Getting his tools ready, once (${TYLER_SETUP_TIME}): the Make Video button shows how far. ${THEN}`
 export const TYLER_READY_LINE = `${STUDIO_DEFAULT_AGENT}'s tools are ready: he is starting your video.`
 /** Neither is here. The plate shows 70 characters (SpatialStudioButton3D), so an install line never fitted on it: the
  * summon window opens beside this sentence, on Claude Code, with the line for this computer and its Copy button. */
@@ -95,12 +97,12 @@ export async function summonTylerAndSend(text: string, job: string, deps: TylerD
         return { ok: false, line: `${tylerSetupLine(setup)} The job was not sent: press Make Video again once that is fixed.`, agentId: agent.id }
       }
       if (!setup || setup.done) {
-        if (waited) { deps.notice?.(TYLER_READY_LINE, 'info'); deps.toolsReady?.() }
+        if (waited) { deps.notice?.(setup?.voices ? `${TYLER_READY_LINE} ${setup.voices}` : TYLER_READY_LINE, 'info'); deps.toolsReady?.() }
         break
       }
       if (!waited) deps.notice?.(TYLER_SETUP_NOTICE, 'info')
       waited = true
-      onLine(tylerSetupLine(setup) || `Getting ${STUDIO_DEFAULT_AGENT}'s tools ready, once: about ${Math.round(setup.expected / 1e6)} MB, about 5 minutes. ${THEN}`)
+      onLine(tylerSetupLine(setup) || `Getting ${STUDIO_DEFAULT_AGENT}'s tools ready, once: ${TYLER_SETUP_TIME}. ${THEN}`)
       if (Date.now() > until) return { ok: false, line: "Tyler's tools took more than 30 minutes; the job was not sent. Press Make Video again.", agentId: agent.id }
       await deps.wait(3000)
     }
@@ -146,7 +148,7 @@ function browserDeps(): TylerDeps {
 }
 
 /** How far a Tyler folder's one-time setup is (GET /api/studio/tyler; tyler-pack.ts measures it). */
-export interface TylerSetup { done: boolean; started: boolean; bytes: number; expected: number; error?: string | null }
+export interface TylerSetup { done: boolean; started: boolean; bytes: number; expected: number; error?: string | null; /** Done, but voices cannot be told apart: the line that says so. */ voices?: string }
 
 /** The button's line while the setup runs, like Codex's download; '' when there is nothing to say. */
 export function tylerSetupLine(setup: TylerSetup | null | undefined): string {
@@ -154,7 +156,7 @@ export function tylerSetupLine(setup: TylerSetup | null | undefined): string {
   if (!setup || setup.done || !setup.started) return ''
   // the count never passes its own total (Hustler's 0.7.7 gate read '825 of about 770 MB'): past it, the last unpacking
   if (setup.bytes >= setup.expected) return `Getting Tyler's tools ready, once: almost done, unpacking. ${THEN}`
-  return `Getting Tyler's tools ready, once: ${Math.round(setup.bytes / 1e6)} of about ${Math.round(setup.expected / 1e6)} MB. ${THEN}`
+  return `Getting Tyler's tools ready, once: ${Math.round(setup.bytes / 1e6)} of about ${Math.round(setup.expected / 1e6)} MB on disk. ${THEN}`
 }
 
 async function readSetup(): Promise<TylerSetup | null> {

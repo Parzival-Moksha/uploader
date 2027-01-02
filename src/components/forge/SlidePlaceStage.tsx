@@ -1,11 +1,8 @@
 'use client'
 
-// The place of the slide on screen, and the one next door (Architect, 30 Dec 2026).
-// A deck with no places never mounts this. The gallery underneath stays in the store; this only draws.
-// Frame: yaw 0 faces +z, forward = (sin yaw, 0, cos yaw). The doorway's rotation.y is that same yaw,
-// so the opening's local +z is the flight (Three.js: rotation.y sends local +z to (sin yaw, 0, cos yaw)).
+// A deck is a single stage. Only the visitor and camera move between pictures.
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { addAfterEffect, useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
@@ -13,38 +10,42 @@ import { GroundPlane } from './GroundPlane'
 import { syncHorizonGround } from '@/lib/forge/horizon-ground'
 import { presentationView, type PictureView } from '@/lib/present-frame'
 import { applySlideCover, releaseSlideCoverHides, restoreSlideCover, setSlideCoverBoard } from '@/lib/slide-cover-draw'
+import { PictureFrame } from './PictureFrame'
+import { registerWalkBoard } from '@/lib/slide-walk-camera'
 import { SlidePicture } from './SlidePicture'
-import { CatalogModelRenderer, ImagePlaneRenderer } from './WorldObjects'
+import { PresetWorldSet } from './PresetWorldSet'
+import { CatalogModelRenderer, ImagePlaneRenderer, SlideCompanionModel } from './WorldObjects'
 import { CraftedSceneRenderer } from './CraftedSceneRenderer'
+import { buildPresetWorldSet, type SetSlidePose } from '@/lib/powerpoint-world-sets'
 import { GROUND_PRESETS } from '@/lib/forge/ground-textures'
 import { parseGroundPresetId } from '@/lib/forge/painted-ground'
 import { restoreLocalBodyAfterFlightFrame, suppressLocalBodyForFlightFrame } from '@/lib/flight-body'
 import { getPlayerAvatarPose, LOCAL_PLAYER_OBJECT_NAME, requestPlayerAvatarTeleport, setPlayerCinematic } from '@/lib/player-avatar-runtime'
 import { slideDeckSlides, usePresentationState } from '@/lib/presentation-mode'
-import { sampleFlight, sampleLineup, SLIDE_RISE_LIFT } from '@/lib/slide-doorway'
-import { frameOutsidePicture, placeFor, placeMountOrigin, readStandScale, settleLanding, SLIDE_PICTURE_ASPECT, SLIDE_SETTLE_FRAMES, withStandScale, type SlidePlace, type SlidePose } from '@/lib/slide-place'
-import { galleryStrips, mountedBoardAt, notePictureAspect, placedPictureAspect, railBetweenCameraAndVisitor, type BoardSlab, type RailBox } from '@/lib/gallery-rails'
+import { resolveFrameId } from '@/lib/frames/frame-registry'
+import { directSlideStep } from '@/lib/slide-step-hook'
+import { sampleLineup } from '@/lib/slide-doorway'
+import { frameOutsidePicture, placeFor, readStandScale, settleLanding, SLIDE_PICTURE_ASPECT, SLIDE_SETTLE_FRAMES, withStandScale, type SlidePlace, type SlidePose } from '@/lib/slide-place'
+import { galleryStrips, notePictureAspect, placedPictureAspect, railBetweenCameraAndVisitor, type BoardSlab, type RailBox } from '@/lib/gallery-rails'
 import { lineupBoardIndices, lineupPathCenter, placeOnLineup, presetLook, readDeckLook, skyFor, vaultRingSpecs, type AlignmentId, type PresetLook, type VaultRingSpec } from '@/lib/powerpoint-presets'
+import { slideFrameOf } from '@/lib/slide-manage'
 import { fitPictureInBoard, SLIDE_BOARD_ASPECT_MAX } from '@/lib/slide-gallery'
 import { clearSlideFloor, showSlideFloor, SLIDE_STAGE_GROUND_SIZE } from '@/lib/slide-stand-floor'
 import { setSlideMotion, useSlideShow } from '@/lib/slide-show'
 import { spawnPose } from '@/lib/world-spawn'
 import { isQuestLiteActive, selectQuestLiteLights, useQuestLiteActive } from '@/lib/quest-lite'
 import { useOasisStore } from '@/store/oasisStore'
-import type { WorldLight } from '@/lib/conjure/types'
+import type { SlideCompanion, WorldLight } from '@/lib/conjure/types'
 
-/** A group that was the next room keeps its offset unless home states a position. Rest is the origin. */
-const HOME_REST: [number, number, number] = [0, 0, 0]
-
-function pictureStop(place: SlidePlace, readingZoom?: number, shift = HOME_REST) {
+function pictureStop(place: SlidePlace, readingZoom: number) {
   const aspect = placedPictureAspect(place)
   const [x, y, z] = place.board.position
   const [sx, sy, sz] = place.stand.position
   return {
     readingZoom,
-    feet: [sx + shift[0], sy + shift[1], sz + shift[2]] as [number, number, number],
+    feet: [sx, sy, sz] as [number, number, number],
     board: {
-      position: [x + shift[0], y + shift[1], z + shift[2]] as [number, number, number],
+      position: [x, y, z] as [number, number, number],
       yaw: place.board.rotation[1],
       height: place.board.scale,
       aspect: aspect === SLIDE_BOARD_ASPECT_MAX ? SLIDE_PICTURE_ASPECT : aspect,
@@ -91,7 +92,7 @@ function BoardEdge({ height, aspect, color = '#2a2724' }: { height: number; aspe
   )
 }
 
-function PlaceBody({ place, imageUrl, pictureOpacity = 1, frame = '#2a2724', sharp = true, order = 0, onMeasured }: { place: SlidePlace; imageUrl?: string; pictureOpacity?: number; frame?: string; sharp?: boolean; order?: number; onMeasured?: (slideId: string, aspect: number) => void }) {
+function PlaceBody({ place, companion, imageUrl, pictureOpacity = 1, frame = '#2a2724', frameStyle, frameThickness, videoUrl, playing = false, sharp = true, order = 0, onMeasured }: { place: SlidePlace; companion?: SlideCompanion; imageUrl?: string; pictureOpacity?: number; frame?: string; frameStyle?: string; frameThickness?: number; videoUrl?: string; playing?: boolean; sharp?: boolean; order?: number; onMeasured?: (slideId: string, aspect: number) => void }) {
   const { position, rotation, scale } = place.board
   const opacity = Math.min(1, Math.max(0, pictureOpacity))
   // The number belongs to the URL that published it. The reset runs after a cached picture's layout
@@ -106,6 +107,12 @@ function PlaceBody({ place, imageUrl, pictureOpacity = 1, frame = '#2a2724', sha
     onMeasured?.(place.slideId, ratio)
   }, [imageUrl, onMeasured, place.slideId])
   const known = imageUrl ? (measured?.url === imageUrl ? measured.aspect : null) : 1.4
+  const framed = resolveFrameId(frameStyle)
+  const fitted = fitPictureInBoard(known != null && known > 0 ? known : SLIDE_PICTURE_ASPECT, undefined, scale)
+  const boardRef = useRef<THREE.Group>(null)
+  useLayoutEffect(() => {
+    if (boardRef.current) return registerWalkBoard(boardRef.current, fitted.fitW, fitted.fitH)
+  }, [fitted.fitW, fitted.fitH])
   return (
     <>
       {place.craftedScenes.map(scene => (
@@ -128,18 +135,39 @@ function PlaceBody({ place, imageUrl, pictureOpacity = 1, frame = '#2a2724', sha
           ) : null}
         </group>
       ))}
-      <group position={position} rotation={rotation}>
+      {companion && (
+        <group position={[position[0], place.stand.position[1], position[2]]} rotation={[0, rotation[1], 0]}>
+          <SlideCompanionModel companion={companion} boardScale={scale} aspect={known ?? SLIDE_PICTURE_ASPECT} floorOffset={0} />
+        </group>
+      )}
+      <group ref={boardRef} position={position} rotation={rotation}>
+        {/* The reverse never samples the still or video. A narrow rim also finishes unframed boards. */}
+        <mesh name="slide-back" position={[0, fitted.h / 2, -0.006]}>
+          <planeGeometry args={[fitted.fitW, fitted.fitH]} />
+          <meshBasicMaterial side={THREE.BackSide} color="#332a22" transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} />
+        </mesh>
+        <mesh name="slide-back-inset" position={[0, fitted.h / 2, -0.012]}>
+          <planeGeometry args={[fitted.fitW * 0.97, fitted.fitH * 0.95]} />
+          <meshBasicMaterial side={THREE.BackSide} color="#766653" transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} />
+        </mesh>
         {imageUrl ? (
           <Suspense fallback={null}>
-            <SlidePicture imageUrl={imageUrl} scale={scale} opacity={opacity} sharp={sharp} order={order} onAspect={onAspect} />
+            <SlidePicture imageUrl={imageUrl} scale={scale} opacity={opacity} sharp={sharp} order={order} videoUrl={videoUrl} playing={playing} onAspect={onAspect} />
           </Suspense>
         ) : (
           <mesh position={[0, scale / 2, 0]}>
             <planeGeometry args={[scale * 1.4, scale]} />
-            <meshStandardMaterial color="#d9d3c7" side={THREE.DoubleSide} transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} />
+            <meshStandardMaterial color="#d9d3c7" side={THREE.FrontSide} transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} />
           </mesh>
         )}
-        {known != null && known > 0 ? <BoardEdge height={scale} aspect={known} color={frame} /> : null}
+        {/* A chosen frame takes the place of the plain edge. */}
+        {known == null || !(known > 0) ? null : framed ? (
+          <group position={[0, fitted.h / 2, 0]}>
+            <Suspense fallback={null}>
+              <PictureFrame styleId={framed} w={fitted.fitW} h={fitted.fitH} scale={scale} thickness={frameThickness ?? 1} />
+            </Suspense>
+          </group>
+        ) : <BoardEdge height={scale} aspect={known} color={frame} />}
       </group>
     </>
   )
@@ -170,8 +198,32 @@ function GalleryRails({ rails, color }: { rails: readonly RailBox[]; color: stri
   )
 }
 
-/** Rings, the courtyard channel, and the stage lights. Drawn here only: the saved place is not rewritten. */
-function PresetDressing({ look, rings, alignment, places, slides }: {
+/** Architectural world set rendered outside PresetDressing's key={pictureEpoch} so measuring slide pictures never remounts or re-clones scenery. */
+function StageWorldSet({ presetId, alignment, places }: {
+  presetId: PresetLook['id']
+  alignment: AlignmentId
+  places: readonly SlidePlace[]
+}) {
+  const setKey = useMemo(
+    () => `${presetId}|${alignment}|${places.map(p => `${p.board.position.join(',')}:${p.stand.position.join(',')}`).join(';')}`,
+    [alignment, places, presetId],
+  )
+  const worldSet = useMemo(() => {
+    const poses: SetSlidePose[] = places.map(place => ({
+      board: place.board.position,
+      boardYaw: place.board.rotation[1] ?? 0,
+      boardHeight: place.board.scale,
+      stand: place.stand.position,
+      standYaw: place.stand.yaw,
+    }))
+    return buildPresetWorldSet(presetId, alignment, poses)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setKey])
+  return <PresetWorldSet presetId={presetId} props={worldSet} />
+}
+
+/** Stage lighting and gallery rails for the active PowerPoint look. Drawn here only: the saved place is not rewritten. */
+function PresetDressing({ look, rings: _rings, alignment, places, slides }: {
   look: PresetLook
   rings: readonly VaultRingSpec[]
   alignment: AlignmentId
@@ -183,46 +235,22 @@ function PresetDressing({ look, rings, alignment, places, slides }: {
   }
   // Same fit ImagePlaneRenderer uses when the board has no separate shape: width = height × picture aspect.
   // The frame then grows outside that rectangle, which railMeetsBoard includes.
-  // places is the home room, then the incoming room. The incoming board is drawn in the away group.
-  // Rise starts that group SLIDE_RISE_LIFT above the mount and lowers it.
-  // The animation rises only when the departing room is not still, same as `here.step === 'still' ? 'fade' : flight.kind`.
   const boards: BoardSlab[] = places.map(place => ({
-    position: alignment === 'places' ? mountedBoardAt(places, place) : place.board.position,
+    position: place.board.position,
     yaw: place.board.rotation[1] ?? 0,
     height: fitPictureInBoard(placedPictureAspect(place), undefined, place.board.scale).h,
     aspect: fitPictureInBoard(placedPictureAspect(place), undefined, place.board.scale).w / fitPictureInBoard(placedPictureAspect(place), undefined, place.board.scale).h,
-    rise: alignment === 'places' && places[1] === place && places[0].step !== 'still' ? SLIDE_RISE_LIFT : 0,
+    rise: 0,
   }))
   const strips = look.dressing === 'gallery-strips' ? galleryStrips(alignment, boards) : []
+
+  const ambientIntensity = look.id === 'halliday-vault' ? 0.68 : look.id === 'cyber-stage' ? 0.52 : 0.42
+
   return (
     <group>
-      <ambientLight color={look.ambient} intensity={0.35} />
+      <ambientLight color={look.ambient} intensity={ambientIntensity} />
       {!isQuestLiteActive() && <pointLight position={[0, 3.2, 1.2]} color={look.rim} intensity={0.9} distance={18} decay={2} />}
-      {look.dressing === 'rings' && rings.map(ring => (
-        <mesh key={`${ring.radius}:${ring.tube}`} rotation={[Math.PI / 2, 0, 0]} position={[0, ring.y, 0]}>
-          <torusGeometry args={[ring.radius, ring.tube, 12, 64]} />
-          <meshStandardMaterial color={ring.tube > 0.04 ? look.frame : look.accent} metalness={0.85} roughness={0.25} />
-        </mesh>
-      ))}
-      {look.dressing === 'water' && (
-        <mesh position={[0, 0.04, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[1.4, 28]} />
-          <meshStandardMaterial color={look.accent} transparent opacity={0.72} roughness={0.15} metalness={0.1} side={THREE.DoubleSide} />
-        </mesh>
-      )}
       {strips.length > 0 && <GalleryRails rails={strips} color={look.rim} />}
-      {look.dressing === 'neon-strips' && (
-        <>
-          <mesh position={[0, 0.02, 2]} rotation={[-Math.PI / 2, 0, 0]}>
-            <ringGeometry args={[2.2, 2.28, 40]} />
-            <meshBasicMaterial color={look.frame} side={THREE.DoubleSide} />
-          </mesh>
-          <mesh position={[0, 0.02, 2]} rotation={[-Math.PI / 2, 0, 0]}>
-            <ringGeometry args={[4.4, 4.48, 48]} />
-            <meshBasicMaterial color={look.accent} side={THREE.DoubleSide} />
-          </mesh>
-        </>
-      )}
     </group>
   )
 }
@@ -231,11 +259,6 @@ function standPose(place: SlidePlace): SlidePose {
   return { position: [place.stand.position[0], place.stand.position[1], place.stand.position[2]], yaw: place.stand.yaw }
 }
 
-/**
- * Places keeps the doorway flight: the current room sits at the origin, the next one waits past the picture,
- * and both move to the origin together when the flight lands.
- * Every other line-up leaves every board where the line-up put it. Only the visitor moves, stand to stand.
- */
 export function SlidePlaceStage() {
   const placements = useOasisStore(s => s.placedCatalogAssets)
   const places = useOasisStore(s => s.slidePlaces)
@@ -245,15 +268,13 @@ export function SlidePlaceStage() {
   const presetId = useOasisStore(s => s.slidePreset)
   const skyMood = useOasisStore(s => s.slideSky)
   const alignment = readDeckLook({ slideAlignment: useOasisStore(s => s.slideAlignment) }).alignment
-  const fixed = alignment !== 'places'
   const slides = useMemo(() => slideDeckSlides(placements), [placements])
   const slideIds = useMemo(() => slides.map(slide => slide.id), [slides])
   const look = useMemo(() => presetLook(presetId, slideIds), [presetId, slideIds])
   const deckSky = skyFor(presetId, skyMood, slideIds)
   const standScale = useOasisStore(s => s.slideStandScale)
+  const presentingNow = usePresentationState(s => s.phase === 'presenting')
   const homeSaved = slides[deck.index] ? placeFor(slides[deck.index].id, places) : null
-  const awayIndex = lineupBoardIndices('places', deck, slides.length).find(index => index !== deck.index) ?? null
-  const awaySaved = awayIndex != null && slides[awayIndex] ? placeFor(slides[awayIndex].id, places) : null
   // Zoom moves the feet and the doorway. The saved place, and the board, stay where they were.
   const groundId = useMemo(() => parseGroundPresetId(look.groundId || homeSaved?.groundPresetId || 'none'), [look.groundId, homeSaved?.groundPresetId])
   const groundPreset = useMemo(
@@ -262,12 +283,6 @@ export function SlidePlaceStage() {
       || GROUND_PRESETS[0],
     [customGroundPresets, groundId.presetId],
   )
-  const imageOf = (slideId: string) => slides.find(slide => slide.id === slideId)?.imageUrl
-
-  const homeGroup = useRef<THREE.Group>(null)
-  const awayGroup = useRef<THREE.Group>(null)
-  const veilMesh = useRef<THREE.Mesh>(null)
-  const open = useRef(0)
   const cameraFrame = useRef<PictureView | null>(null)
   const interrupted = useRef<PictureView | null>(null)
   // The scene camera's vertical fov, read when Present takes the camera.
@@ -282,8 +297,6 @@ export function SlidePlaceStage() {
   const settleTries = useRef(0)
   // Which world this generation ref belongs to. A new deck starts again at generation 1.
   const deckScope = useRef('')
-  // Where the next room sat before a Rise lifted it. Cleared when that flight stops or changes step.
-  const riseRest = useRef<[number, number, number] | null>(null)
   // The scale this flight opened with. A slider move waits until the flight has landed, then eases.
   const flightZoom = useRef<{ gen: number; scale: number } | null>(null)
   const appliedScale = useRef<number | null>(null)
@@ -299,14 +312,11 @@ export function SlidePlaceStage() {
   const drawnScale = flightZoom.current ? flightZoom.current.scale : (appliedScale.current ?? readStandScale(standScale))
   const posed = (saved: SlidePlace | null, index: number) => {
     if (!saved) return null
-    const lined = fixed ? placeOnLineup(saved, alignment, index, slides.length) : saved
+    const lined = placeOnLineup(saved, alignment, index, slides.length)
     return withStandScale(lined, drawnScale)
   }
   const home = posed(homeSaved, deck.index)
-  const away = posed(awaySaved, awayIndex ?? deck.index)
-  const awayAt = !fixed && home && away ? placeMountOrigin(home, away) : HOME_REST
   const drawnIndices = lineupBoardIndices(alignment, deck, slides.length)
-  const [pictureOpacity, setPictureOpacity] = useState(1)
   const [pictureEpoch, setPictureEpoch] = useState(0)
   const onMeasured = useCallback((slideId: string, aspect: number) => {
     const slide = slideDeckSlides(useOasisStore.getState().placedCatalogAssets).find(row => row.id === slideId)
@@ -361,7 +371,6 @@ export function SlidePlaceStage() {
 
   useFrame(() => {
     setSlideMotion({ vr: gl.xr?.isPresenting === true })
-    const mesh = veilMesh.current
     const show = useSlideShow.getState()
     const flight = show.deck.flight
     const scope = `${worldId ?? ''}\n${show.worldKey}`
@@ -371,11 +380,6 @@ export function SlidePlaceStage() {
     } else if (!flight && (show.deck.gen ?? 0) < genSeen.current) {
       // A deck reset in the same world drops the generation. The next flight must capture the live pose.
       genSeen.current = show.deck.gen ?? 0
-    }
-    if (mesh) {
-      const mat = mesh.material as THREE.MeshBasicMaterial
-      mat.opacity = show.veil
-      mesh.visible = show.veil > 0.01
     }
     const live = useOasisStore.getState()
     const nowMs = performance.now()
@@ -394,11 +398,10 @@ export function SlidePlaceStage() {
       const slide = liveSlides[index]
       const saved = slide && placeFor(slide.id, live.slidePlaces)
       if (!saved) return null
-      const lined = liveAlign === 'places' ? saved : placeOnLineup(saved, liveAlign, index, liveSlides.length)
+      const lined = placeOnLineup(saved, liveAlign, index, liveSlides.length)
       return withStandScale(lined, scaleNow)
     }
     const liveHome = livePlace(show.deck.index)
-    const readingZoom = liveAlign === 'places' || liveAlign === 'carousel' ? scaleNow : undefined
     const presenting = usePresentationState.getState().phase === 'presenting'
     const view = camera as THREE.PerspectiveCamera
     const baseFov = sceneFov.current ?? view.fov
@@ -408,25 +411,15 @@ export function SlidePlaceStage() {
     if (liveHome) showSlideFloor(presetLook(live.slidePreset, liveSlides.map(slide => slide.id)).groundId, liveHome.stand)
     else clearSlideFloor()
     if (!flight) {
-      open.current = 0
       cameraFrame.current = presenting && liveHome
-        ? presentationView(pictureStop(liveHome, readingZoom), null, view.aspect, baseFov)
+        ? presentationView(pictureStop(liveHome, scaleNow), null, view.aspect, baseFov)
         : null
-      // The mounted room may already be the one after this slide. Put that group on its own rest, not on the room Rise lifted.
-      if (riseRest.current) {
-        if (awayGroup.current && away) awayGroup.current.position.set(awayAt[0], awayAt[1], awayAt[2])
-        riseRest.current = null
-      }
       if (wasFlying.current) {
         wasFlying.current = false
         setPlayerCinematic(null)
-        show.setVeil(0)
-        setPictureOpacity(1)
         // A chip can jump back onto the slide we left. The index matches, and the body is still mid-flight.
         settledKey.current = ''
       }
-      if (homeGroup.current) homeGroup.current.visible = true
-      if (awayGroup.current) awayGroup.current.visible = liveHome?.step !== 'still'
       if (!liveHome) return
       // The stand is part of the key, so a new line-up opens the window again. The same stand does not restart it.
       const [sx, sy, sz] = liveHome.stand.position
@@ -453,14 +446,8 @@ export function SlidePlaceStage() {
     // The deck stays on the slide the flight left. The visitor keeps the place they reached.
     if (usePresentationState.getState().phase === 'walking') {
       cameraFrame.current = null
-      open.current = 0
-      if (riseRest.current) {
-        if (awayGroup.current && away) awayGroup.current.position.set(awayAt[0], awayAt[1], awayAt[2])
-        riseRest.current = null
-      }
       wasFlying.current = false
       setPlayerCinematic(null)
-      setPictureOpacity(1)
       show.cancel(flight.gen)
       return
     }
@@ -485,62 +472,26 @@ export function SlidePlaceStage() {
       setPlayerCinematic({ target: null, speed: 0 })
     }
     wasFlying.current = true
-    const doorway = liveAlign === 'places'
-    const offset = doorway ? placeMountOrigin(here, there) : HOME_REST
-    const t = (nowMs - flight.started) / (flight.seconds * 1000)
-    const kind = here.step === 'still' ? 'fade' : flight.kind
-    // The incoming room and its eye rebase together on the landing draw.
-    const destination = pictureStop(there, readingZoom, t >= 1 ? HOME_REST : offset)
-    const arrive = { position: destination.feet, yaw: there.stand.yaw }
+    const t = Math.max(0, Math.min(1, (nowMs - flight.started) / (flight.seconds * 1000)))
     const start = fromPose.current
-    const path = (a: SlidePose, b: SlidePose) => doorway
-      ? sampleFlight(a, here.doorway, b, t, kind)
-      : sampleLineup(a, b, t, kind, lineupPathCenter(liveAlign))
-    const sample = path(start, arrive)
-    cameraFrame.current = presenting || (kind !== 'fade' && t < 1)
-      ? presentationView(pictureStop(here, readingZoom), {
-        path: (a, b) => path({ ...start, position: a }, { ...arrive, position: b }).position,
-        destination, feet: sample.position, progress: t, fade: kind === 'fade', interrupted: interrupted.current,
-      }, view.aspect, baseFov, presenting)
-      : null
-    if (doorway) {
-      // A still crossfade swaps the room on one stand. The old room goes while the veil is shut, so it is not still there as the veil opens.
-      if (here.step === 'still') {
-        if (homeGroup.current) homeGroup.current.visible = t < 0.5
-        if (awayGroup.current) awayGroup.current.visible = t >= 0.5
-      } else if (awayGroup.current) awayGroup.current.visible = true
-      open.current = sample.tunnel
-      if (awayGroup.current && kind === 'rise') {
-        riseRest.current = [awayAt[0], awayAt[1], awayAt[2]]
-        const lift = (1 - Math.min(1, Math.max(0, t))) * SLIDE_RISE_LIFT
-        awayGroup.current.position.set(awayAt[0], awayAt[1] + lift, awayAt[2])
-      } else if (riseRest.current && awayGroup.current) {
-        awayGroup.current.position.set(awayAt[0], awayAt[1], awayAt[2])
-        riseRest.current = null
-      }
-      const nextOpacity = 1 - open.current
-      setPictureOpacity(prev => (Math.abs(prev - nextOpacity) < 0.02 ? prev : nextOpacity))
+    const arrive = standPose(there)
+    const center = lineupPathCenter(liveAlign)
+    const sample = sampleLineup(start, arrive, t, flight.kind, center)
+    const source = pictureStop(here, scaleNow)
+    const destination = pictureStop(there, scaleNow)
+    const frame = presentationView(source, {
+      destination, feet: sample.position, progress: t, interrupted: interrupted.current,
+      path: (a, b) => sampleLineup({ ...start, position: a }, { ...arrive, position: b }, t, flight.kind, center).position,
+    }, view.aspect, baseFov, presenting)
+    cameraFrame.current = !presenting && t >= 1 ? null : frame
+    if (cameraFrame.current && !gl.xr?.isPresenting && t > 0 && t < 1) {
+      cameraFrame.current = directSlideStep(frame,
+        interrupted.current ?? presentationView(source, null, view.aspect, baseFov, presenting),
+        presentationView(destination, null, view.aspect, baseFov, presenting),
+        t, flight.transitionId ?? live.slideTransition, flight.direction ?? (flight.toIndex < flight.fromIndex ? -1 : 1))
     }
-    show.setVeil(sample.veil)
-    if (mesh) {
-      const mat = mesh.material as THREE.MeshBasicMaterial
-      mat.opacity = sample.veil
-      mesh.visible = sample.veil > 0.01
-    }
-    const skyAt = kind === 'fade' ? 0.5 : 0.7
-    if (t >= skyAt) show.setSky(deckSky)
+    if (t >= 0.7) show.setSky(deckSky)
     if (t >= 1) {
-      if (doorway && homeGroup.current) homeGroup.current.visible = false
-      if (doorway && awayGroup.current) {
-        awayGroup.current.visible = true
-        awayGroup.current.position.set(0, 0, 0)
-      }
-      // The room is at the origin now. A later rest frame must not put the Rise lift back.
-      riseRest.current = null
-      open.current = 0
-      setPictureOpacity(1)
-      show.setVeil(0)
-      show.setSky(deckSky)
       requestPlayerAvatarTeleport(spawnPose(there.stand))
       setPlayerCinematic(null)
       show.finish(flight.gen)
@@ -580,9 +531,6 @@ export function SlidePlaceStage() {
     } else if (Number.isFinite(view.fov)) {
       sceneFov.current = view.fov
     }
-    // On the dark frame the eye can move across the entire room. Centre the
-    // veil on the camera being drawn, otherwise it stays behind at the old eye.
-    if (veilMesh.current?.visible) veilMesh.current.position.copy(view.position)
     // Hide before this frame's draw. A later post stack (priority 1) still sees the body gone.
     // The after-effect puts the body's own visibility back, so a landing, an interruption, and
     // leaving the stage do not leave it hidden. A headset does not take this camera.
@@ -602,62 +550,36 @@ export function SlidePlaceStage() {
     ? vaultRingSpecs(slides.flatMap((slide, index) => {
       const saved = placeFor(slide.id, places)
       if (!saved) return []
-      const shown = fixed ? placeOnLineup(saved, alignment, index, slides.length) : saved
+      const shown = placeOnLineup(saved, alignment, index, slides.length)
       return [{ position: shown.board.position, yaw: shown.board.rotation?.[1] ?? 0, scale: shown.board.scale, stand: shown.stand.position }]
     }))
     : []
   const focus = deck.flight ? deck.flight.toIndex : deck.index
-  if (fixed) {
-    const lineupPlaces = drawnIndices.flatMap(index => {
-      const slide = slides[index]
-      const saved = slide ? placeFor(slide.id, places) : null
-      return saved ? [withStandScale(placeOnLineup(saved, alignment, index, slides.length), drawnScale)] : []
-    })
-    return (
-      <>
-        <PresetDressing key={pictureEpoch} look={look} rings={rings} alignment={alignment} places={lineupPlaces} slides={slides} />
-        {/* All fixed boards share a stage. Every extra sun would light the entire floor and presenter again. */}
-        <PlaceLights lights={home.lights} />
-        <GroundPlane preset={groundPreset} groundTiles={{}} paintMode={false} customGroundPresets={customGroundPresets} groundScale={groundId.scale} span={SLIDE_STAGE_GROUND_SIZE} />
-        <group ref={homeGroup} />
-        {drawnIndices.map(index => {
-          const slide = slides[index]
-          const saved = slide ? placeFor(slide.id, places) : null
-          if (!slide || !saved) return null
-          const place = withStandScale(placeOnLineup(saved, alignment, index, slides.length), drawnScale)
-          const raw = Math.abs(index - focus)
-          const order = Math.min(raw, slides.length - raw)
-          return (
-            <group key={place.slideId}>
-              <PlaceBody place={place} imageUrl={slide.imageUrl} pictureOpacity={index === deck.index ? pictureOpacity : 1} frame={look.frame} sharp={order <= 1} order={order} onMeasured={onMeasured} />
-            </group>
-          )
-        })}
-        <mesh ref={veilMesh} renderOrder={1000} visible={false}>
-          <sphereGeometry args={[0.35, 12, 10]} />
-          <meshBasicMaterial color="#07080c" transparent opacity={0} side={THREE.BackSide} depthTest={false} depthWrite={false} />
-        </mesh>
-      </>
-    )
-  }
+  const unscaledPlaces = drawnIndices.flatMap(index => {
+    const slide = slides[index]
+    const saved = slide ? placeFor(slide.id, places) : null
+    return saved ? [placeOnLineup(saved, alignment, index, slides.length)] : []
+  })
   return (
     <>
-      <PresetDressing key={pictureEpoch} look={look} rings={rings} alignment={alignment} places={away ? [home, away] : [home]} slides={slides} />
+      <StageWorldSet presetId={look.id} alignment={alignment} places={unscaledPlaces} />
+      <PresetDressing key={pictureEpoch} look={look} rings={rings} alignment={alignment} places={unscaledPlaces} slides={slides} />
+      {/* All fixed boards share a stage. Every extra sun would light the entire floor and presenter again. */}
+      <PlaceLights lights={home.lights} />
       <GroundPlane preset={groundPreset} groundTiles={{}} paintMode={false} customGroundPresets={customGroundPresets} groundScale={groundId.scale} span={SLIDE_STAGE_GROUND_SIZE} />
-      <group key={home.slideId} ref={homeGroup} position={HOME_REST}>
-        <PlaceLights lights={home.lights} />
-        <PlaceBody place={home} imageUrl={imageOf(home.slideId)} pictureOpacity={pictureOpacity} frame={look.frame} onMeasured={onMeasured} />
-      </group>
-      {away && (
-        <group key={away.slideId} ref={awayGroup} position={awayAt}>
-          <PlaceLights lights={away.lights} />
-          <PlaceBody place={away} imageUrl={imageOf(away.slideId)} frame={look.frame} onMeasured={onMeasured} />
-        </group>
-      )}
-      <mesh ref={veilMesh} renderOrder={1000} visible={false}>
-        <sphereGeometry args={[0.35, 12, 10]} />
-        <meshBasicMaterial color="#07080c" transparent opacity={0} side={THREE.BackSide} depthTest={false} depthWrite={false} />
-      </mesh>
+      {drawnIndices.map(index => {
+        const slide = slides[index]
+        const saved = slide ? placeFor(slide.id, places) : null
+        if (!slide || !saved) return null
+        const place = withStandScale(placeOnLineup(saved, alignment, index, slides.length), drawnScale)
+        const raw = Math.abs(index - focus)
+        const order = Math.min(raw, slides.length - raw)
+        return (
+          <group key={place.slideId}>
+            <PlaceBody place={place} companion={slide.slideCompanion} imageUrl={slide.imageUrl} videoUrl={slide.videoUrl} playing={presentingNow && !deck.flight && index === deck.index} frame={look.frame} frameStyle={slideFrameOf(slide, true)} frameThickness={slide.imageFrameThickness} sharp={order <= 1} order={order} onMeasured={onMeasured} />
+          </group>
+        )
+      })}
     </>
   )
 }

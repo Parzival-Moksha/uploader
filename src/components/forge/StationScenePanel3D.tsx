@@ -13,7 +13,7 @@ import { VIDEO_BUTTON_EVENT } from '@/lib/video-keys'
 import { chooseSpeakerLabels, subscribeSpeakerLabelChoice, wantsCloudSpeakerLabels } from '@/lib/studio/speaker-label-choice'
 import { toggleUploadPart } from '@/lib/studio/output-options'
 import { STATION_ACCENTS, STUDIO_IDS, stationById, stationValue, stationExplain, stationStatus, stationStatusLine } from '@/lib/studio/studio-ids'
-import { useFeedStudioKeys, useStudioStationKeyName, useStudioStationLocked, useStudioStationWhy, useStudioVoiceReady } from '@/lib/studio/use-studio'
+import { useFeedStudioKeys, useStudioStationKeyName, useStudioStationLocked, useStudioStationNotice, useStudioStationWhy, useStudioVoiceReady } from '@/lib/studio/use-studio'
 import { useStationFocused } from '@/lib/studio/use-station-focus'
 import { registerPanelAim } from '@/lib/studio/station-focus'
 import {
@@ -111,6 +111,7 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
   const open = useStationPanelOpen(object.id)
   const locked = useStudioStationLocked(object.id)
   const why = useStudioStationWhy(object.id)
+  const notice = useStudioStationNotice(object.id)
   const worldId = useOasisStore(st => st.viewingWorldId || st.activeWorldId)
   const cloudSpeakers = useSyncExternalStore(subscribeSpeakerLabelChoice, () => wantsCloudSpeakerLabels(worldId), () => false)
   const voiceReady = useStudioVoiceReady()
@@ -185,6 +186,7 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
     statusLine: status === 'works' ? '' : stationStatusLine(key),
     locked: Boolean(locked),
     why: why || '',
+    notice,
     needsKey: keyName || undefined,
     explain: stationExplain(key),
     tag: show !== undefined && show !== 'studio-intro' ? { label: showLabel(showOf(show)), color: showColor(showOf(show)) } : null,
@@ -196,7 +198,7 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
     cloudSpeakers,
     uploadResult: typeof textResult === 'string' ? textResult : undefined,
     stationResults,
-  }), [key, object.label, s, station, accent, kind, details, noAuto, locked, why, keyName, show, playing, previewLabel, styleValue, status, stationResults, textResult, voiceReady, cloudSpeakers])
+  }), [key, object.label, s, station, accent, kind, details, noAuto, locked, why, notice, keyName, show, playing, previewLabel, styleValue, status, stationResults, textResult, voiceReady, cloudSpeakers])
   const [hover, setHover] = useState<PlateHit | undefined>()
   const [heightPx, setHeightPx] = useState(560)
   const hits = useRef<PlateHit[]>([])

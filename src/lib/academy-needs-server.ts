@@ -12,7 +12,9 @@ import { claudeExtensionIn } from './browser-drivers-server'
 import { installedHarnesses } from './harness-cli-server'
 import { keychainSnapshot } from './keychain-server'
 import { studioDirs } from './studio/studio-server'
-import { academySkillNeeds, type AcademyNeeds, type AcademyTool } from './village/village-academy'
+import { tylerSetupDone, tylerVoicesMissing } from './studio/tyler-pack'
+import { otherSkillId } from './village/academy-sample'
+import { academySkillNeeds, studioVoicesNeeds, type AcademyNeeds, type AcademyTool } from './village/village-academy'
 
 // Short: a setup that just ran shows within one look (the page reads again every 20 s while a plate listens).
 const TOOLS_TTL_MS = 15_000
@@ -135,7 +137,7 @@ export interface MachineNeeds {
   skills: Record<string, AcademyNeeds>
 }
 
-/** Every skill of the main set: does this machine have what it needs? */
+/** Every skill of every set: does this machine have what it needs? */
 export async function machineNeeds(fresh = false): Promise<MachineNeeds> {
   const [snapshot, keychain, probe] = await Promise.all([academySnapshot(), keychainSnapshot(), machineTools(fresh)])
   const held = new Set(keychain.keys.filter(key => key.state === 'have').map(key => key.id))
@@ -148,10 +150,22 @@ export async function machineNeeds(fresh = false): Promise<MachineNeeds> {
   if (probe.transcriberBy === 'moonshine' && !cloud) studioTools.delete('transcriber')
   const names = new Map(keychain.keys.map(key => [key.id, key.name]))
   const skills: Record<string, AcademyNeeds> = {}
-  for (const skill of snapshot.skills || []) {
+  const tyler = path.join(studioDirs().root, 'tyler')
+  const setUp = tylerSetupDone(tyler)
+  const voices = tylerVoicesMissing(tyler)
+  // The main set says which tools a skill needs. The full tree names none, and has some skills under another id.
+  const rows = new Map((snapshot.skills || []).map(skill => [skill.id, skill]))
+  for (const { id: set } of snapshot.sets) {
+    if (set === snapshot.set) continue
+    for (const skill of (await academySnapshot(set)).skills || []) {
+      if (!rows.has(skill.id)) rows.set(skill.id, { ...skill, tools: skill.tools || rows.get(otherSkillId(skill.id) || '')?.tools })
+    }
+  }
+  for (const skill of rows.values()) {
     const voice = skill.id === 'voicein'
     const needs = academySkillNeeds(skill, { keys: held, tools: voice ? tools : studioTools }, names)
     skills[skill.id] = voice && probe.localVoice ? { ...needs, localVoice: true } : needs
+    if (skill.id === 'transcription' || skill.id === 'diarization' || otherSkillId(skill.id) === 'diarization') skills[skill.id] = studioVoicesNeeds(needs, setUp, voices)
     if (skill.id === 'spirit' && skill.keys.some(key => held.has(key))) skills.spirit = { ...needs, mind: true }
   }
   if (skills.body) skills.body = { ...skills.body, harnesses: harnessesHere(fresh) }

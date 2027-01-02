@@ -31,6 +31,7 @@ import { isLibraryAnimation, getLibraryAnimId, loadAnimationClip, getCachedClip,
 import { clickedGround } from '../../lib/forge/ground-click'
 import { MODEL_BOX } from '../../lib/click-first'
 import { useInputManager } from '../../lib/input-manager'
+import { oldHandles } from '../../lib/forge/old-handles'
 import { dispatch } from '../../lib/event-bus'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
 
@@ -438,7 +439,7 @@ export function ConjuredObject({ asset }: ConjuredObjectProps) {
   const handleProxyInspect = useCallback((e: { stopPropagation: () => void }) => {
     e.stopPropagation()
     dispatch({ type: 'SELECT_OBJECT', payload: { id: asset.id } })
-    dispatch({ type: 'INSPECT_OBJECT', payload: { id: asset.id } })
+    if (oldHandles()) dispatch({ type: 'INSPECT_OBJECT', payload: { id: asset.id } })
   }, [asset.id])
 
   // ░▒▓ Display name: behavior label (user rename) > displayName > prompt ▓▒░

@@ -104,10 +104,24 @@ export function activeRun(runsDir: string, isAlive: (pid: number | null | undefi
   return null
 }
 
+/** The films of a job that made one clip in several styles (style on:all), in the job's order; [] for every other job. */
+export function styleFilms(run: Pick<StudioRunState, 'verb' | 'job' | 'result'>): Array<{ style: string; file: string }> {
+  const list = run.verb === 'job' ? run.result?.styles : null
+  if (!Array.isArray(list)) return []
+  return list.map((s) => (s as { style?: unknown } | null)?.style)
+    .filter((s): s is string => typeof s === 'string' && /^[a-z]+(-[a-z]+)*$/.test(s)).map((style) => ({ style, file: `${run.job}-${style}.mp4` }))
+}
+
 /** One line for the station and for Tyler: 'cutting · 4 min left', 'working · 3 min so far', 'done', 'failed: …'. */
 export function statusLine(run: StudioRunState, now = Date.now()): string {
   const what = run.verb === 'thumbs' ? 'thumbnails' : 'video'
   if (run.state === 'failed') return `${what} failed: ${run.error || 'no answer'}`
+  const films = styleFilms(run)
+  if (run.state === 'done' && films.length) {
+    const up = run.placed?.length ?? films.length
+    const all = up === films.length ? `${up} styles` : `${up} of ${films.length} styles`
+    return up ? `done: ${all} on the screen, paused (F plays the one you look at)` : 'done, but not on the screen: the files are in the Studio folder, results/'
+  }
   if (run.state === 'done') return run.verb === 'thumbs' ? 'thumbnails done' : 'done: on the screen, paused (F plays it)'
   if (run.state === 'landing') return 'placing it on the screen'
   const stage = run.stage || 'working'
@@ -148,7 +162,13 @@ export function endMessage(run: StudioRunState): string {
   const head = run.verb === 'thumbs' ? 'STUDIO THUMBS' : 'STUDIO JOB'
   if (run.state === 'done') {
     const placed = run.placed && run.placed.length ? run.placed.join(', ') : 'nothing by the Oasis (no world known for this run, or no place for it there): place them yourself as your step 3 says'
-    const then = run.verb === 'thumbs'
+    const films = styleFilms(run)
+    const short = films.length - (run.placed?.length ?? 0)
+    const then = films.length && !run.placed?.length
+      ? `then: place the ${films.length} styles by hand (step 3, four styles of one clip), then say which is which and where the files are; if this world has no Studio screen, name the files and say they are not shown. No upload text and no thumbnail for this job.`
+      : films.length
+      ? `then: say one line that the ${films.length - short} styles stand on the screen, which is which, and where the files are.${short ? ` ${short} could not be placed: name its file too.` : ''} No upload text and no thumbnail for this job.`
+      : run.verb === 'thumbs'
       ? 'then: say one line that the thumbnail is up.'
       : 'then: the upload text (4b) and studio_run thumbs (4c); say one line that it is playing.'
     return [`${head} DONE ${run.job}`, `placed: ${placed}${run.verb === 'job' && run.placed?.length ? ' (paused; already placed: do not place them again)' : ''}`, `result: ${JSON.stringify(run.result ?? {})}`, then].join('\n')

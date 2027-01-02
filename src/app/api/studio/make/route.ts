@@ -15,6 +15,7 @@ import { guardAgentRoute } from '@/lib/local-request-guard'
 import { clipInside, clipSeconds, jobFileMissingLine, makeVideoMessage, stationLog, studioJobId, studioStations } from '@/lib/studio/studio'
 import { showsDir } from '@/lib/studio/shows-server'
 import { readStudioRules, realFileInside, recordingAt, studioAgentName, studioDirs } from '@/lib/studio/studio-server'
+import { refreshPack, tylerPackSource } from '@/lib/studio/tyler-pack'
 import { resultPlaces, type ResultPlaces, type WorldLike } from '@/lib/studio/result-places'
 import { loadWorld } from '@/lib/forge/world-server'
 import { studioBuildProfile } from '@/lib/studio/studio-build-profile'
@@ -61,6 +62,8 @@ export async function POST(request: NextRequest) {
       if (world) places = resultPlaces(world as unknown as WorldLike)
     } catch { /* the words without places */ }
   }
+  const stale = refreshPack(tylerPackSource(), studioDirs().root)
+  if (stale) return fail(409, `Tyler's tools could not be brought up to date (${stale}). Press Make Video again in a moment.`)
   // Which world this job lands in when it ends in the background (lib/studio/studio-job.ts): the Oasis places the results
   // there itself, whatever the agent's turn did in between.
   if (worldId) {

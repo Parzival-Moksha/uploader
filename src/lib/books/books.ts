@@ -213,12 +213,12 @@ export function groupEntries(entries: readonly BookEntry[], group: GroupKey): En
 
 // ── the books ─────────────────────────────────────────────────────────────────
 
-export interface Totals { inCents: number; outCents: number; netCents: number; vatInCents: number; vatOutCents: number; count: number }
+export interface Totals { inCents: number; outCents: number; netCents: number; vatInCents: number; vatOutCents: number; /** Costs whose VAT nobody wrote down: unknown, not zero. */ vatOutUnknown: number; outCount: number; count: number }
 
 export function totalsOf(entries: readonly BookEntry[]): Totals {
-  const t: Totals = { inCents: 0, outCents: 0, netCents: 0, vatInCents: 0, vatOutCents: 0, count: entries.length }
+  const t: Totals = { inCents: 0, outCents: 0, netCents: 0, vatInCents: 0, vatOutCents: 0, vatOutUnknown: 0, outCount: 0, count: entries.length }
   for (const e of entries) {
-    if (e.kind === 'in') { t.inCents += e.cents; t.vatInCents += e.vatCents ?? 0 } else { t.outCents += e.cents; t.vatOutCents += e.vatCents ?? 0 }
+    if (e.kind === 'in') { t.inCents += e.cents; t.vatInCents += e.vatCents ?? 0 } else { t.outCents += e.cents; t.vatOutCents += e.vatCents ?? 0; t.outCount++; if (e.vatCents === null) t.vatOutUnknown++ }
   }
   t.netCents = t.inCents - t.outCents
   return t

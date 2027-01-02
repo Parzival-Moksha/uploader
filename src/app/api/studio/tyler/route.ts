@@ -27,7 +27,8 @@ export async function POST(request: NextRequest) {
   const prepared = prepareTylerFolder(source, studioDirs().root)
   if (!prepared.ok) return NextResponse.json({ ok: false, error: prepared.error }, { status: 500 })
   // Its tools' one-time setup starts now, so their progress shows before the job (Tyler, 1 Dec).
-  startTylerSetup(prepared.cwd)
+  // ?again=1 (the sheet's Try again): also when the setup is done and only the speaker models are missing.
+  startTylerSetup(prepared.cwd, undefined, undefined, request.nextUrl.searchParams.get('again') === '1')
   return NextResponse.json({ ok: true, cwd: prepared.cwd, allowRules: prepared.allowRules })
 }
 

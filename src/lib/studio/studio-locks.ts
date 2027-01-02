@@ -10,7 +10,7 @@ import { FEATURE_KEY_RULES } from '../feature-keys'
 import { stationById } from './studio-ids'
 
 /** One skill's needs on this machine: met, else a plain line why not, and a one-time setup to offer if there is one. */
-export interface SkillNeeds { met: boolean; why?: string; setup?: string }
+export interface SkillNeeds { met: boolean; why?: string; setup?: string; /** Usable, but a part is missing: the line that says so. */ notice?: string }
 
 /** One keyed station's key on this machine (GET /api/keys/status, Tyler's bb5b33b6): the feature id is the station's
  *  object id (studio-voice, studio-illustration). */
@@ -25,7 +25,7 @@ function sameNeeds(a: Readonly<Record<string, SkillNeeds>> | null, b: Readonly<R
   if (!a || !b) return false
   const keys = Object.keys(a)
   if (keys.length !== Object.keys(b).length) return false
-  return keys.every(k => b[k] && a[k].met === b[k].met && a[k].why === b[k].why && a[k].setup === b[k].setup)
+  return keys.every(k => b[k] && a[k].met === b[k].met && a[k].why === b[k].why && a[k].setup === b[k].setup && a[k].notice === b[k].notice)
 }
 
 /** Each skill's needs on this machine, or null when unknown (then nothing is locked). */
@@ -96,6 +96,12 @@ export function studioStationWhy(objectId: string): string {
   if (keyName) return keyName
   const found = needsOf(objectId)
   return found && !found.needs.met ? (found.needs.why || 'Not set up on this computer yet.') : ''
+}
+
+/** What a usable station cannot do yet ('' when it is whole or nothing is known). */
+export function studioStationNotice(objectId: string): string {
+  const found = needsOf(objectId)
+  return found?.needs.met ? found.needs.notice || '' : ''
 }
 
 /** The Academy skill a station stands for (its sheet: from the 'i' on a solid station, F on a locked one). */

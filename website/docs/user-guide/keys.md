@@ -48,8 +48,10 @@ The four buttons at the top left: **Menu**, **World**, **Spells**, **Agents**.
 
 | Key | What it does |
 |---|---|
-| Left click an object | Select it; double click: select it and open its move / turn / scale fields |
-| R / T / Y | Handles to move / turn / scale the selected object |
+| Left click an object | Select it: a thin outline, and a line that says how to grab it |
+| G | Grab the selected object, or the one you point at; G again lets it go where it is |
+| While you hold it | Move the mouse to carry it, Q / E turns it, the wheel brings it nearer or farther, Ctrl + wheel changes its size, Shift snaps it to the ground, Esc puts it back |
+| Enter | Open the selected object's fields: exact place, turn and size (Shift + Enter on a picture or a window, and where Enter opens the chat) |
 | Delete | Delete the selected object |
 | Ctrl + Z, Ctrl + Y | Undo, redo |
 | Ctrl + C, Ctrl + V | Copy, paste (then click where it goes) |

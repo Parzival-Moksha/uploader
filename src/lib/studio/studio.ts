@@ -107,7 +107,7 @@ export function placedWhenDone(job: string, places: ResultPlaces): string {
     ? `(3) the thumbnail, when the job made one (when it made none: remove_object ${STUDIO_IDS.thumbPick}): place_media with url /api/studio/file/results/${job}-thumb.jpg, kind image, frameStyle gilt, id ${STUDIO_IDS.thumbPick}, name "Thumbnail: " and the title, ${at(places.thumbnail)}; `
     : `(3) the thumbnail: this world has no Thumbnail frame (its bundle 'Studio · Thumbnail'): do not place it, it stays a file; `
   const sizes = [places.video ? `${places.video.scale} on the video` : '', shown.length ? `${places.shorts[0].scale} on each short` : '', places.thumbnail ? `${places.thumbnail.scale} on the thumbnail` : ''].filter(Boolean)
-  const scale = sizes.length ? `then modify_object scale ${sizes.join(', ')} placed (place_media does not size them); ` : ''
+  const scale = sizes.length ? `give place_media the height in metres as scale: ${sizes.join(', ')} (no modify_object scale after it: the two multiply); ` : ''
   const text = places.uploadText
     ? `(4) the title and chapters, when the job wrote the upload text: the panel ${STUDIO_IDS.resultText} already hangs on the Upload text wall: create_spatial_web_object type output, id ${STUDIO_IDS.resultText}, label "Upload text", formId studio, scale ${places.uploadText.scale}, ${at(places.uploadText)} (where it hangs: only its value is new), its value the title, an empty line and the chapters; never a second panel`
     : `(4) the title and chapters: this world has no upload text panel (${STUDIO_IDS.resultText}): do not make one; put them in your reply`

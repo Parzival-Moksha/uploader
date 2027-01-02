@@ -38,6 +38,7 @@ const DROP_KEYS: ReadonlySet<string> = new Set([
   'sessionId', 'initialSessionId', 'ownerId', 'agentType', 'agentId', 'npcId', 'captureSourceId', 'captureSourceName',
   'model', 'provider', 'prompt', 'systemPrompt', 'instructions', 'apiKey', 'key', 'token', 'secret',
   'linkedWindowId', 'linkedAvatarIds', 'reviewControls',
+  'slideCompanion', // Personal gallery attachments belong to local decks.
 ])
 
 /** Display text: may hold any characters (shown as text, never loaded). */

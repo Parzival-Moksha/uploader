@@ -16,6 +16,7 @@ import { createContext, useState, useRef, useCallback, useEffect, useLayoutEffec
 import { createPortal } from 'react-dom'
 import { useOasisStore } from '../../store/oasisStore'
 import { SettingsContext } from '../scene-lib/contexts'
+import { useOldHandles } from '../../lib/forge/old-handles'
 import { LIGHT_INTENSITY_MAX, LIGHT_INTENSITY_STEP } from '../../lib/conjure/types'
 import type { MovementPreset, ObjectBehavior, AnimationConfig, ModelStats, VRMExpressionConfig, ObjectInteractionAction } from '../../lib/conjure/types'
 import { formatNumber, formatBytes } from './ModelPreview'
@@ -780,6 +781,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
   const setObjectTransform = useOasisStore(s => s.setObjectTransform)
   const objectMeshStats = useOasisStore(s => s.objectMeshStats)
   const transformMode = useOasisStore(s => s.transformMode)
+  const old = useOldHandles()
   const setTransformMode = useOasisStore(s => s.setTransformMode)
 
   useEffect(() => {
@@ -1153,7 +1155,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
         <SectionHeader>&#9670; Transform</SectionHeader>
         <div className="rounded-lg border border-white/5 p-2 space-y-1.5" style={{ background: 'rgba(20, 20, 20, 0.6)' }}>
           {/* T/R/S mode switcher — R/T/Y hotkeys also work globally */}
-          <div className="flex items-center gap-1 mb-1">
+          {old && <div className="flex items-center gap-1 mb-1">
             {(['translate', 'rotate', 'scale'] as const).map(m => (
               <KitChip
                 key={m}
@@ -1164,7 +1166,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                 {m === 'translate' ? 'R Move' : m === 'rotate' ? 'T Rot' : 'Y Scale'}
               </KitChip>
             ))}
-          </div>
+          </div>}
 
           {!plainInspector && (
           <div className="grid grid-cols-4 gap-x-1 text-[10px] font-mono items-center" data-transform-grid>

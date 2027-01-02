@@ -39,6 +39,7 @@ import {
   restoreVillageCameraPose,
   setVillageScreen,
   updateVillageProximity,
+  watchVillageTravelFocus,
 } from './village-actions'
 
 export function VillageController() {
@@ -130,6 +131,8 @@ export function VillageController() {
       useInputManager.getState().releasePointerLock()
     }
   }), [])
+
+  useEffect(watchVillageTravelFocus, [])
 
   // A world agent window or picture zoom takes the camera: drop the village focus quietly.
   useEffect(() => useOasisStore.subscribe((state, prev) => {

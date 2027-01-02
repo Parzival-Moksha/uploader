@@ -13,7 +13,7 @@ export function startStudioSkillNeedsFeed(hosted: boolean): (() => void) | undef
     for (const station of STUDIO_STATIONS) {
       if (!station.skill) continue
       const answer = skillNeeds(station.skill)
-      if (answer) map[station.skill] = { met: answer.met, ...(answer.missing ? { why: answer.missing } : {}), ...(answer.setup ? { setup: answer.setup } : {}) }
+      if (answer) map[station.skill] = { met: answer.met, ...(answer.missing ? { why: answer.missing } : {}), ...(answer.setup ? { setup: answer.setup } : {}), ...(answer.notice ? { notice: answer.notice } : {}) }
     }
     setStudioSkillNeeds(map)
   }

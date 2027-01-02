@@ -238,6 +238,10 @@ export interface CraftedScene {
 // CATALOG PLACEMENTS — Pre-made assets placed in the world from ASSET_CATALOG
 // ═══════════════════════════════════════════════════════════════════════════════
 
+export type SlideCompanion =
+  | { kind: 'model'; id: string; name: string; path: string; scale: number }
+  | { kind: 'craft'; scene: CraftedScene }
+
 export interface CatalogPlacement {
   /** Optional collision override for script-made GLBs. Existing catalog models keep their default. */
   solid?: boolean
@@ -265,6 +269,10 @@ export interface CatalogPlacement {
   imageBoardAspect?: number
   /** Stable per-slide identity that survives slide-drawer renumbering and is distinct on Add Slide duplicates. */
   slideKey?: string
+  slideCompanion?: SlideCompanion
+
+  /** The frame on this slide was picked in Slides & Effects. The deck maker writes a frame on every slide for its gallery look; on a PowerPoint stage only a picked one is drawn. */
+  slideFramePicked?: boolean
   /** A video an agent placed for him to review (place_media): framed (gilded unless named), its name above it, three
    *  buttons under it (E back 5 s, F play / pause, G forward 15 s). The owner, 1 Dec. */
   reviewControls?: boolean

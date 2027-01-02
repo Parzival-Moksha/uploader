@@ -105,12 +105,27 @@ async function newWorldNumber(reserved: Set<string>): Promise<string> {
   throw new Error('Could not allocate a world short code.')
 }
 
+class WorldLinkBusyError extends Error {}
+
+// Within one worker, requests for exactly the same number share the file lock.
+// Each still checks its own access revision and performs its own conditional write.
+const pendingNumbers = new Map<string, Promise<string>>()
+
 // Changing visibility back and forth must not consume the public number pool. Save only the digits,
 // keyed by the world's identity and creation time so recreating a world cannot revive its predecessor's URL.
 // The lock covers concurrent first publications on different page workers. It is released before the DB write.
 async function publicNumberFor(id: string, createdAt: Date, current?: string): Promise<string> {
   const key = createHash('sha256').update(JSON.stringify([id, createdAt])).digest('hex')
   const file = path.join(numberDataDir(), 'world-public-numbers', key)
+  const request = JSON.stringify([file, current])
+  const existing = pendingNumbers.get(request)
+  if (existing) return existing
+  const work = storePublicNumber(file, id, current)
+  pendingNumbers.set(request, work)
+  try { return await work } finally { pendingNumbers.delete(request) }
+}
+
+async function storePublicNumber(file: string, id: string, current?: string): Promise<string> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
   return withMissionLock(file, async () => {
     let saved: string | null = null
@@ -134,7 +149,7 @@ async function publicNumberFor(id: string, createdAt: Date, current?: string): P
     await rename(file + '.new', file)
     return code
   }).catch((error: unknown) => {
-    if (error instanceof MissionBusyError) throw new Error('This world’s link is being updated. Try again in a moment.')
+    if (error instanceof MissionBusyError) throw new WorldLinkBusyError('This world’s link is being updated. Try again in a moment.')
     throw error
   })
 }
@@ -215,8 +230,9 @@ export async function writeWorldVisibility(
   seen?: string,
   seenRevision?: string,
 ): Promise<{ visibility: string; shortCode: string | null } | null> {
+  let retriedBusyLink = false
   let overtaken = false
-  let codeWasTaken = false
+  let retryingCode = false
   let before: { visibility: string; shortCode: string | null; revision: string } | null = null
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
     await pauseBeforeTry(attempt)
@@ -228,23 +244,33 @@ export async function writeWorldVisibility(
     if (!before) overtaken = (seen !== undefined && normalizeWorldKind(seen) !== normalizeWorldKind(world.visibility))
       || (seenRevision !== undefined && seenRevision !== revision)
     else {
-      // Not overtaken: the world only got its missing code, or our own new code was taken. A row that looks the same after
+      // Not overtaken: the world only got its missing code, or we retried a busy/taken code. A row that looks the same after
       // a lost write was changed and changed back.
       const sameSetting = before.visibility === world.visibility && before.revision === revision
       const onlyGotCode = sameSetting && !before.shortCode && world.shortCode
-      const untouched = sameSetting && before.shortCode === world.shortCode && codeWasTaken
+      const untouched = sameSetting && before.shortCode === world.shortCode && retryingCode
       if (!onlyGotCode && !untouched) overtaken = true
     }
     before = { ...world, revision }
-    codeWasTaken = false
+    retryingCode = false
     const to = overtaken && next !== world.visibility ? visibilityBothAllow(next, world.visibility) : next
     if (!to) return { visibility: world.visibility, shortCode: world.shortCode }
-    const shortCode = await codeAfterChange(worldId, world, to)
-    if (world.shortCode && isWorldNumber(world.shortCode) && world.shortCode !== shortCode) {
-      await retireWorldNumber(world.shortCode)
-      if (DISCOVERABLE_VISIBILITIES.some(v => v === world.visibility)) {
-        await publicNumberFor(worldId, world.createdAt, world.shortCode)
+    let shortCode: string | null
+    try {
+      shortCode = await codeAfterChange(worldId, world, to)
+      if (world.shortCode && isWorldNumber(world.shortCode) && world.shortCode !== shortCode) {
+        await retireWorldNumber(world.shortCode)
+        if (DISCOVERABLE_VISIBILITIES.some(v => v === world.visibility)) {
+          await publicNumberFor(worldId, world.createdAt, world.shortCode)
+        }
       }
+    } catch (error) {
+      // The lock already waited up to five seconds. Retry once from the read,
+      // so a simultaneous privacy change or world replacement wins.
+      if (!(error instanceof WorldLinkBusyError) || retriedBusyLink || attempt + 1 === WRITE_ATTEMPTS) throw error
+      retriedBusyLink = true
+      retryingCode = true
+      continue
     }
     try {
       const updated = await writeOriginalWorld(worldId, originalCreatedAt, async (db, identity) => {
@@ -280,7 +306,7 @@ export async function writeWorldVisibility(
       const e = error as { code?: string; meta?: { target?: string[] } }
       if (e.code === 'P2025' || (e.code === 'P2002' && e.meta?.target?.includes('key'))) continue
       if (!isWorldShortCodeCollision(error)) throw error
-      codeWasTaken = true
+      retryingCode = true
     }
   }
   throw new Error('Could not change the world visibility.')

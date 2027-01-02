@@ -184,7 +184,7 @@ if (!toTell.answered && mine(toTell) && (toTell.state === 'done' || toTell.state
   })();
   const end = read();
   const notPlaced = end.state === 'done' && end.landError
-    ? `\nNOT PLACED (${end.landError}): the files are ${[end.result?.out, end.result?.short].filter(Boolean).join(' and ') || 'in results/'}` : '';
+    ? `\nNOT PLACED (${end.landError}): the files are ${[end.result?.out, end.result?.short].flat().filter(Boolean).join(' and ') || 'in results/'}` : '';
   const fallback = `${spec.args.includes('--thumbs') ? 'STUDIO THUMBS' : 'STUDIO JOB'} ${end.state === 'done' ? 'DONE' : 'FAILED'} ${path.basename(spec.runFile).split('.')[0]}${notPlaced}\n${end.error ? `error: ${end.error}` : `result: ${JSON.stringify(end.result ?? {})}`}`;
   let told = false;
   try {

@@ -29,7 +29,7 @@ export function HomeSection({ agentKey, name }: { agentKey: string; name: string
     setBusy(true)
     job()
       .then(() => showNotice(done, 'info', { hint: true }))
-      .catch(error => showNotice(`Could not save ${name}'s home: ${error instanceof Error ? error.message : String(error)}`, 'error'))
+      .catch(error => showNotice(`${name}'s home was NOT saved: ${error instanceof Error ? error.message : String(error)}`, 'error'))
       .finally(() => setBusy(false))
   }
 
@@ -51,9 +51,8 @@ export function HomeSection({ agentKey, name }: { agentKey: string; name: string
             const pose = getPlayerAvatarPose()
             if (!pose) { showNotice('Stand somewhere in the world first (walk with your avatar).', 'warn', { hint: true }); return }
             const yaw = Math.atan2(pose.forward[0], pose.forward[2])
-            // This world is its home world too (village-worlds.ts), whatever spots it has elsewhere.
-            setVillageAgentHomeWorld(agentKey, world)
-            run(() => setVillageHome(world, agentKey, { x: pose.position[0], z: pose.position[2], yaw }), `${name} lives here now.`)
+            // Once it is saved, this world is its home world too (village-worlds.ts), whatever spots it has elsewhere.
+            run(() => setVillageHome(world, agentKey, { x: pose.position[0], z: pose.position[2], yaw }).then(() => setVillageAgentHomeWorld(agentKey, world)), `${name} lives here now.`)
           }}
           className={BUTTON}
         >

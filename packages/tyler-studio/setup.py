@@ -27,12 +27,14 @@ MODEL_REVISIONS = {"small": "536b0662742c02347bc0e980a01041f333bce120"}
 CACHE = HERE / ".cache"
 SETUP_MARK = "2"    # 2: with the C++ runtime (23 Dec). tyler-pack.ts holds the same number: raise both when an older setup has to run again
 # Diarization runs here with no key or token (the owner, 5 Dec: "Diarization, that's already included"): pyannote's segmentation
-# 3.0 (MIT) and WeSpeaker ResNet34 on VoxCeleb (CC BY 4.0) as ONNX, from sherpa-onnx's own releases, each checked by its sha256.
+# 3.0 (MIT) and WeSpeaker ResNet34 on VoxCeleb (CC BY 4.0) as ONNX, from sherpa-onnx's own maker, each checked by its sha256.
+# embedding.onnx at a fixed commit: on the GitHub release the same address gave another file from 7 Dec, and every new setup went without it
+# (Hacker compared both, order 2034: one added line makes the numbers differ, and diarize.py's THRESHOLD was measured with this one).
 DIAR = CACHE / "diarization"
 DIAR_MODELS = {
     "segmentation.tar.bz2": ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
                              "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488"),
-    "embedding.onnx": ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx",
+    "embedding.onnx": ("https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/a8055d6daef723a6a4ecf4de233708575bf4994f/wespeaker_en_voxceleb_resnet34_LM.onnx",
                        "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012"),
 }
 SEGMENTATION_SHA = "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079"   # model.onnx inside the archive
@@ -135,14 +137,18 @@ def _sha(path):
     return h.hexdigest()
 
 
+class Changed(RuntimeError):
+    """A file that came down whole but is not the one we checked."""
+
+
 def fetch_diarization():
-    """The two speaker models into .cache/diarization; returns the folder, or None with a note (Diarization then says so and the
-    video is made without it: never a failed setup over it)."""
+    """The two speaker models into .cache/diarization; returns (the folder, ""), or (None, "changed" or "offline"). The setup goes on
+    without them, and the Oasis says so (tyler-pack.ts tylerVoicesMissing): the 7 Dec file was refused and every new setup still said ready."""
     import tarfile
     import urllib.request
     seg, emb = DIAR / "segmentation.onnx", DIAR / "embedding.onnx"
     if seg.exists() and emb.exists() and _sha(seg) == SEGMENTATION_SHA and _sha(emb) == DIAR_MODELS["embedding.onnx"][1]:
-        return DIAR
+        return DIAR, ""
     DIAR.mkdir(parents=True, exist_ok=True)
     try:
         for name, (url, sha) in DIAR_MODELS.items():
@@ -151,20 +157,20 @@ def fetch_diarization():
                 shutil.copyfileobj(r, f)
             if _sha(part) != sha:
                 part.unlink()
-                raise RuntimeError(f"{name} did not match its checksum")
+                raise Changed(f"{name} did not match its checksum")
             part.replace(DIAR / name)
         with tarfile.open(DIAR / "segmentation.tar.bz2") as t:
             member = next(m for m in t.getmembers() if m.name.endswith("/model.onnx") and m.isfile())
             with t.extractfile(member) as src, open(DIAR / "segmentation.onnx.part", "wb") as dst:
                 shutil.copyfileobj(src, dst)
         if _sha(DIAR / "segmentation.onnx.part") != SEGMENTATION_SHA:
-            raise RuntimeError("the segmentation model did not match its checksum")
+            raise Changed("the segmentation model did not match its checksum")
         (DIAR / "segmentation.onnx.part").replace(seg)
         (DIAR / "segmentation.tar.bz2").unlink()
-        return DIAR
+        return DIAR, ""
     except Exception as e:
-        print(f"  note: the speaker models did not download ({e}); Diarization stays off until setup runs again online.", flush=True)
-        return None
+        print(f"  note: the speaker models did not download ({e}); Diarization stays off until setup fetches them.", flush=True)
+        return None, "changed" if isinstance(e, Changed) else "offline"
 
 
 def main():
@@ -241,7 +247,7 @@ def main():
         last = (r.stderr.strip().splitlines() or [f"it crashed, code {r.returncode & 0xFFFFFFFF:#x}"])[-1]
         fail(f"the speech tool does not run on this computer: {last[:200]}")
     print("  and the two speaker models for Diarization (about 33 MB, no key)", flush=True)
-    diar = fetch_diarization()
+    diar, cfg["diarization_why"] = fetch_diarization()
     cfg["diarization"] = str(diar) if diar else ""
 
     media = Path(a.oasis_root) / "public" / "studio-pack"
@@ -257,7 +263,7 @@ def main():
     studio = Path(os.environ.get("STUDIO_DIR") or HERE.parent)              # the studio's results, the second belt (Anorak 2 Dec)
     (studio / "results").mkdir(parents=True, exist_ok=True)
     (HERE / ".setup-done").write_text(SETUP_MARK, encoding="utf-8")
-    print("SETUP DONE", flush=True)
+    print("SETUP DONE" if diar else "SETUP DONE, but without the speaker models: voices cannot be told apart yet", flush=True)
 
 
 if __name__ == "__main__":

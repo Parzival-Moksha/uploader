@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -34,7 +35,7 @@ def _load_own(name):
     sys.modules[name] = mod                             # the later `import <name>` lines get this one
 
 
-for _own in ("caption_styles", "thumbs", "notes", "diarize", "voice", "pictures"):           # the pack's own modules, by explicit path only
+for _own in ("caption_styles", "thumbs", "notes", "diarize", "voice", "pictures", "overlap"):           # the pack's own modules, by explicit path only
     _load_own(_own)
 CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8")) if (HERE / "config.json").exists() else {}
 FF = CFG.get("ffmpeg") or "ffmpeg"
@@ -51,8 +52,13 @@ FP = CFG.get("ffprobe") or ""
 MEDIA = Path(CFG.get("media") or HERE / "media")
 os.environ.setdefault("HF_HOME", str(HERE / ".cache"))
 MODEL = CFG.get("model_path") or CFG.get("model") or "small"
-GAP = {"slow": 1.2, "medium": 0.6, "fast": 0.3, "screen": 4.0}       # "screen": auto on a screen recording, where the picture carries
-KEEP = {"slow": 0.5, "medium": 0.25, "fast": 0.1, "screen": 2.0}      # the quiet stretches: only pauses over 4 s go, ~1 s kept each side
+# THE FOUR STYLES (the owner, 1 Jan 2027: "vanilla, fast, machine gun, and schizo"): the kind of cut (its zooms, its music and its pauses when
+# the Cutting Pauses station is off), the longest pause in seconds while that station is on auto (a set one always wins), by how much one
+# sentence runs into the next, and the air left between two voices at a join (None: as it was cut; overlap.py). schizo is an experiment.
+STYLES = {"vanilla": ("medium", 0.5, 0.0, None), "fast": ("quick", 0.2, 0.0, None), "machine-gun": ("fast", 0.1, 0.0, 0.06),
+          "schizo": ("schizo", 0.05, 0.2, 0.06)}
+GAP = {"slow": 1.2, "medium": 0.6, "quick": 0.4, "fast": 0.3, "schizo": 0.2, "screen": 4.0}       # "screen": auto on a screen recording, where the picture carries
+KEEP = {"slow": 0.5, "medium": 0.25, "quick": 0.16, "fast": 0.1, "schizo": 0.06, "screen": 2.0}      # the quiet stretches: only pauses over 4 s go, ~1 s kept each side
 LEAD = {"screen": 1.5}                                                   # seconds kept before the first word and after the last
 FILLERS = {"uh", "um", "uhm", "erm", "hmm", "mm", "ah"}
 MAX_S = 7200.0                                  # 120 min (was 30, before that 3): his tutorial take runs 30-60 min (Anorak 4 Dec)
@@ -552,11 +558,14 @@ def ass_time(t):
 
 
 def on_edit_clock(words, ranges):
-    """every word at every place it plays in the edit (a hook plays its words twice: up front and again in place), in edit order"""
-    out, acc = [], 0.0
+    """every word at every place it plays in the edit (a hook plays its words twice: up front and again in place), in edit order.
+    A word whose time begins a moment before the cut lets it in is still said: it counts when at least 40% of it plays there (1 Jan: "Can"
+    began 20 ms early and its caption was gone)"""
+    out, acc, before = [], 0.0, (0.0, -1.0)
     for a, b in ranges:
-        out += [(w, acc + s - a, acc + min(e, b) - a) for w, s, e in words if a <= s <= b]
-        acc += b - a
+        out += [(w, acc + max(s, a) - a, acc + min(e, b) - a) for w, s, e in words
+                if a <= s <= b or (s < a and min(e, b) - a >= 0.4 * (e - s) > 0 and not before[0] <= s <= before[1])]
+        before, acc = (a, b), acc + b - a
     return out
 
 
@@ -1624,7 +1633,7 @@ def clip_kind(clip, samples=24):
 
 
 def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, corner=False, upload=False, hook=False, shorts=False, thumbnail=False,
-        gap=None, fillers_on=None, quiet_db=-38.0, prompt=False, cloud_speakers=False):
+        gap=None, fillers_on=None, quiet_db=-38.0, prompt=False, cloud_speakers=False, overlap_s=0.0, air_s=None):
     t0 = time.time()
     clip, out = Path(clip), Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1767,7 +1776,7 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
     zooms, acc_z, last_z = [], 0.0, -1e9
     for i, (a, b) in enumerate(ranges):
         if i and b - a >= 2.5 and acc_z - last_z >= ZOOM_EVERY:
-            zooms.append(1.12 if pacing == "fast" else 1.08)
+            zooms.append(1.12 if pacing in ("fast", "schizo") else 1.08)
             last_z = acc_z
         else:
             zooms.append(1.0)
@@ -1786,6 +1795,15 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
     # ON THE FRAME GRID (on_grid, Anorak 8 Dec): from here every cut is whole frames, widened outward, so the captions, the punch-ins,
     # the hook and the render all run on one clock and the last words stay in
     ranges = on_grid(ranges)
+    # SCHIZO AND MACHINE GUN: from here `ranges` is the PICTURE's cut list; a piece with a lead is heard that much before it is seen (overlap.py). The shorts
+    # keep the plain cut (`body`, `body_words`)
+    body_words, leads = words, []
+    if (overlap_s or air_s is not None) and not kept_whole:
+        import overlap
+        ranges, leads = overlap.plan(ranges, words, src_audio, overlap_s, air_s)
+        words = overlap.on_screen(words, ranges, leads)
+        if hook_len:
+            hook_len = sum(b - a for a, b in ranges[:len(hook_src)])
     # GATE 3, PUNCH-INS SPARING: at most one per ZOOM_EVERY s of edit (a station asking for more is the only way past it)
     zoom_spans, accz = [], 0.0
     for (a, b), z in zip(ranges, zooms):
@@ -1854,6 +1872,12 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
         vlast = "[vk]"
     inputs, mix, k = ["-f", "concat", "-safe", "0", "-i", str(pieces)], ["[voice]"], 1
     cut_times = tick_times(ranges, sfx)
+    if any(leads):                                   # the next sentence's first words, over the last ones of this, at the voice's own level
+        inputs += ["-i", str(overlap.track(FF, clip, ranges, leads, work / "overlap.wav", ff_run))]
+        fc.append(f"[{k}:a]aformat=sample_fmts=fltp:channel_layouts=stereo,volume={v_gain:.2f}dB[early]")
+        mix.append("[early]")
+        k += 1
+        gates["joins_closed"] = sum(1 for x in leads if x)
     if sfx and (MEDIA / "sfx" / "open.mp3").exists():
         inputs += ["-i", str(MEDIA / "sfx" / "open.mp3")]
         fc.append(f"[{k}:a]aresample=48000,aformat=channel_layouts=stereo,volume={0.35 * float(sfx):.3f}[op]")
@@ -1939,11 +1963,11 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
     if shorts:                                       # True = one short; else (least, most) from a count or a range
         want = (1, 1) if shorts is True else shorts
         progress("short", 0.0, None, force=True)
-        for n, window in enumerate(pick_shorts(words, body, want)):
+        for n, window in enumerate(pick_shorts(body_words, body, want)):
             sdst = out / (f"{job}-short.mp4" if n == 0 else f"{job}-short-{n + 1}.mp4")
             if sdst.exists():
                 continue
-            got = render_short(clip, words, body, window, pacing == "screen", captions, sdst, enc, work, who)
+            got = render_short(clip, body_words, body, window, pacing == "screen", captions, sdst, enc, work, who)
             if got and n == 0:
                 short = got
             elif got:
@@ -2029,7 +2053,7 @@ def clip_allowed(clip):
     return same and local_video_path(str(clip)) and clip.is_file()
 
 
-DIALS = {"captions": ("off", "clean", "bold", "plain", "calm", "karaoke", "punch", "full-schizo"), "pacing": ("slow", "medium", "fast"), "music": ("off", "on")}
+DIALS = {"captions": ("off", "clean", "bold", "plain", "calm", "karaoke", "punch", "full-schizo"), "pacing": ("slow", "medium", "quick", "fast", "schizo"), "music": ("off", "on")}
 def _library():
     try:
         return [t["name"] for t in json.loads((MEDIA / "music" / "library" / "library.json").read_text(encoding="utf-8"))["tracks"]]
@@ -2040,7 +2064,7 @@ def _library():
 # The Studio's music: only the takes the owner picked (1 Dec 2026), public/studio-pack/music/library/<name>.mp3 + library.json.
 # music on:<name> picks one; auto picks by the cut (a screen recording or gentle cut: explore; medium: drive; machine-gun: drive-2).
 BEDS = {**{n: f"library/{n}" for n in _library()}, "calm": "library/explore", "funk": "library/drive"}   # calm/funk: the old names
-PACE_BED = {"slow": "library/explore", "screen": "library/explore", "medium": "library/drive", "fast": "library/drive-2"}
+PACE_BED = {"slow": "library/explore", "screen": "library/explore", "medium": "library/drive", "quick": "library/drive", "fast": "library/drive-2", "schizo": "library/drive-2"}
 # Studio v2 stations (Debugger's sets, 1 Dec): each auto | off | on | on:<detail>. stations.json is the ONE list of what the job really
 # does, read by this job and the Oasis page alike (Anorak 15:03): a station moves from "soon" to "works" in the commit that makes it real.
 STATIONS = json.loads((HERE / "stations.json").read_text(encoding="utf-8"))
@@ -2119,8 +2143,8 @@ def v2(kv):
     import caption_styles
     cs, cd = get("captions", caption_styles.STYLES + tuple(caption_styles.ALIASES))
     captions = "off" if cs == "off" else caption_styles.name(cd or "karaoke")
-    ss, sd = get("style", ("vanilla", "machine-gun"))
-    pacing = "slow" if ss == "off" else ("fast" if sd == "machine-gun" else "medium")
+    ss, sd = get("style", (*STYLES, "all"))                    # all: one film in each of the four (the Style skill's prompt)
+    pacing = "slow" if ss == "off" else STYLES.get(sd, STYLES["vanilla"])[0]
     ms, md = get("music", tuple(BEDS))
     music = "off" if ms == "off" else "on"
     fs, fd = get("sfx", tuple(SFX_GAIN))                       # off | auto (= medium) | on:low | on:medium | on:max (2 Dec)
@@ -2174,8 +2198,20 @@ def parse_job(text):
     if "style" in kv or "sfx" in kv or "vfx" in kv:                     # a Studio v2 job (the stations)
         captions, pacing, music, sfx, vfx, bed, corner, notes, auto, upload, hook, shorts, send, thumbnail = v2(kv)
         gap, fillers_on = paced(kv)
+        style = kv.get("style", "auto").lower().replace(" ", "").partition(":")[2]
+        own = kv.get("pacing", "auto").strip().lower() == "auto"        # the style sets the pauses; before 1 Jan every style was cut at 200 ms
+        each = {s: {"pacing": p, "gap": g if own else gap, "overlap_s": o, "air_s": air if own else None} for s, (p, g, o, air) in STYLES.items()}
+        level = each.get(style)
+        if level:
+            gap = level["gap"]
+        elif style == "all":
+            taken = [s for s in each if (out_dir / f"{job}-{s}.mp4").exists()]
+            if taken:
+                raise ValueError(f"{job}-{taken[0]}.mp4 already exists: never overwritten")
+            shorts = thumbnail = upload = False      # four films and nothing else
+            send = None
         prompt_on = kv.get("prompt", "on").lower().replace(" ", "") != "off"        # Prompt inside the video: on unless off (5 Dec)
-        return clip, job, out_dir, {"cloud_speakers": kv.get("speaker-labels") == "elevenlabs", "prompt": prompt_on,"gap": gap, "fillers_on": fillers_on, "captions": captions, "pacing": pacing, "music": music, "sfx": sfx, "vfx": vfx, "bed": bed,
+        return clip, job, out_dir, {"overlap_s": level["overlap_s"] if level else 0.0, "air_s": level["air_s"] if level else None, "each": each if style == "all" else None, "cloud_speakers": kv.get("speaker-labels") == "elevenlabs", "prompt": prompt_on,"gap": gap, "fillers_on": fillers_on, "captions": captions, "pacing": pacing, "music": music, "sfx": sfx, "vfx": vfx, "bed": bed,
                                     "corner": corner, "notes": notes, "auto": auto, "upload": upload, "hook": hook, "shorts": shorts, "send": send, "thumbnail": thumbnail}
     dials = {}
     for k, ok in DIALS.items():
@@ -2236,10 +2272,23 @@ if __name__ == "__main__":
                 chose.append(f"auto: medium pauses and punch-ins (a camera clip: {why})")
             else:
                 chose.append(f"auto: camera defaults ({why})")
-        res = run(clip, d["captions"], d["pacing"], d["music"], job, out_dir, sfx=d.get("sfx", True), vfx=d.get("vfx", True),
-                  bed=d.get("bed"), corner=d.get("corner", False), upload=d.get("upload", False), hook=d.get("hook", False), shorts=d.get("shorts", False), thumbnail=d.get("thumbnail", False),
-                  gap=d.get("gap"), fillers_on=d.get("fillers_on"), prompt=d.get("prompt", False),
-                  cloud_speakers=d.get("cloud_speakers", False))
+        def make(job, d):
+            return run(clip, d["captions"], d["pacing"], d["music"], job, out_dir, sfx=d.get("sfx", True), vfx=d.get("vfx", True),
+                      bed=d.get("bed"), corner=d.get("corner", False), upload=d.get("upload", False), hook=d.get("hook", False), shorts=d.get("shorts", False), thumbnail=d.get("thumbnail", False),
+                      gap=d.get("gap"), fillers_on=d.get("fillers_on"), prompt=d.get("prompt", False),
+                      cloud_speakers=d.get("cloud_speakers", False), overlap_s=d.get("overlap_s", 0.0), air_s=d.get("air_s"))
+        if d.get("each"):                            # the clip is heard once; every style reads the same words
+            res = {"job": job, "styles": []}
+            for s, switches in d["each"].items():
+                work = HERE / "work" / f"{job}-{s}"
+                work.mkdir(parents=True, exist_ok=True)
+                for heard_words in (HERE / "work" / f"{job}-{next(iter(d['each']))}").glob("words*.json"):
+                    if heard_words.parent != work:
+                        shutil.copy2(heard_words, work)
+                res["styles"].append({"style": s, **make(f"{job}-{s}", {**d, **switches})})
+            res["out"] = [r["out"] for r in res["styles"]]
+        else:
+            res = make(job, d)
         if d.get("notes"):
             res["notes"] = d["notes"]
         if chose:

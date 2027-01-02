@@ -6,7 +6,7 @@
 
 import { isHostedBuild } from '../hosted-build'
 import { pictureThatFits } from '../shrink-picture'
-import { DEMO_PICTURE_MAX_BYTES, UPLOAD_MAX_BYTES } from './upload-limits'
+import { DEMO_PICTURE_MAX_BYTES, UPLOAD_MAX_BYTES, UPLOAD_PIECE_BYTES, uploadMaxBytes, uploadMaxMb } from './upload-limits'
 
 export type UploadKind = 'picture' | 'video' | 'sound'
 const HOSTED = isHostedBuild()
@@ -26,7 +26,7 @@ export async function uploadsHere(): Promise<UploadsHere> {
 }
 
 /** Up it goes: the address to place, or the one plain line why not (the server's own words when it gave them). */
-export async function uploadMediaFile(file: File, opts: { kind: UploadKind; take?: boolean; worldId?: string | null }): Promise<{ ok: true; url: string; name: string } | { ok: false; line: string }> {
+export async function uploadMediaFile(file: File, opts: { kind: UploadKind; take?: boolean; worldId?: string | null; signal?: AbortSignal }): Promise<{ ok: true; url: string; name: string } | { ok: false; line: string }> {
   try {
     // A phone photo is bigger than either door takes: it goes up smaller instead of being refused. One that fits goes as it is.
     const sent = opts.kind === 'picture' ? await pictureThatFits(file, HOSTED ? DEMO_PICTURE_MAX_BYTES : UPLOAD_MAX_BYTES.image) : file
@@ -34,6 +34,7 @@ export async function uploadMediaFile(file: File, opts: { kind: UploadKind; take
       const res = await fetch('/api/demo/upload', {
         method: 'POST',
         body: sent,
+        signal: opts.signal,
         headers: {
           'x-upload-kind': opts.kind,
           ...(opts.take ? { 'x-upload-take': '1' } : {}),
@@ -49,15 +50,34 @@ export async function uploadMediaFile(file: File, opts: { kind: UploadKind; take
       }
       return { ok: true, url: data.url, name: file.name }
     }
+    if (opts.kind === 'video' && file.size > UPLOAD_PIECE_BYTES) return await videoInPieces(file, opts.signal)
     const form = new FormData()
     form.append('file', sent)
-    const res = await fetch('/api/media/upload', { method: 'POST', body: form })
+    const res = await fetch('/api/media/upload', { method: 'POST', body: form, signal: opts.signal })
     const data = await res.json().catch(() => ({})) as { url?: string; name?: string; error?: string }
     if (!res.ok || !data.url) return { ok: false, line: data.error || 'Upload failed' }
     return { ok: true, url: data.url, name: data.name || file.name }
   } catch {
     return { ok: false, line: 'Upload failed' }
   }
+}
+
+/** A big video on his own Oasis: piece after piece, each put behind the last on the disk. */
+async function videoInPieces(file: File, signal?: AbortSignal): Promise<{ ok: true; url: string; name: string } | { ok: false; line: string }> {
+  if (file.size > uploadMaxBytes('video')) return { ok: false, line: `${file.name} is ${Math.round(file.size / 1024 / 1024)} MB. A video can be up to ${uploadMaxMb('video')} MB.` }
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+  for (let at = 0; at < file.size; at += UPLOAD_PIECE_BYTES) {
+    const res = await fetch('/api/media/upload/part', {
+      method: 'POST',
+      body: file.slice(at, at + UPLOAD_PIECE_BYTES),
+      signal,
+      headers: { 'content-type': 'application/octet-stream', 'x-upload-id': id, 'x-upload-at': String(at), 'x-upload-size': String(file.size), 'x-upload-name': encodeURIComponent(file.name) },
+    })
+    const data = await res.json().catch(() => ({})) as { url?: string; error?: string }
+    if (!res.ok) return { ok: false, line: data.error || 'Upload failed' }
+    if (data.url) return { ok: true, url: data.url, name: file.name }
+  }
+  return { ok: false, line: 'Upload failed' }
 }
 
 const KIND_EXTENSIONS: Record<UploadKind, readonly string[]> = {

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, ty
 import { KitButton, KitCard, KitChip, KitTabs, KitToggle, useKitStyle } from '@/components/ui-kit'
 import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { useMindcraftLook } from '@/components/village/mindcraft-look'
+import { getVillageImageViewer } from '@/components/village/village-actions'
 
 import { useOasisStore } from '@/store/oasisStore'
 import { useAudioManager } from '@/lib/audio-manager'
@@ -29,14 +30,15 @@ import { GameMenuButton } from './GameMenuButton'
 import { showNotice } from './GlobalNotice'
 import { GoOnlinePanel } from './GoOnlinePanel'
 import { ONLINE_WORLDS_EVENT, useOnlineUI } from '../online/online-ui'
-import { WorldMenuContents, usePutThisWorldOnline } from '../online/OnlineWorlds'
+import { powerPointPreview, PreviewOnlineNotice, WorldMenuContents, usePutThisWorldOnline } from '../online/OnlineWorlds'
 import { WorldGrid, WorldThumbnail, WORLD_MENU_CSS } from './WorldCard'
 import {
   MyWorldCardGrid,
   OasisPlacesColumn,
   findStudioWorldId,
   matchOasisPlaces,
-  WorldPictureLightbox,
+  RetakeWorldPicture,
+  ViewLargerButton,
   WORLD_MENU_B_CSS,
   filterAndSortWorlds,
   type OasisPlace,
@@ -119,6 +121,7 @@ interface WorldWizardEntry {
 
 function OptionBPutOnlineButton() {
   const putAction = usePutThisWorldOnline()
+  if (powerPointPreview) return <PreviewOnlineNotice />
   if (!putAction || !putAction.canPutOnline) return null
   const onPutOnline = putAction.onPutOnline
   return (
@@ -389,9 +392,8 @@ export function WorldMenu({
   const [newWorldName, setNewWorldName] = useState('')
   const [newWorldIcon, setNewWorldIcon] = useState(DEFAULT_WORLD_ICON)
   const [worldSearch, setWorldSearch] = useState('')
-  const [worldSort, setWorldSort] = useState<WorldSortMode>('recent')
+  const [worldSort, setWorldSort] = useState<WorldSortMode>('visited')
   const [detailsOpen, setDetailsOpen] = useState(false)
-  const [lightboxWorld, setLightboxWorld] = useState<Pick<WorldMeta, 'id' | 'name' | 'icon' | 'thumbnailUrl' | 'objectCount'> | null>(null)
   const [likeOverride, setLikeOverride] = useState<{ worldId: string; liked: boolean; likeCount: number } | null>(null)
   const [worldWizards, setWorldWizards] = useState<WorldWizardEntry[]>([])
   const [wizardsLoading, setWizardsLoading] = useState(false)
@@ -604,6 +606,8 @@ export function WorldMenu({
     if (!isOpen) return
     const handleClickOutside = (event: MouseEvent) => {
       if (menuRef.current?.contains(event.target as Node)) return
+      // A picture of the list, opened large: the click that closes it leaves the menu open.
+      if (getVillageImageViewer()) return
       setIsOpen(false)
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -1055,21 +1059,10 @@ export function WorldMenu({
           {!collabSite && <PartyTile />}
           {!visitor && (!multiplayer && !collabSite ? (
             <KitCard className="world-b-current" data-world-current-header="">
-              <button
-                type="button"
-                className="world-b-current-thumb"
-                onClick={() => setLightboxWorld({
-                  id: worldId,
-                  name: displayWorldName,
-                  icon: worldIcon,
-                  thumbnailUrl: meta?.thumbnailUrl,
-                  objectCount,
-                })}
-                aria-label={`View larger picture of ${displayWorldName}`}
-                title="Click picture to view larger"
-              >
+              <div className="world-b-current-thumb">
                 <WorldThumbnail id={worldId} icon={worldIcon} thumbnailUrl={meta?.thumbnailUrl} viewer={viewerUserId} hosted={hostedOasis} />
-              </button>
+                <ViewLargerButton name={displayWorldName} />
+              </div>
               <div className="world-b-current-info">
                 <div className="world-b-current-kicker">
                   Current world{canEditSettings ? ' · Click name to rename' : ''}
@@ -1133,7 +1126,7 @@ export function WorldMenu({
                   data-world-more=""
                   onClick={() => setDetailsOpen(open => !open)}
                   aria-label="More options for current world"
-                  title="Arrival spot, export, snapshots & delete"
+                  title="Arrival spot, new picture, export, snapshots & delete"
                   className="!min-h-[36px] !min-w-[36px] justify-center !px-2.5"
                 >
                   ···
@@ -1388,6 +1381,7 @@ export function WorldMenu({
                             Snapshots
                           </KitChip>
                         )}
+                        {canEditSettings && !hostedOasis && <RetakeWorldPicture key={worldId} worldId={worldId} />}
                         {canEditSettings && (
                           <KitChip tone="danger" onClick={() => setDeleteTarget(worldId)} title={`Delete ${worldName}`}>
                             Delete world
@@ -1446,7 +1440,8 @@ export function WorldMenu({
                             aria-label="Sort worlds"
                             data-world-sort=""
                           >
-                            <option value="recent">Recent</option>
+                            <option value="visited">Last visited</option>
+                            <option value="newest">Newest</option>
                             <option value="name">Name A–Z</option>
                             <option value="objects">Most objects</option>
                           </select>
@@ -1501,8 +1496,8 @@ export function WorldMenu({
                           hosted={hostedOasis}
                           look={menuStyle}
                           onVisit={handleSwitchWorld}
-                          onExpandPicture={world => setLightboxWorld(world)}
                           onOpenDetails={() => setDetailsOpen(open => !open)}
+                          sort={worldSort}
                         />
                       )}
                     </section>
@@ -1807,15 +1802,6 @@ export function WorldMenu({
           </div>
         </div>
       )}
-
-      <WorldPictureLightbox
-        world={lightboxWorld}
-        viewer={viewerUserId}
-        hosted={hostedOasis}
-        look={menuStyle}
-        canRetake={!hostedOasis && canEditSettings && !multiplayer && lightboxWorld?.id === worldId}
-        onClose={() => setLightboxWorld(null)}
-      />
 
       {qrExpanded && qrCodeUrl && worldUrl && (
         <div

@@ -1,7 +1,8 @@
 'use client'
 
 // Presentation Mode UI (Architect, 14 Dec 2026; powerpoint.04515.xyz). Mounted once by Scene.tsx; draws nothing outside a slide-deck world.
-// Arrival: a Forged "Start Presentation" button. Presenting: Previous, the count, Next, and one chip. The slide list, the world, and the step stay in a drawer, closed until that chip is pressed.
+// Arrival: a Forged "Start Presentation" button. Presenting: Previous, the count, Next, and one chip. The slides and the looks are in
+// slides-panel/, closed until that chip is pressed; the chip and the key strip are there while walking too (the owner, 1 Jan 2027).
 // Walking: a small "Present" button brings it back. The slides are the world's own pictures (src/lib/presentation-mode.ts); the camera framing
 // is the existing image focus, so Esc leaves it as it always did.
 
@@ -10,14 +11,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { savedWall } from '@/components/slides/pollSession'
 import { isHostedBuild } from '@/lib/hosted-build'
-import { KitButton, KitChip, KitSlider } from '@/components/ui-kit'
+import { KitButton, KitChip } from '@/components/ui-kit'
+import { KeyStrip } from '@/components/forge/slides-panel/KeyStrip'
+import { SlidesPanel, SlidesPanelStyle } from '@/components/forge/slides-panel/SlidesPanel'
+import { MagicPill } from '@/components/forge/slides-panel/slots'
 import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
-import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybindings'
+import { controlCode, keyShort } from '@/lib/controls/keybindings'
+import { useInputManager } from '@/lib/input-manager'
 import { getPlayerAvatarPose, getPlayerAvatarPoseCount, getPlayerAvatarPoseSeq, setPlayerCinematic } from '@/lib/player-avatar-runtime'
 import { layerZ, topmostLayer } from '@/lib/ui-kit/layers'
 import {
   isSlideDeckWorld,
   presentationKeyAction,
+  presentationToggleKey,
   worldSettled,
   slideCounterText,
   slideDeckSlides,
@@ -25,85 +31,14 @@ import {
   stepSlide,
   usePresentationState,
 } from '@/lib/presentation-mode'
-import { addSlide, indexAfterMove, indexAfterRemove, moveSlide, removeSlide } from '@/lib/slide-manage'
 import { deckAt } from '@/lib/slide-doorway'
-import { placeMode, STAND_SCALE_MAX, STAND_SCALE_MIN } from '@/lib/slide-place'
-import { ALIGNMENTS, SKY_MOODS, TRANSITIONS, WORLD_PRESETS, type AlignmentId, type SkyMoodId, type TransitionId, type WorldPresetId } from '@/lib/powerpoint-presets'
+import { placeFor, placeMode } from '@/lib/slide-place'
+import { placeOnLineup } from '@/lib/powerpoint-presets'
 import { usePlaceMode, useSlideShow } from '@/lib/slide-show'
 import { useOasisStore } from '@/store/oasisStore'
 
 const PollStage = process.env.NEXT_PUBLIC_POLL_PORT && !isHostedBuild()
   ? dynamic(() => import('@/components/slides/PollStage'), { ssr: false }) : null
-
-const WORLD_SHORT: Record<WorldPresetId, string> = {
-  'halliday-vault': 'Vault',
-  'oasis-courtyard': 'Courtyard',
-  'gallery-hall': 'Gallery',
-  'cyber-stage': 'Neon',
-  'vanilla-procedural': 'Vanilla',
-}
-
-const ALIGN_ARIA: Record<AlignmentId, string> = {
-  places: 'Line-up: a distinct place per slide',
-  'alley-45': 'Line-up: alley, boards angled toward the aisle',
-  'straight-gallery': 'Line-up: straight gallery',
-  'amphitheater-arc': 'Line-up: amphitheater arc',
-  'orbital-ring': 'Line-up: orbital ring',
-  carousel: 'Line-up: carousel, stood off to one side',
-}
-
-const STEP_ARIA: Record<TransitionId, string> = {
-  'fly-through': 'Step: fly through the slide',
-  crossfade: 'Step: crossfade',
-  cut: 'Step: cut',
-  'orbit-swoop': 'Step: orbit swoop',
-  'rise-reveal': 'Step: rise into focus',
-}
-
-const SKY_ARIA: Record<SkyMoodId, string> = {
-  auto: "Sky: the world's own",
-  starlight: 'Sky: starlight',
-  dawn: 'Sky: dawn',
-  'oasis-day': 'Sky: oasis day',
-  twilight: 'Sky: twilight',
-  obsidian: 'Sky: obsidian',
-}
-
-function LookChoices<T extends string>({
-  label,
-  choices,
-  pressed,
-  onPick,
-  mark,
-}: {
-  label: string
-  choices: readonly { id: T; name: string; aria: string }[]
-  pressed: T
-  onPick: (id: T) => void
-  mark: 'data-presentation-preset' | 'data-presentation-alignment' | 'data-presentation-effect' | 'data-presentation-sky'
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-center gap-2">
-      <span className="w-full text-center text-[11px] font-semibold !normal-case !tracking-normal text-white/55">{label}</span>
-      {choices.map(choice => (
-        <KitChip
-          key={choice.id}
-          pressed={pressed === choice.id}
-          className="!min-h-12 shrink-0 !justify-center !px-3 !text-sm !font-semibold !normal-case !tracking-normal"
-          aria-label={choice.aria}
-          data-presentation-preset={mark === 'data-presentation-preset' ? choice.id : undefined}
-          data-presentation-alignment={mark === 'data-presentation-alignment' ? choice.id : undefined}
-          data-presentation-effect={mark === 'data-presentation-effect' ? choice.id : undefined}
-          data-presentation-effect-choice={mark === 'data-presentation-effect' ? choice.id : undefined}
-          data-presentation-sky={mark === 'data-presentation-sky' ? choice.id : undefined}
-          onClick={() => onPick(choice.id)}
-        >
-          {choice.name}
-        </KitChip>
-      ))}
-    </div>
-  )
-}
 
 function typingInto(target: EventTarget | null): boolean {
   const element = target as HTMLElement | null
@@ -145,18 +80,9 @@ export function PresentationLayer() {
   const deck = slides.length > 0
   const placesOn = usePlaceMode()
   const deckStep = useSlideShow(s => s.deck)
-  const stepSeconds = useOasisStore(s => s.slideTransitionSeconds)
-  const setStepSeconds = useOasisStore(s => s.setSlideTransitionSeconds)
   const slidePreset = useOasisStore(s => s.slidePreset)
-  const setSlidePreset = useOasisStore(s => s.setSlidePreset)
   const slideAlignment = useOasisStore(s => s.slideAlignment)
-  const setSlideAlignment = useOasisStore(s => s.setSlideAlignment)
-  const slideTransition = useOasisStore(s => s.slideTransition)
-  const setSlideTransition = useOasisStore(s => s.setSlideTransition)
   const slideSky = useOasisStore(s => s.slideSky)
-  const setSlideSky = useOasisStore(s => s.setSlideSky)
-  const standScale = useOasisStore(s => s.slideStandScale)
-  const setStandScale = useOasisStore(s => s.setSlideStandScale)
   const places = useOasisStore(s => s.slidePlaces)
   // The slide list and the effect stay in a drawer. Closed, the screen keeps Previous, the count, Next, and one chip.
   const [toolsOpen, setToolsOpen] = useState(false)
@@ -278,7 +204,12 @@ export function PresentationLayer() {
     return slideToPresentNow({
       settled: worldSettled(store),
       phase: usePresentationState.getState().phase,
-      slides: slideDeckSlides(store.placedCatalogAssets),
+      slides: slideDeckSlides(store.placedCatalogAssets).map((slide, index, all) => {
+        const saved = placeFor(slide.id, store.slidePlaces)
+        if (!saved) return slide
+        const { board } = placeOnLineup(saved, store.slideAlignment, index, all.length)
+        return { ...slide, position: board.position, rotation: board.rotation, scale: board.scale }
+      }),
       walker: getPlayerAvatarPose()?.position,
       poseSeq: getPlayerAvatarPoseSeq(),
       deckPoseCount: deckEpoch.current.poseCount,
@@ -305,21 +236,43 @@ export function PresentationLayer() {
     return () => window.clearInterval(timer)
   }, [deck, phase, slideNow])
 
-  // One listener for the life of a deck (no stale closure over an old slide): E is taken only when a slide is truly in reach now.
+  const walk = useCallback(() => {
+    setPhase('walking')
+    useOasisStore.getState().focusImage(null)
+  }, [setPhase])
+
+  // The same key presents and releases. Re-read phase at the key edge so a
+  // second press works even before React has rendered the phase change.
   useEffect(() => {
-    if (!deck || phase === 'presenting') return
+    if (!deck || boards) return
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
-      if (!matchesControl(event.code, 'use') || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      if (!presentationToggleKey(event.code, useInputManager.getState().inputState)) return
       if (keyBelongsToOthers(event)) return
-      if (!slideNow()) return // nothing in reach: E is somebody else's
+      const leaving = usePresentationState.getState().phase === 'presenting'
+      if (!leaving && !worldSettled(useOasisStore.getState())) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      presentNear()
+      if (leaving) walk()
+      else if (!presentNear()) present()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [deck, phase, slideNow, presentNear])
+  }, [deck, boards, presentNear, present, walk])
+
+  // Escape closes the panel first; the next one opens the main menu, as anywhere.
+  useEffect(() => {
+    if (!deck || !toolsOpen || boards) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || topmostLayer()) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      setToolsOpen(false)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [deck, toolsOpen, boards])
 
   const currentIndex = placesOn
     ? (deckStep.flight?.toIndex ?? deckStep.index)
@@ -337,16 +290,17 @@ export function PresentationLayer() {
     if (slide) store.focusImage(slide.id)
   }, [])
 
-  const applyEdit = useCallback((next: { placements: typeof placements; places: typeof places; ids?: Record<string, string> } | null, index: number) => {
-    if (!next) return
-    useOasisStore.getState().replaceSlideDeck(next.placements, next.places, next.ids)
-    landOn(index)
+  // The panel's pictures: presenting, a press goes to that slide; walking, it presents from it.
+  const goTo = useCallback((index: number) => {
+    if (usePresentationState.getState().phase === 'presenting') return landOn(index)
+    const slide = slideDeckSlides(useOasisStore.getState().placedCatalogAssets)[index]
+    if (slide) present(slide.id)
+  }, [landOn, present])
+  // After an add, a drag or a delete the deck stands at `index`. A walker is not pulled to it.
+  const edited = useCallback((index: number) => {
+    if (usePresentationState.getState().phase === 'presenting') return landOn(index)
+    useSlideShow.setState({ deck: deckAt(index, useSlideShow.getState().deck), veil: 0 })
   }, [landOn])
-
-  const walk = useCallback(() => {
-    setPhase('walking')
-    useOasisStore.getState().focusImage(null)
-  }, [setPhase])
 
   // Keys: capture phase so the picture keys (PageUp/PageDown wrap, F focuses) do not also fire.
   useEffect(() => {
@@ -382,18 +336,44 @@ export function PresentationLayer() {
     </KitButton>
   )
 
+  const panel = toolsOpen && (
+    <SlidesPanel slides={slides} currentIndex={currentIndex} worldId={shownWorldId ?? null} placesOn={placesOn} onGo={goTo} onEdited={edited} />
+  )
+  const panelChip = (
+    <>
+      <KitChip
+        pressed={toolsOpen}
+        className="pointer-events-auto !min-h-12 shrink-0 !px-3 !text-[11px] !font-semibold !normal-case !tracking-normal"
+        aria-expanded={toolsOpen}
+        aria-controls="presentation-drawer"
+        data-presentation-tools=""
+        onClick={() => setToolsOpen(open => !open)}
+      >
+        {placesOn ? 'Slides & Effects' : 'Slides'}
+      </KitChip>
+      {!toolsOpen && MagicPill && <MagicPill worldId={shownWorldId ?? null} slides={slides} places={places} preset={slidePreset} alignment={slideAlignment} sky={slideSky} />}
+    </>
+  )
+  // Phones have buttons, not keys.
+  const keys = !mobile && <KeyStrip presenting={phase === 'presenting'} panelOpen={toolsOpen} />
+  const foot = 'absolute inset-x-0 bottom-0 flex flex-col gap-2 px-2 pt-2 pointer-events-none sm:px-3'
+  const footPad = { paddingBottom: 'max(12px, env(safe-area-inset-bottom))' }
+
   if (phase === 'arrival') {
     return (
-      <div data-presentation="arrival" className="fixed inset-x-0 bottom-16 flex flex-col items-center gap-2 pointer-events-none" style={{ zIndex: z }}>
-        {nearChip}
-        <KitButton variant="primary" className="pointer-events-auto !px-8 !py-3 !text-base" onClick={() => present()} data-presentation-start="">
-          Start Presentation
-        </KitButton>
-        {!mobile && (
-          <div className="rounded-md bg-black/40 px-3 py-1 text-xs font-semibold tracking-wide text-white/80" data-presentation-hint="">
-            Walk up to a slide and press {keyShort(controlCode('use'))} to present from it
+      <div data-presentation="arrival" className="fixed inset-0 pointer-events-none" style={{ zIndex: z }}>
+        <SlidesPanelStyle />
+        <div className={foot} style={footPad} data-presentation-bar="">
+          <div className="flex flex-col items-center gap-2">
+            {nearChip}
+            <KitButton variant="primary" className="pointer-events-auto !px-8 !py-3 !text-base" onClick={() => present()} data-presentation-start="">
+              Start Presentation
+            </KitButton>
           </div>
-        )}
+          {panel}
+          <div className="flex justify-center gap-2">{panelChip}</div>
+        </div>
+        {keys}
       </div>
     )
   }
@@ -406,7 +386,15 @@ export function PresentationLayer() {
             Present
           </KitButton>
         </div>
-        {nearChip && <div className="fixed inset-x-0 bottom-16 flex justify-center pointer-events-none" style={{ zIndex: z }}>{nearChip}</div>}
+        <div className="fixed inset-0 pointer-events-none" style={{ zIndex: z }}>
+          <SlidesPanelStyle />
+          <div className={foot} style={footPad} data-presentation-bar="" data-presentation-mobile-walk={mobile ? '' : undefined}>
+            {nearChip && <div className="flex justify-center">{nearChip}</div>}
+            {panel}
+            <div className="flex justify-center gap-2">{panelChip}</div>
+          </div>
+          {keys}
+        </div>
       </>
     )
   }
@@ -435,103 +423,10 @@ export function PresentationLayer() {
           {mobile ? 'Walk' : 'Walk / Exit'}
         </KitButton>
       </div>
-      <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 px-2 pt-2 pointer-events-none sm:px-3" style={{ paddingBottom: 'max(12px, env(safe-area-inset-bottom))' }} data-presentation-bar="">
-        {toolsOpen && (
-          <div
-            id="presentation-drawer"
-            data-presentation-drawer=""
-            className="pointer-events-auto mx-auto flex max-h-[46vh] w-full max-w-3xl flex-col gap-3 overflow-y-auto rounded-lg bg-black/55 p-3 [@media(max-height:520px)]:max-h-[12.5rem] [@media(max-height:520px)]:flex-row [@media(max-height:520px)]:flex-wrap [@media(max-height:520px)]:content-start [@media(max-height:520px)]:justify-center [@media(max-height:520px)]:gap-2 [@media(max-height:520px)]:overflow-y-auto"
-          >
-            <div className="flex flex-wrap justify-center gap-2" data-presentation-strip="">
-              {slides.map((slide, index) => (
-                <KitChip
-                  key={slide.id}
-                  pressed={index === currentIndex}
-                  className="!min-h-12 !min-w-12 shrink-0 !justify-center !px-3 !text-base"
-                  aria-label={`Slide ${index + 1}`}
-                  data-presentation-slide={index + 1}
-                  onClick={() => landOn(index)}
-                >
-                  {index + 1}
-                </KitChip>
-              ))}
-              <KitChip className="!min-h-12 !min-w-12 shrink-0 !justify-center !text-base" aria-label="Add slide" data-presentation-add="" onClick={() => applyEdit(addSlide(placements, places), slides.length)}>
-                +
-              </KitChip>
-            </div>
-            <div className="grid grid-cols-3 gap-2 [@media(max-height:520px)]:flex [@media(max-height:520px)]:flex-wrap [@media(max-height:520px)]:justify-center" data-presentation-manage="">
-              <KitChip className="!min-h-12 !justify-center !px-3 !text-sm !font-semibold !normal-case !tracking-normal" aria-label="Move slide earlier" data-presentation-earlier="" disabled={currentIndex <= 0} onClick={() => applyEdit(moveSlide(placements, places, currentIndex, currentIndex - 1), indexAfterMove(currentIndex, currentIndex, currentIndex - 1))}>
-                Earlier
-              </KitChip>
-              <KitChip className="!min-h-12 !justify-center !px-3 !text-sm !font-semibold !normal-case !tracking-normal" aria-label="Move slide later" data-presentation-later="" disabled={currentIndex >= slides.length - 1} onClick={() => applyEdit(moveSlide(placements, places, currentIndex, currentIndex + 1), indexAfterMove(currentIndex, currentIndex, currentIndex + 1))}>
-                Later
-              </KitChip>
-              <KitChip tone="danger" className="!min-h-12 !justify-center !px-3 !text-sm !font-semibold !normal-case !tracking-normal" aria-label="Remove slide" data-presentation-remove="" disabled={slides.length <= 1} onClick={() => applyEdit(removeSlide(placements, places, currentIndex), indexAfterRemove(currentIndex, currentIndex, slides.length - 1))}>
-                Remove
-              </KitChip>
-            </div>
-            {placesOn && (
-              <>
-                <LookChoices
-                  label="World"
-                  mark="data-presentation-preset"
-                  pressed={slidePreset}
-                  onPick={setSlidePreset}
-                  choices={WORLD_PRESETS.map(row => ({ id: row.id, name: WORLD_SHORT[row.id], aria: `World: ${row.name}` }))}
-                />
-                <LookChoices
-                  label="Line-up"
-                  mark="data-presentation-alignment"
-                  pressed={slideAlignment}
-                  onPick={setSlideAlignment}
-                  choices={ALIGNMENTS.map(row => ({ id: row.id, name: row.name, aria: ALIGN_ARIA[row.id] }))}
-                />
-                <div className="w-full rounded-md bg-black/45 px-3 py-2 sm:w-52 [@media(max-height:520px)]:w-52" data-presentation-zoom="">
-                  <KitSlider
-                    label="Zoom"
-                    hint="Stand distance"
-                    value={standScale}
-                    min={STAND_SCALE_MIN}
-                    max={STAND_SCALE_MAX}
-                    step={0.1}
-                    format={value => `${value.toFixed(1)}x`}
-                    onChange={setStandScale}
-                  />
-                </div>
-                <div className="flex flex-col items-center gap-2" data-presentation-effect="">
-                  <LookChoices
-                    label="Step"
-                    mark="data-presentation-effect"
-                    pressed={slideTransition}
-                    onPick={setSlideTransition}
-                    choices={TRANSITIONS.map(row => ({ id: row.id, name: row.name, aria: STEP_ARIA[row.id] }))}
-                  />
-                  <div className="w-full rounded-md bg-black/45 px-3 py-2 sm:w-52 [@media(max-height:520px)]:w-52" data-presentation-step="">
-                    <KitSlider
-                      label="Length"
-                      value={stepSeconds}
-                      min={0}
-                      max={4}
-                      step={0.1}
-                      format={value => (value <= 0 ? '0 s' : `${value.toFixed(1)} s`)}
-                      onChange={setStepSeconds}
-                    />
-                  </div>
-                </div>
-                <LookChoices
-                  label="Sky"
-                  mark="data-presentation-sky"
-                  pressed={slideSky}
-                  onPick={setSlideSky}
-                  choices={SKY_MOODS.map(row => ({ id: row.id, name: row.name, aria: SKY_ARIA[row.id] }))}
-                />
-              </>
-            )}
-            <div className="self-center rounded-md bg-black/40 px-3 py-1 text-[11px] font-semibold tracking-wide text-white/70" data-presentation-hint="">
-              Arrows or Space
-            </div>
-          </div>
-        )}
+      <SlidesPanelStyle />
+      {keys}
+      <div className={foot} style={footPad} data-presentation-bar="">
+        {panel}
         <div className="mx-auto flex w-full max-w-3xl flex-nowrap items-center justify-center gap-2" data-presentation-row="">
           <KitButton className="pointer-events-auto !min-h-12 !min-w-16 shrink-0 !px-2 !text-sm !tracking-normal" onClick={() => show(-1)} disabled={atFirst} aria-label="Previous slide" data-presentation-prev="">
             Prev
@@ -539,16 +434,7 @@ export function PresentationLayer() {
           <div className="flex min-h-12 shrink-0 items-center whitespace-nowrap rounded-md bg-black/40 px-2 text-sm font-semibold tabular-nums text-white/80" data-presentation-counter="">
             {counter}
           </div>
-          <KitChip
-            pressed={toolsOpen}
-            className="pointer-events-auto !min-h-12 shrink-0 !px-2 !text-[11px] !font-semibold !normal-case !tracking-normal"
-            aria-expanded={toolsOpen}
-            aria-controls="presentation-drawer"
-            data-presentation-tools=""
-            onClick={() => setToolsOpen(open => !open)}
-          >
-            {placesOn ? 'Slides & Effects' : 'Slides'}
-          </KitChip>
+          {panelChip}
           <KitButton className="pointer-events-auto !min-h-12 !min-w-16 shrink-0 !px-2 !text-sm !tracking-normal" onClick={() => show(1)} disabled={atLast} aria-label="Next slide" data-presentation-next="">
             Next
           </KitButton>

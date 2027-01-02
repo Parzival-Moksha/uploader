@@ -4,7 +4,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react'
 import { getFeatureKeyStates } from '../feature-keys-client'
-import { setStudioKeyStates, studioStationKeyName, studioStationLocked, studioStationWhy, studioVoiceReady, subscribeStudioLocks, type StationKeyState } from './studio-locks'
+import { setStudioKeyStates, studioStationKeyName, studioStationLocked, studioStationNotice, studioStationWhy, studioVoiceReady, subscribeStudioLocks, type StationKeyState } from './studio-locks'
 
 /** The missing key's name for this station ('ElevenLabs key'), '' when it has its key or needs none (Architect, 6 Dec). */
 export function useStudioStationKeyName(objectId: string): string {
@@ -39,6 +39,10 @@ export function useStudioStationLocked(objectId: string): boolean {
 /** What a locked station is missing, in plain words ('' when usable). */
 export function useStudioStationWhy(objectId: string): string {
   return useSyncExternalStore(subscribeStudioLocks, () => studioStationWhy(objectId), () => '')
+}
+
+export function useStudioStationNotice(objectId: string): string {
+  return useSyncExternalStore(subscribeStudioLocks, () => studioStationNotice(objectId), () => '')
 }
 
 export function useStudioVoiceReady(): boolean {

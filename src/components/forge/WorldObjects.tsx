@@ -114,6 +114,8 @@ import { beginTransformDrag } from '../../lib/forge/transform-drag'
 import { PLACE_AGAIN } from '../../lib/forge/object-grab'
 import { useMenuLook } from '../../lib/ui-kit/menu-look'
 import { GizmoSkinReady, SelectionRing } from './SelectionRing'
+import { SelectedOutline } from './SelectedOutline'
+import { oldHandles, useOldHandles } from '../../lib/forge/old-handles'
 import { createLipSyncController, registerLipSync, unregisterLipSync, getLipSync, lipSyncContextRunning, resumeLipSyncContext } from '../../lib/lip-sync'
 import { keepTryingToPlay, onEachSoundGesture } from '../../lib/media/speaker-playback'
 import { clearAvatarLocomotionReady, setAvatarLocomotionReady } from '../../lib/avatar-locomotion-ready'
@@ -156,7 +158,7 @@ import { resolveAgentAvatarUrl } from '../../lib/agent-avatar-catalog'
 import { useOnlineModel } from '../../lib/collab/online-world-models'
 import { canReceiveMoveOrder, resolveMoveOrderObjectIds } from '../../lib/march-order'
 import { getViewerUserIdClient } from '../../lib/viewer-identity-client'
-import { LIGHT_INTENSITY_MAX, type ConjuredAsset, type WorldLight } from '../../lib/conjure/types'
+import { LIGHT_INTENSITY_MAX, type ConjuredAsset, type SlideCompanion, type WorldLight } from '../../lib/conjure/types'
 import { worldMutationBus } from '../../lib/world-mutation-bus'
 import { normalizeMediaOpacity } from '../../lib/forge/placement-builders'
 import { isCrossOrigin, localMediaUrl } from '../../lib/local-media-url'
@@ -331,6 +333,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   const touchSurface = useMobileControls(s => selected ? s.lookSurface : null)
   const menuStyle = useMenuLook().style
   const setGizmo = useGizmo(menuStyle, touchSurface)
+  const old = useOldHandles()
   useEffect(() => () => {
     if (touchSurface?.dataset.transforming === id) delete touchSurface.dataset.transforming
   }, [touchSurface, id, worldReadOnly, allowTransform])
@@ -724,7 +727,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
             document.activeElement.blur()
           }
           onSelect(id)
-          setInspectedObject(id)
+          if (oldHandles()) setInspectedObject(id)
         }}
         onPointerDown={(e) => {
           if (worldReadOnly) return
@@ -745,15 +748,18 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
         }}
       >
         {/* Selection highlight ring — on the ground, hidden in agent-focus */}
-        {selected && !isAgentFocused && <SelectionRing style={menuStyle} />}
+        {selected && old && !isAgentFocused && <SelectionRing style={menuStyle} />}
         <group ref={materializeRef}>
           {children}
         </group>
       </group>
 
+      {/* What a click shows: a quiet outline. The ring and the arrows are the old way (lib/forge/old-handles.ts). */}
+      {selected && !old && !worldReadOnly && !isAgentFocused && <SelectedOutline target={groupRef} style={menuStyle} />}
+
       {/* TransformControls — callback ref ensures listener attaches on mount */}
       {/* Hidden in agent-focus mode — gizmo would obstruct the zoomon view */}
-      {selected && allowTransform && groupRef.current && !worldReadOnly && !isAgentFocused && (
+      {selected && old && allowTransform && groupRef.current && !worldReadOnly && !isAgentFocused && (
         <TransformControls
           ref={controlsCallbackRef}
           domElement={touchSurface ?? undefined}
@@ -1728,6 +1734,27 @@ function SpatialAudioFromBehavior({ objectId }: { objectId: string }) {
 
 const NOOP_RAYCAST = () => {}
 
+export function SlideCompanionModel({ companion, boardScale, aspect, floorOffset }: {
+  companion: SlideCompanion
+  boardScale: number
+  aspect: number
+  floorOffset: number
+}) {
+  const name = companion.kind === 'model' ? companion.name : companion.scene.name
+  const path = companion.kind === 'model' ? companion.path : companion.scene.id
+  return (
+    <group position={[boardScale * aspect / 2 + 0.5, floorOffset, 0.65]}>
+      <CatalogModelErrorBoundary key={path} path={path} name={name}>
+        <Suspense fallback={null}>
+          {companion.kind === 'craft'
+            ? <CraftedSceneRenderer scene={companion.scene} />
+            : <CatalogModelRenderer path={companion.path} scale={companion.scale} displayName={name} />}
+        </Suspense>
+      </CatalogModelErrorBoundary>
+    </group>
+  )
+}
+
 export function CatalogModelRenderer({ path, scale, objectId }: { path: string; scale: number; objectId?: string; displayName?: string }) {
   const { scene, animations } = useGLTF(path)
   return <PlacedModel scene={scene} animations={animations} path={path} scale={scale} objectId={objectId} imported={path.startsWith('/models/imported/')} />
@@ -1958,7 +1985,7 @@ function PlacedModel({ scene, animations, path, scale, objectId, imported, walk 
           e.stopPropagation()
           if (objectId) {
             dispatch({ type: 'SELECT_OBJECT', payload: { id: objectId } })
-            dispatch({ type: 'INSPECT_OBJECT', payload: { id: objectId } })
+            if (oldHandles()) dispatch({ type: 'INSPECT_OBJECT', payload: { id: objectId } })
           }
         }}
         onPointerOver={(e) => {
@@ -2799,7 +2826,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
           e.stopPropagation()
           if (objectId) {
             dispatch({ type: 'SELECT_OBJECT', payload: { id: objectId } })
-            dispatch({ type: 'INSPECT_OBJECT', payload: { id: objectId } })
+            if (oldHandles()) dispatch({ type: 'INSPECT_OBJECT', payload: { id: objectId } })
           }
         }}
         onPointerOver={lifeId ? undefined : (e) => {
@@ -2909,7 +2936,7 @@ export function TransformKeyHandler() {
         }
       }
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && key === 'enter' && can.enterFocuses) {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === 'enter' && can.enterFocuses) {
         const id = useOasisStore.getState().selectedObjectId
         if (!id) return
         if (useOasisStore.getState().placedAgentWindows.some(w => w.id === id)) {
@@ -2922,6 +2949,15 @@ export function TransformKeyHandler() {
           e.preventDefault()
           return
         }
+      }
+      // The fields of the selected thing, now that a double click no longer opens them: Enter, or Shift + Enter on a
+      // window or a picture, where Enter steps in. Enter on a focused button stays that button's press.
+      if (!(e.target as Element).closest?.('button, a, summary, [role="button"]') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && !e.defaultPrevented && key === 'enter' && can.transformShortcuts && !isPlayModeActive()) {
+        const id = useOasisStore.getState().selectedObjectId
+        if (!id) return
+        dispatch({ type: 'INSPECT_OBJECT', payload: { id } })
+        e.preventDefault()
+        return
       }
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey && matchesControl(e.code, 'picture-next')) {
@@ -3009,9 +3045,9 @@ export function TransformKeyHandler() {
       if (e.ctrlKey || e.metaKey || e.altKey) return
 
       // Transform mode: the handle keys of Settings > Controls (R / T / Y by default).
-      if (matchesControl(e.code, 'handle-move')) { if (can.transformShortcuts) setTransformMode('translate'); return }
-      if (matchesControl(e.code, 'handle-turn')) { if (can.transformShortcuts) setTransformMode('rotate'); return }
-      if (matchesControl(e.code, 'handle-scale')) { if (can.transformShortcuts) setTransformMode('scale'); return }
+      if (oldHandles() && matchesControl(e.code, 'handle-move')) { if (can.transformShortcuts) setTransformMode('translate'); return }
+      if (oldHandles() && matchesControl(e.code, 'handle-turn')) { if (can.transformShortcuts) setTransformMode('rotate'); return }
+      if (oldHandles() && matchesControl(e.code, 'handle-scale')) { if (can.transformShortcuts) setTransformMode('scale'); return }
       // The delete key as Settings > Controls has it (Delete by default; Backspace always); a Delete rebound away does nothing here.
       const deleteKey = matchesControl(e.code, 'delete') ? 'delete' : key === 'delete' ? '' : key
       switch (deleteKey) {
@@ -4250,6 +4286,9 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
                         : <CatalogModelRenderer path={renderAsset.glbPath} scale={renderAsset.scale} objectId={renderAsset.id} displayName={renderAsset.name} />
                 }
                 {/* ░▒▓ SPATIAL AUDIO — read from behaviors store ▓▒░ */}
+                {renderAsset.slideCompanion && (
+                  <SlideCompanionModel companion={renderAsset.slideCompanion} boardScale={renderAsset.scale} aspect={renderAsset.imageBoardAspect ?? 1.6} floorOffset={-(t?.position ?? renderAsset.position)[1]} />
+                )}
                 <SpatialAudioFromBehavior objectId={renderAsset.id} />
               </Suspense>
             </CatalogModelErrorBoundary>
@@ -4384,7 +4423,7 @@ function PersistedPaintStroke({ stroke, selected, onSelect }: {
       leadingSparklerColor={stroke.authorColor || stroke.color}
       selected={selected}
       onSelect={worldReadOnly ? undefined : () => onSelect(stroke.id)}
-      onInspect={worldReadOnly ? undefined : () => { onSelect(stroke.id); setInspectedObject(stroke.id) }}
+      onInspect={worldReadOnly ? undefined : () => { onSelect(stroke.id); if (oldHandles()) setInspectedObject(stroke.id) }}
     />
   )
 }
